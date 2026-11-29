@@ -20,3 +20,13 @@ regexes = [
   '''^ovpm_ZyXwVuTsRqPoNmLkJiHgFeDcBa987654$''',
   '''^integration-secret-at-least-32-characters$''',
 ]
+
+# Anonymous usage statistics use count names such as `appointments30d` as
+# object keys (apps/web/lib/telemetry/payload.ts). The generic API-key rule
+# reads `key: "appointments30d"` as a credential; it is a field name.
+[[allowlists]]
+description = "Telemetry count names used as object keys"
+regexTarget = "secret"
+regexes = [
+  '''^appointments30d$''',
+]
