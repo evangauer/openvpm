@@ -402,7 +402,7 @@ integration("Scribe in a visit", () => {
       // The link is its own recording, whatever the phone claims.
       expect(
         (await recordingRows()).find((row) => row.source === "phone"),
-      ).toMatchObject({ audioSeconds: 1, meteredRuns: 1 });
+      ).toMatchObject({ audioSeconds: 1, meteredMinutes: 1 });
 
       // --- A part still being transcribed when the note is finalized --------
       mocks.transcribeScribeSegment.mockImplementationOnce(async () => {
