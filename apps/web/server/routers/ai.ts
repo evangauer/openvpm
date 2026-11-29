@@ -28,6 +28,7 @@ import {
 import { rateLimit } from "@/lib/rate-limit";
 import { randomUUID } from "node:crypto";
 import { recordUsageEvent } from "@/lib/billing/usage";
+import { readUsageAvailability } from "@/lib/billing/usage-limits";
 import type { ModelUsage } from "@/lib/ai/model-usage";
 import { readHostedAiAccess } from "@/lib/billing/ai-access";
 import {
@@ -340,6 +341,15 @@ export const aiRouter = createRouter({
           code: "FORBIDDEN",
           message: aiAccess.message ?? "OpenVPM AI is not available.",
         });
+      }
+      // A trial stops at its AI action cap (paid plans are billed for overage).
+      const availability = await readUsageAvailability(
+        ctx.db,
+        ctx.practiceId,
+        "ai_action",
+      );
+      if (!availability.allowed) {
+        throw new TRPCError({ code: "FORBIDDEN", message: availability.message! });
       }
 
       let model: ModelUsage | null = null;

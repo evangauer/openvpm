@@ -14,7 +14,7 @@ export function createFakeTx() {
     const result = selectResults.shift() ?? [];
     calls.push("select");
     const builder: Record<string, unknown> = {};
-    for (const method of ["from", "where", "limit", "innerJoin", "orderBy", "groupBy"]) {
+    for (const method of ["from", "where", "limit", "innerJoin", "leftJoin", "orderBy", "groupBy"]) {
       builder[method] = vi.fn(() => builder);
     }
     builder.for = vi.fn(async () => result);

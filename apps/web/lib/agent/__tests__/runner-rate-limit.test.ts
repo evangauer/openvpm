@@ -34,6 +34,7 @@ const mocks = vi.hoisted(() => {
     tool: vi.fn((definition: unknown) => definition),
     rateLimit: vi.fn(),
     recordUsage: vi.fn(),
+    assertUsageAvailable: vi.fn(async () => undefined),
     readHostedAiAccess: vi.fn(),
     lockPracticeForExternalSideEffects: vi.fn(async () => true),
   };
@@ -67,6 +68,10 @@ vi.mock("@/lib/rate-limit", () => ({
 
 vi.mock("@/lib/billing/usage", () => ({
   recordUsageEvent: mocks.recordUsage,
+}));
+
+vi.mock("@/lib/billing/usage-limits", () => ({
+  assertUsageAvailable: mocks.assertUsageAvailable,
 }));
 
 vi.mock("@/lib/billing/ai-access", () => ({
@@ -223,6 +228,25 @@ describe("runAgent rate limiting", () => {
       }),
       { afterCommit: undefined },
     );
+  });
+
+  it("stops a trial at its AI action cap before calling the provider", async () => {
+    const capped = Object.assign(new Error("Your free trial includes 100 AI actions."), {
+      name: "UsageCapReachedError",
+    });
+    mocks.assertUsageAvailable.mockRejectedValueOnce(capped);
+
+    await expect(
+      runAgent({ instruction: "Summarize today's schedule", context }),
+    ).rejects.toBe(capped);
+    expect(mocks.assertUsageAvailable).toHaveBeenCalledWith(
+      context.db,
+      "practice-1",
+      "ai_action",
+    );
+    expect(mocks.rateLimit).not.toHaveBeenCalled();
+    expect(mocks.generateText).not.toHaveBeenCalled();
+    expect(mocks.recordUsage).not.toHaveBeenCalled();
   });
 
   it("asks Gemini for a low thinking level and records its token usage", async () => {

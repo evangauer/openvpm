@@ -100,6 +100,26 @@ month with overage, a monthly invoice for overage. Stripe applies one dunning
 behavior per subscription: a failed overage payment affects the whole
 subscription.
 
+## Trial caps, warnings and where usage shows
+
+- **Trial hard stops.** During a trial, an AI action (Agent, in-chart draft,
+  or a Scribe draft from a pasted transcript) is refused once the trial's 100
+  are used, and Scribe stops recording once 300 minutes are used (the part
+  that reaches the limit is kept). The app and the API say why and when more
+  becomes available: the Agent API answers `402` with that message. Paid
+  plans are never stopped; usage above the allowance is billed.
+- **Texting** on OpenVPM Cloud starts with the first paid invoice (or an
+  active subscription, which Stripe only reaches after a payment). Until
+  then sends are refused with that reason and the Messaging settings say so.
+- **Warnings.** At 80% and 100% of an allowance or trial limit, staff see a
+  banner across the app, and each clinic admin gets one email per unit, usage
+  period and threshold.
+- **Plan & Billing** shows a card per unit with the period dates, used versus
+  included, overage so far and the overage projected at the current pace.
+- **Operators** see usage, overage, overage not yet sent to Stripe (and why),
+  estimated provider cost against revenue, and the monthly versus annual
+  split on the admin page.
+
 ## Stripe setup
 
 Do this in each Stripe account that bills subscriptions (the original account

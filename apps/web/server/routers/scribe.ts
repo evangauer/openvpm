@@ -234,6 +234,7 @@ export const scribeRouter = createRouter({
         name: "scribe-transcribe",
         perMinute: TRANSCRIBE_RATE_LIMIT,
         message: "Recording is ahead of transcription. It will catch up shortly.",
+        unit: "scribe_minute",
       });
 
       let text: string;
@@ -311,13 +312,21 @@ export const scribeRouter = createRouter({
         .strict(),
     )
     .mutation(async ({ ctx, input }) => {
+      const { recordingKey, ...draftInput } = input;
+      const fromRecording = recordingKey
+        ? draftFromOwnRecording(
+            await findRecording(ctx.db, ctx.practiceId, recordingKey),
+            ctx.user.id,
+          )
+        : false;
       await assertMayCallProvider(ctx, {
         name: "scribe-draft",
         perMinute: DRAFT_RATE_LIMIT,
         message: "Too many drafts at once. Wait a minute and try again.",
+        // A draft from the person's own recording is part of Scribe.
+        ...(fromRecording ? {} : { unit: "ai_action" as const }),
       });
 
-      const { recordingKey, ...draftInput } = input;
       let draft;
       let model: ModelUsage | null = null;
       try {
@@ -345,12 +354,6 @@ export const scribeRouter = createRouter({
       }
 
       // No-op on self-host.
-      const fromRecording = recordingKey
-        ? draftFromOwnRecording(
-            await findRecording(ctx.db, ctx.practiceId, recordingKey),
-            ctx.user.id,
-          )
-        : false;
       await recordScribeDraftUsage(ctx, { fromRecording, model });
       await recordScribeAudit(ctx, "drafted", {
         transcriptCharacters: input.transcript.length,

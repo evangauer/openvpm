@@ -21,6 +21,19 @@ const mocks = vi.hoisted(() => ({
   })),
   lockPractice: vi.fn(async () => true),
   findRecording: vi.fn(async (): Promise<unknown> => null),
+  readUsageAvailability: vi.fn(
+    async (
+      _db: unknown,
+      _practiceId: string,
+      unit: string,
+    ): Promise<{
+      allowed: boolean;
+      unit: string;
+      used: number | null;
+      cap: number | null;
+      message: string | null;
+    }> => ({ allowed: true, unit, used: null, cap: null, message: null }),
+  ),
   addRecordingAudio: vi.fn(async () => ({
     recordingId: "recording-row-1",
     audioSeconds: 1,
@@ -51,6 +64,10 @@ vi.mock("@/lib/rate-limit", async (importOriginal) => ({
 vi.mock("@/lib/billing/usage", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/billing/usage")>()),
   recordUsageEvent: mocks.recordUsage,
+}));
+vi.mock("@/lib/billing/usage-limits", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/billing/usage-limits")>()),
+  readUsageAvailability: mocks.readUsageAvailability,
 }));
 vi.mock("@/lib/billing/ai-access", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/billing/ai-access")>()),
@@ -565,6 +582,57 @@ describe("scribe recording", () => {
       expect.objectContaining({ feature: "soap_draft", billableQuantity: 1 }),
       expect.anything(),
     );
+    mocks.findRecording.mockResolvedValue(null);
+  });
+
+  it("stops recording when a trial's Scribe minutes are used up", async () => {
+    mocks.readUsageAvailability.mockImplementationOnce(async (_db, _practiceId, unit) => ({
+      allowed: false,
+      unit,
+      used: 300,
+      cap: 300,
+      message:
+        "Your free trial includes 300 Scribe minutes, and all of them have been used.",
+    }));
+    const { db } = createDb([OPTED_IN]);
+    await expect(
+      caller(db).transcribeSegment({ audio: AUDIO, recordingKey: RECORDING_KEY }),
+    ).rejects.toMatchObject({
+      code: "FORBIDDEN",
+      message: "Your free trial includes 300 Scribe minutes, and all of them have been used.",
+    });
+    expect(mocks.readUsageAvailability).toHaveBeenCalledWith(
+      db,
+      PRACTICE_ID,
+      "scribe_minute",
+    );
+    expect(mocks.transcribeScribeSegment).not.toHaveBeenCalled();
+    expect(mocks.recordUsage).not.toHaveBeenCalled();
+  });
+
+  it("checks the AI action cap only for drafts not written from a recording", async () => {
+    const pasted = createDb([OPTED_IN]);
+    await caller(pasted.db).draftFromTranscript({ transcript: TRANSCRIPT });
+    expect(mocks.readUsageAvailability).toHaveBeenCalledWith(
+      pasted.db,
+      PRACTICE_ID,
+      "ai_action",
+    );
+
+    mocks.readUsageAvailability.mockClear();
+    mocks.findRecording.mockResolvedValue({
+      createdBy: USER_ID,
+      appointmentId: null,
+      source: "browser",
+      audioSeconds: 90,
+      deviceKeyHash: null,
+    });
+    const recorded = createDb([OPTED_IN]);
+    await caller(recorded.db).draftFromTranscript({
+      transcript: TRANSCRIPT,
+      recordingKey: RECORDING_KEY,
+    });
+    expect(mocks.readUsageAvailability).not.toHaveBeenCalled();
     mocks.findRecording.mockResolvedValue(null);
   });
 

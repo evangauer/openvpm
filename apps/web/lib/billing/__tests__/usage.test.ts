@@ -4,6 +4,7 @@ import { activePractice, createFakeTx, PRACTICE_ID } from "./usage-fakes";
 
 const mocks = vi.hoisted(() => ({
   recordMeterEvent: vi.fn(async (_opts: unknown) => true),
+  sendUsageWarnings: vi.fn(async (_input: unknown) => undefined),
   alertOps: vi.fn(async (_subject: string, _detail: string) => undefined),
   systemTx: null as unknown,
   withSystem: vi.fn(async (_db: unknown, fn: (tx: unknown) => unknown) =>
@@ -14,6 +15,10 @@ const mocks = vi.hoisted(() => ({
 vi.mock("@openpims/db/client", () => ({ db: {} }));
 vi.mock("@/lib/tenant-db", () => ({ withSystem: mocks.withSystem }));
 vi.mock("@/lib/alerts", () => ({ alertOps: mocks.alertOps }));
+vi.mock("../usage-warnings", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../usage-warnings")>()),
+  sendUsageWarnings: mocks.sendUsageWarnings,
+}));
 vi.mock("../stripe-meters", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../stripe-meters")>()),
   recordMeterEvent: mocks.recordMeterEvent,
@@ -274,6 +279,36 @@ describe("recordUsageEvent", () => {
         estimatedCostMicros: 24000,
       }),
     );
+  });
+});
+
+describe("usage warnings", () => {
+  it("warns clinic admins once when an event crosses 80% of the allowance", async () => {
+    queueEvent(239);
+    await recordUsageEvent(null, {
+      practiceId: PRACTICE_ID,
+      feature: "agent",
+      sourceKey: "agent:eighty",
+      occurredAt: NOW,
+    });
+    expect(mocks.sendUsageWarnings).toHaveBeenCalledWith({
+      practiceId: PRACTICE_ID,
+      unit: "ai_action",
+      level: 80,
+      used: 240,
+      limit: 300,
+      trial: false,
+      period: expect.objectContaining({ start: new Date("2026-11-03T15:00:00Z") }),
+    });
+
+    queueEvent(240);
+    await recordUsageEvent(null, {
+      practiceId: PRACTICE_ID,
+      feature: "agent",
+      sourceKey: "agent:eighty-one",
+      occurredAt: NOW,
+    });
+    expect(mocks.sendUsageWarnings).toHaveBeenCalledTimes(1);
   });
 });
 
