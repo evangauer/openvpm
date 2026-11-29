@@ -17,6 +17,7 @@ import {
   runAgent,
 } from "@/lib/agent";
 import { AGENT_INSTRUCTION_MAX_LENGTH } from "@/lib/agent/policy";
+import { UsageCapReachedError } from "@/lib/billing/usage-limits";
 import { readJsonRequestBody } from "@/lib/request-json";
 import { assertActivePractice } from "@/lib/compat/shared/active-practice";
 
@@ -93,6 +94,10 @@ export async function POST(req: Request) {
     } catch (e) {
       if (e instanceof AgentBillingAccessError) {
         return apiError(e.message, 403);
+      }
+      if (e instanceof UsageCapReachedError) {
+        // The trial's included AI actions are used up until the plan starts.
+        return apiError(e.message, 402);
       }
       if (e instanceof AgentNotConfiguredError) {
         return apiError(e.message, 503);

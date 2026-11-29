@@ -6,6 +6,7 @@ const USAGE_SOURCE = readFileSync(new URL("../usage.ts", import.meta.url), "utf8
 
 const mocks = vi.hoisted(() => ({
   recordMeterEvent: vi.fn(async (_opts: unknown) => true),
+  sendUsageWarnings: vi.fn(async (_input: unknown) => undefined),
   systemTx: null as unknown,
   withSystem: vi.fn(async (_db: unknown, fn: (tx: unknown) => unknown) =>
     fn(mocks.systemTx),
@@ -15,6 +16,10 @@ const mocks = vi.hoisted(() => ({
 vi.mock("@openpims/db/client", () => ({ db: {} }));
 vi.mock("@/lib/tenant-db", () => ({ withSystem: mocks.withSystem }));
 vi.mock("@/lib/alerts", () => ({ alertOps: vi.fn() }));
+vi.mock("../usage-warnings", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../usage-warnings")>()),
+  sendUsageWarnings: mocks.sendUsageWarnings,
+}));
 vi.mock("../stripe-meters", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../stripe-meters")>()),
   recordMeterEvent: mocks.recordMeterEvent,

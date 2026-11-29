@@ -13,6 +13,7 @@ import {
 } from "@openpims/db";
 import type { Database } from "@openpims/db/client";
 import { practiceUsageSummary } from "@/lib/billing/usage";
+import { readTextingAvailability } from "@/lib/billing/usage-limits";
 import { billingEnforced } from "@/lib/billing/plans";
 import { normalizeE164 } from "@/lib/messaging";
 import { summarizeInboxSmsStatus } from "@/lib/messaging/inbox-status";
@@ -803,6 +804,8 @@ export const messagingRouter = createRouter({
     }
     // Texting is billed in carrier segments against the plan's allowance.
     const includedSms = textUsage?.limit ?? null;
+    // OpenVPM Cloud texting starts with the first paid invoice.
+    const texting = await readTextingAvailability(ctx.db, ctx.practiceId);
     const launchEligibleLocationIds = hostedLaunchEligibleLocationIds(
       ctx.practiceId,
       locs.map((location) => location.locationId),
@@ -869,6 +872,7 @@ export const messagingRouter = createRouter({
         smsUsed: textUsage?.used ?? 0,
         includedSms,
       },
+      texting,
       consent: {
         optedIn: consentRow?.n ?? 0,
         suppressed: suppressedRow?.n ?? 0,

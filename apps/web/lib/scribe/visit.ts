@@ -287,6 +287,7 @@ export async function transcribeIntoVisit(
     name: "scribe-transcribe",
     perMinute: TRANSCRIBE_RATE_LIMIT,
     message: "Recording is ahead of transcription. It will catch up shortly.",
+    unit: "scribe_minute",
   });
 
   let text: string;

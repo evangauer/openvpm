@@ -27,6 +27,7 @@ import {
   users,
 } from "@openpims/db";
 import { recordSmsUsage } from "@/lib/billing/usage";
+import { readTextingAvailability } from "@/lib/billing/usage-limits";
 import { billingEnforced, hasHostedFullAccess } from "@/lib/billing/plans";
 import { envFlagEnabled } from "@/lib/env-bool";
 import {
@@ -754,6 +755,24 @@ async function dispatchWinner(
             status: "definite_failure",
             error:
               "OpenVPM Cloud is read-only until your trial or subscription is active.",
+          };
+          await appendProviderResult(
+            tx as unknown as Database,
+            attempt,
+            rejected,
+          );
+          return rejected;
+        }
+        // OpenVPM Cloud texting starts with the first paid invoice.
+        const texting = await readTextingAvailability(
+          tx as unknown as Database,
+          attempt.practiceId,
+          { enforced: true },
+        );
+        if (!texting.allowed) {
+          const rejected: SendMessageResult = {
+            status: "definite_failure",
+            error: texting.message ?? "Texting is not available yet.",
           };
           await appendProviderResult(
             tx as unknown as Database,

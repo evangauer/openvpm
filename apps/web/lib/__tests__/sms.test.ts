@@ -10,6 +10,12 @@ const mocks = vi.hoisted(() => ({
   getMessagingProvider: vi.fn(),
   billingEnforced: vi.fn(() => false),
   hasHostedFullAccess: vi.fn(() => true),
+  readTextingAvailability: vi.fn(
+    async (): Promise<{ allowed: boolean; message: string | null }> => ({
+      allowed: true,
+      message: null,
+    }),
+  ),
   recordUsage: vi.fn(async () => undefined),
   withSystem: vi.fn(),
   acquireSmsRecipientLockInTransaction: vi.fn(async () => undefined),
@@ -27,6 +33,9 @@ vi.mock("@/lib/billing/plans", () => ({
   hasHostedFullAccess: mocks.hasHostedFullAccess,
 }));
 vi.mock("@/lib/billing/usage", () => ({ recordSmsUsage: mocks.recordUsage }));
+vi.mock("@/lib/billing/usage-limits", () => ({
+  readTextingAvailability: mocks.readTextingAvailability,
+}));
 vi.mock("@/lib/alerts", () => ({ alertOps: mocks.alertOps }));
 vi.mock("@/lib/recovery-hold", () => ({
   RECOVERY_HOLD_BLOCK_MESSAGE: "recovery hold",
@@ -437,6 +446,7 @@ beforeEach(() => {
   });
   mocks.billingEnforced.mockReturnValue(false);
   mocks.hasHostedFullAccess.mockReturnValue(true);
+  mocks.readTextingAvailability.mockResolvedValue({ allowed: true, message: null });
   mocks.isQuietHours.mockReturnValue(false);
   mocks.providerSend.mockResolvedValue({
     status: "accepted",
@@ -654,6 +664,30 @@ describe("durable SMS dispatch", () => {
       error:
         "Client SMS consent or phone changed before sending; delivery was blocked.",
     });
+    expect(mocks.providerSend).not.toHaveBeenCalled();
+    expect(mocks.recordUsage).not.toHaveBeenCalled();
+  });
+
+  it("blocks hosted texting until the clinic's first paid invoice", async () => {
+    allowHostedPilot();
+    mocks.billingEnforced.mockReturnValue(true);
+    mocks.readTextingAvailability.mockResolvedValueOnce({
+      allowed: false,
+      message:
+        "Texting starts after your first paid OpenVPM invoice. Everything else in your trial keeps working.",
+    });
+
+    await expect(sendSms(sendOptions())).resolves.toMatchObject({
+      success: false,
+      outcome: "definite_failure",
+      error:
+        "Texting starts after your first paid OpenVPM invoice. Everything else in your trial keeps working.",
+    });
+    expect(mocks.readTextingAvailability).toHaveBeenCalledWith(
+      expect.anything(),
+      PRACTICE_ID,
+      { enforced: true },
+    );
     expect(mocks.providerSend).not.toHaveBeenCalled();
     expect(mocks.recordUsage).not.toHaveBeenCalled();
   });

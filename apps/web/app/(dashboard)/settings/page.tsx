@@ -75,6 +75,7 @@ import { isSafeCheckoutRedirectUrl } from "@/lib/checkout-redirect";
 import { TRIAL_DAYS } from "@/lib/billing/plans";
 import { trialCalendarDaysLeft } from "@/lib/billing/trial-days";
 import { CloudBillingCadencePicker } from "@/components/billing/cloud-billing-cadence-picker";
+import { UsageCard } from "@/components/billing/usage-card";
 import {
   billingCadenceFromQuery,
   type BillingCadence,
@@ -1418,13 +1419,6 @@ function LocationsTab() {
 }
 
 // ── Plan & Billing ──────────────────────────────────────────
-function formatUsagePeriodDate(value: string): string {
-  return new Date(value).toLocaleDateString("en-US", {
-    month: "short",
-    day: "numeric",
-  });
-}
-
 const FEATURE_LABELS: Record<string, string> = {
   agent: "OpenVPM Agent (AI)",
   sms: "SMS sending",
@@ -1757,20 +1751,7 @@ function BillingTab() {
             ))}
           </div>
 
-          {data.usage && data.usage.units.some((unit) => unit.limit !== null) ? (
-            <p className="mt-5 border-t border-border pt-4 text-xs text-muted-foreground">
-              {data.usage.trial ? "This trial" : "This period"} (
-              {formatUsagePeriodDate(data.usage.periodStart)} –{" "}
-              {formatUsagePeriodDate(data.usage.periodEnd)}):{" "}
-              {data.usage.units
-                .filter((unit) => unit.limit !== null)
-                .map(
-                  (unit) =>
-                    `${unit.used.toLocaleString()} of ${unit.limit!.toLocaleString()} ${unit.label.toLowerCase()}`,
-                )
-                .join(" · ")}
-            </p>
-          ) : null}
+          {data.usage ? <UsageCard usage={data.usage} /> : null}
 
           {showSyncNote ? (
             <div

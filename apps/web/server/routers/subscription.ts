@@ -26,6 +26,7 @@ import {
 import { hasPreviewAccess, isPreviewPractice } from "@/lib/billing/preview";
 import { BILLING_CADENCES, CLOUD_BILLING_OPTIONS } from "@/lib/billing/catalog";
 import { practiceUsageSummary } from "@/lib/billing/usage";
+import { usageBannerMessage } from "@/lib/billing/usage-warnings";
 import {
   countBillableLocationsAndSeats,
   readBillingSyncState,
@@ -53,6 +54,48 @@ function purchasable(tier: keyof typeof PLANS, account: SubscriptionBillingAccou
 }
 
 export const subscriptionRouter = createRouter({
+  /**
+   * Usage at or past 80% of an allowance or trial cap, for the in-app banner.
+   * Any signed-in staff member sees it (they are the ones using AI and
+   * texting); null on self-host, where nothing is metered.
+   */
+  usageStatus: protectedProcedure.query(async ({ ctx }) => {
+    if (!billingEnforced()) return null;
+    const summary = await practiceUsageSummary(ctx.db, ctx.practiceId);
+    if (!summary) return null;
+    const [clinic] = await ctx.db
+      .select({ timezone: practices.timezone })
+      .from(practices)
+      .where(activePracticeWhere(ctx.practiceId))
+      .limit(1);
+    const notices = summary.units.flatMap((unit) => {
+      if (unit.limit === null || unit.limit <= 0 || unit.warning === 0) return [];
+      return [
+        {
+          unit: unit.unit,
+          level: unit.warning,
+          trial: unit.trial,
+          message: usageBannerMessage({
+            unit: unit.unit,
+            level: unit.warning,
+            used: unit.used,
+            limit: unit.limit,
+            trial: unit.trial,
+            periodEnd: summary.period.end,
+            timeZone: clinic?.timezone,
+          }),
+        },
+      ];
+    });
+    return {
+      periodStart: summary.period.start.toISOString(),
+      periodEnd: summary.period.end.toISOString(),
+      trial: summary.trial,
+      canManageBilling: ctx.user.role === "admin",
+      notices,
+    };
+  }),
+
   /** Current plan + status, plus the catalog for display. */
   get: adminProcedure.query(async ({ ctx }) => {
     const [practice] = await ctx.db

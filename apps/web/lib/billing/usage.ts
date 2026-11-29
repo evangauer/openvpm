@@ -33,6 +33,7 @@ import {
   meterTimestampSendable,
   recordMeterEvent,
 } from "./stripe-meters";
+import { sendUsageWarnings, usageWarningCrossed } from "./usage-warnings";
 
 /**
  * The hosted usage ledger. Every AI action, Scribe recording chunk and
@@ -274,6 +275,18 @@ async function deliverUsageFollowUps(event: RecordedUsageEvent): Promise<void> {
   }
   if (event.overageQuantity > 0) {
     await meterUsageRecord(event.id);
+  }
+  const level = usageWarningCrossed(event.usedBefore, event.usedAfter, event.limit);
+  if (level) {
+    await sendUsageWarnings({
+      practiceId: event.practiceId,
+      unit: event.unit,
+      level,
+      used: event.usedAfter,
+      limit: event.limit!,
+      trial: event.trial,
+      period: event.period,
+    });
   }
 }
 

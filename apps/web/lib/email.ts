@@ -1374,3 +1374,46 @@ export async function sendNewsletterEmail(data: {
     senderName: sender.name, actionUrl: url.toString(), unsubscribeUrl: preferenceLinks.preferencesUrl });
   return sendGrowthNote(data, rendered, preferenceLinks, sender);
 }
+
+// ---------------------------------------------------------------------------
+// Hosted usage warnings (80% and 100% of a usage allowance or trial cap)
+// ---------------------------------------------------------------------------
+
+function escapeEmailText(value: string): string {
+  return value
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;");
+}
+
+export interface UsageWarningEmailContent {
+  subject: string;
+  /** Plain paragraphs, already worded for the clinic. */
+  paragraphs: string[];
+}
+
+/** One email to a clinic admin when a usage allowance reaches 80% or 100%. */
+export async function sendUsageWarningEmail(data: {
+  to: string;
+  content: UsageWarningEmailContent;
+  idempotencyKey?: string;
+}): Promise<{ success: boolean; id?: string; error?: string }> {
+  const brand = openvpmBrand();
+  const paragraphs = data.content.paragraphs
+    .map(
+      (paragraph) =>
+        `<p style="margin:0 0 12px;color:#111827;font-size:15px;line-height:1.6;">${escapeEmailText(paragraph)}</p>`,
+    )
+    .join("");
+  const body = `${paragraphs}${ctaButton("See usage", `${brand.appUrl}/settings?tab=billing`)}
+    <p style="margin:0;color:#6b7280;font-size:13px;line-height:1.5;">You receive this because you are an administrator of this clinic on OpenVPM Cloud.</p>`;
+  return sendEmail({
+    to: data.to,
+    subject: data.content.subject,
+    html: emailLayout("OpenVPM", body),
+    replyTo: brand.supportEmail,
+    idempotencyKey: data.idempotencyKey,
+  });
+}
+

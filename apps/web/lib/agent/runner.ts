@@ -19,6 +19,7 @@ import { randomUUID } from "node:crypto";
 import { recordUsageEvent } from "@/lib/billing/usage";
 import { modelUsageFromSdk } from "@/lib/ai/model-usage";
 import { readHostedAiAccess } from "@/lib/billing/ai-access";
+import { assertUsageAvailable } from "@/lib/billing/usage-limits";
 import { rateLimit } from "@/lib/rate-limit";
 import {
   lockPracticeForExternalSideEffects,
@@ -460,6 +461,9 @@ export async function runAgent(opts: {
       aiAccess.message ?? "OpenVPM AI is not available.",
     );
   }
+
+  // A trial stops at its AI action cap (paid plans are billed for overage).
+  await assertUsageAvailable(opts.context.db, opts.context.practiceId, "ai_action");
 
   const allowWrites = opts.allowWrites ?? false;
   await enforceAgentRunRateLimit(opts.context);

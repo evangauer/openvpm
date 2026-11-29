@@ -401,6 +401,30 @@ describe("POST /api/v1/agent", () => {
     });
   });
 
+  it("maps a used-up trial AI cap to 402 with the clinic-facing message", async () => {
+    const { UsageCapReachedError } = await import("@/lib/billing/usage-limits");
+    mocks.runAgent.mockRejectedValueOnce(
+      new UsageCapReachedError(
+        "ai_action",
+        "Your free trial includes 100 AI actions, and all of them have been used.",
+      ),
+    );
+
+    const response = await POST(
+      request({
+        instruction: "Summarize today's schedule",
+      }),
+    );
+
+    expect(response.status).toBe(402);
+    await expect(response.json()).resolves.toMatchObject({
+      error: {
+        message:
+          "Your free trial includes 100 AI actions, and all of them have been used.",
+      },
+    });
+  });
+
   it("maps a provider-boundary entitlement change to 403", async () => {
     mocks.runAgent.mockRejectedValueOnce(new mocks.AgentBillingAccessError());
 
