@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useRef, useState, type FormEvent } from "react";
+import { useEffect, useMemo, useRef, useState, type FormEvent } from "react";
 import Image from "next/image";
 import { useRouter, useSearchParams } from "next/navigation";
 import { signIn } from "next-auth/react";
@@ -22,8 +22,9 @@ import { safeAuthNextPath } from "@/lib/auth-redirect";
 import { signInToDemo } from "@/lib/demo-sign-in";
 import { CURRENT_DEMO_DISCLOSURE_TEXT } from "@/lib/growth/demo-disclosure";
 import {
-  buildCloudSignupUrl,
+  buildDemoLoginSignupUrl,
   cloudSignupAppOrigin,
+  demoAttributionFromSearchParams,
   FUNNEL_EVENTS,
 } from "@/lib/funnel-analytics";
 import { trackFunnelEvent } from "@/lib/track-funnel-event";
@@ -99,6 +100,11 @@ export function DemoLogin() {
   const searchParams = useSearchParams();
   const visitorId = useFunnelVisitorId();
   const nextPath = safeAuthNextPath(searchParams.get("next"), "/demo-start");
+  const attribution = useMemo(
+    () => demoAttributionFromSearchParams(searchParams),
+    [searchParams],
+  );
+  const landingTracked = useRef(false);
   const [role, setRole] = useState<(typeof demoRoles)[number] | null>(null);
   const [step, setStep] = useState<"role" | "email">("role");
   const [email, setEmail] = useState("");
@@ -110,9 +116,13 @@ export function DemoLogin() {
   const heading = useRef<HTMLHeadingElement>(null);
 
   useEffect(() => {
-    trackFunnelEvent(FUNNEL_EVENTS.demoLand);
+    if (landingTracked.current) return;
+    landingTracked.current = true;
+    // The funnel endpoint drops query strings from paths, so where the
+    // visitor came from travels as explicit, validated fields.
+    trackFunnelEvent(FUNNEL_EVENTS.demoLand, attribution);
     trackFunnelEvent(FUNNEL_EVENTS.demoGateViewed);
-  }, []);
+  }, [attribution]);
   useEffect(() => {
     heading.current?.focus({ preventScroll: true });
   }, [step]);
@@ -313,11 +323,8 @@ export function DemoLogin() {
             <p className={styles.startClinic}>
               Ready for your own workspace?{" "}
               <a
-                href={buildCloudSignupUrl({
+                href={buildDemoLoginSignupUrl(attribution, {
                   appOrigin: cloudSignupAppOrigin(),
-                  source: "demo",
-                  medium: "product",
-                  campaign: "demo_login",
                   visitorId,
                 })}
                 onClick={() =>

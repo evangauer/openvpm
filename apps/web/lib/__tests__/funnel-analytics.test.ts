@@ -4,6 +4,8 @@ import {
   buildClinicFitDemoUrl,
   buildClinicFitSignupUrl,
   buildCloudSignupUrl,
+  buildDemoLoginSignupUrl,
+  demoAttributionFromSearchParams,
   FUNNEL_EVENTS,
   funnelToolFromPath,
 } from "@/lib/funnel-analytics";
@@ -171,5 +173,73 @@ describe("FUNNEL_EVENTS", () => {
     );
     expect(FUNNEL_EVENTS.onboardingCompleted).toBe("onboarding_completed");
     expect(FUNNEL_EVENTS.firstActionSelected).toBe("first_action_selected");
+  });
+});
+
+describe("demo sign-in attribution", () => {
+  it("reads source and every utm field, preferring an explicit source", () => {
+    const attribution = demoAttributionFromSearchParams(
+      new URLSearchParams(
+        "source=newsletter&utm_source=linkedin&utm_medium=social&utm_campaign=nov_launch&utm_content=hero&utm_term=vet_pims&next=/x",
+      ),
+    );
+    expect(attribution).toEqual({
+      source: "newsletter",
+      utm_source: "linkedin",
+      utm_medium: "social",
+      utm_campaign: "nov_launch",
+      utm_content: "hero",
+      utm_term: "vet_pims",
+    });
+  });
+
+  it("falls back to utm_source and drops unsafe or oversized values", () => {
+    expect(
+      demoAttributionFromSearchParams(
+        new URLSearchParams(
+          `utm_source=google&utm_medium=${encodeURIComponent("cpc <script>")}&utm_campaign=${"x".repeat(81)}&email=a@b.test`,
+        ),
+      ),
+    ).toEqual({ source: "google", utm_source: "google" });
+    expect(demoAttributionFromSearchParams(new URLSearchParams(""))).toEqual(
+      {},
+    );
+  });
+
+  it("carries the visitor's attribution into the demo signup link", () => {
+    const url = new URL(
+      buildDemoLoginSignupUrl(
+        {
+          source: "newsletter",
+          utm_source: "newsletter",
+          utm_medium: "email",
+          utm_campaign: "nov_digest",
+        },
+        {
+          appOrigin: "https://app.openvpm.com",
+          visitorId: "123e4567-e89b-42d3-a456-426614174000",
+        },
+      ),
+    );
+    expect(url.pathname).toBe("/register");
+    expect(url.searchParams.get("source")).toBe("newsletter");
+    expect(url.searchParams.get("utm_source")).toBe("newsletter");
+    expect(url.searchParams.get("utm_medium")).toBe("email");
+    expect(url.searchParams.get("utm_campaign")).toBe("nov_digest");
+    expect(url.searchParams.get("funnel_id")).toBe(
+      "123e4567-e89b-42d3-a456-426614174000",
+    );
+    expect(acquisitionFromSearchParams(url.searchParams)).toMatchObject({
+      source: "newsletter",
+      medium: "email",
+      campaign: "nov_digest",
+    });
+  });
+
+  it("keeps the demo defaults when the visitor arrived without attribution", () => {
+    const url = new URL(buildDemoLoginSignupUrl({}), "https://app.test");
+    expect(url.searchParams.get("source")).toBe("demo");
+    expect(url.searchParams.get("utm_medium")).toBe("product");
+    expect(url.searchParams.get("utm_campaign")).toBe("demo_login");
   });
 });

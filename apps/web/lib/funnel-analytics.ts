@@ -195,6 +195,53 @@ function clinicFitAttributionParams(
   return params;
 }
 
+export const DEMO_UTM_PARAMS = [
+  "utm_source",
+  "utm_medium",
+  "utm_campaign",
+  "utm_content",
+  "utm_term",
+] as const;
+export type DemoUtmParam = (typeof DEMO_UTM_PARAMS)[number];
+
+export type DemoAttribution = {
+  /** `source`, else `utm_source`: what signup stores as the acquisition source. */
+  source?: string;
+} & Partial<Record<DemoUtmParam, string>>;
+
+/**
+ * Read where a demo visitor came from. Only `source` and the `utm_*` fields
+ * are read, and only short values made of URL-safe characters survive, so
+ * contact details and arbitrary parameters never reach analytics.
+ */
+export function demoAttributionFromSearchParams(
+  searchParams: SearchParamsReader,
+): DemoAttribution {
+  const attribution: DemoAttribution = {};
+  for (const name of DEMO_UTM_PARAMS) {
+    const value = cleanParam(searchParams.get(name));
+    if (value) attribution[name] = value;
+  }
+  const source =
+    cleanParam(searchParams.get("source")) ?? attribution.utm_source;
+  if (source) attribution.source = source;
+  return attribution;
+}
+
+/** The demo's own "Start my clinic" link, keeping the visitor's attribution. */
+export function buildDemoLoginSignupUrl(
+  attribution: DemoAttribution,
+  options: { appOrigin?: string | null; visitorId?: string | null } = {},
+): string {
+  return buildCloudSignupUrl({
+    appOrigin: options.appOrigin,
+    source: attribution.source ?? "demo",
+    medium: attribution.utm_medium ?? "product",
+    campaign: attribution.utm_campaign ?? "demo_login",
+    visitorId: options.visitorId,
+  });
+}
+
 export function cloudSignupAppOrigin(): string | undefined {
   const raw = process.env.NEXT_PUBLIC_APP_URL?.trim();
   if (!raw) return undefined;
