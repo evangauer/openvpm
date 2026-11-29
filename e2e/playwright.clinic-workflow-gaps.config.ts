@@ -1,8 +1,10 @@
 import { defineConfig } from "@playwright/test";
 
+// Opt-in clinic workflow regression suite. It needs a disposable local
+// database and server; see e2e/README.md before running it.
 export default defineConfig({
-  testDir: "./e2e",
-  testMatch: "jayne-deployment-gaps.spec.ts",
+  testDir: ".",
+  testMatch: "clinic-workflow-gaps.spec.ts",
   workers: 1,
   timeout: 90_000,
   use: {
@@ -16,6 +18,12 @@ export default defineConfig({
   ],
   reporter: [
     ["list"],
-    ["html", { outputFolder: "outputs/jayne-gaps/playwright-report", open: "never" }],
+    [
+      "html",
+      {
+        outputFolder: "../outputs/clinic-workflow-gaps/playwright-report",
+        open: "never",
+      },
+    ],
   ],
 });

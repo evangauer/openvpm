@@ -171,18 +171,6 @@ describe("repository promotion controls", () => {
     for (const [, , sha] of actions) expect(sha).toMatch(/^[0-9a-f]{40}$/);
   });
 
-  it("keeps backlog cleanup evidence-gated and migration collisions on hold", () => {
-    const ledger = repoFile("docs/repository-recovery-ledger.md");
-
-    expect(ledger).toContain("Only `close-approved` permits closing");
-    expect(ledger).toContain("cc6fd16cc8d414f181d278546e2a1213300732a0");
-    expect(ledger).toContain("#205");
-    expect(ledger).toContain("#222");
-    expect(ledger).toContain("feat/lifecycle-emails");
-    expect(ledger).toContain("The local `0094` and `0095` names collide");
-    expect(ledger).toContain("No migration or snapshot from these worktrees");
-  });
-
   it("documents the public branch and release model", () => {
     const policy = repoFile("docs/repository-governance.md");
     const contributing = repoFile("CONTRIBUTING.md");

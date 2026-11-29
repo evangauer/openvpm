@@ -1,8 +1,11 @@
 import { defineConfig, devices } from "@playwright/test";
+
+// Opt-in suite for a deployed instance. It needs an explicitly provisioned
+// synthetic practice fixture; see e2e/README.md before running it.
 export default defineConfig({
-  testDir: "./e2e",
-  outputDir: "outputs/jayne-followup/test-results",
-  testMatch: "jayne-followup.spec.ts",
+  testDir: ".",
+  outputDir: "../outputs/hosted-followup/test-results",
+  testMatch: "hosted-followup.spec.ts",
   workers: 1,
   timeout: 120_000,
   use: {
@@ -19,6 +22,6 @@ export default defineConfig({
   ],
   reporter: [
     ["list"],
-    ["html", { outputFolder: "outputs/jayne-followup/report", open: "never" }],
+    ["html", { outputFolder: "../outputs/hosted-followup/report", open: "never" }],
   ],
 });

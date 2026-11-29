@@ -22,9 +22,9 @@ pnpm exec playwright install chromium webkit
 # Set these through your local secret/environment mechanism:
 # OFFLINE_E2E_ADMIN_DATABASE_URL: local database administrator connection
 # OPENPIMS_APP_DB_PASSWORD: existing local restricted-role password
-pnpm exec playwright test --config=playwright.offline.config.ts
+pnpm exec playwright test --config=e2e/playwright.offline.config.ts
 # To build and test the actual standalone production server:
-OFFLINE_E2E_SERVER_MODE=production pnpm exec playwright test --config=playwright.offline.config.ts
+OFFLINE_E2E_SERVER_MODE=production pnpm exec playwright test --config=e2e/playwright.offline.config.ts
 ```
 
 Production mode also requires `openssl`. It generates a temporary self-signed

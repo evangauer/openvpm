@@ -405,7 +405,7 @@ OpenVPM Cloud is the hosted service for clinics that do not want to run infrastr
 
 Hosted Stripe setup uses monthly and annual recurring per-location prices in `STRIPE_PRICE_CLOUD_LOCATION` and `STRIPE_PRICE_CLOUD_LOCATION_ANNUAL`. Checkout contains one customer-facing OpenVPM Cloud line item. `STRIPE_PRICE_CLOUD_USER` and `STRIPE_PRICE_CLOUD` are legacy-only for existing subscriptions and are not used for new checkout.
 
-For hosted deployment details, see [docs/hosted-cloud-production.md](docs/hosted-cloud-production.md).
+To run OpenVPM as a hosted service for many clinics, see [docs/production-deployment.md](docs/production-deployment.md).
 
 For self-hosted clinic integrations, follow [Stripe payment setup](docs/help/self-hosted-payments.md) and [SMS setup](docs/help/self-hosted-sms.md). For a practice owner handling care and checkout alone, see [Run a solo practice](https://docs.openvpm.com/guides/run-a-solo-practice).
 

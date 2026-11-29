@@ -99,6 +99,10 @@ jobs:
       - run: pnpm install --frozen-lockfile
 
       - name: Verify public release contents
+        env:
+          # Optional maintainer-held regexes (names, accounts) that must never
+          # appear in tracked files. Unavailable to forks; generic rules still run.
+          OSS_PRIVATE_DENYLIST: ${{ secrets.OSS_PRIVATE_DENYLIST }}
         run: pnpm verify:oss-release
 
       - name: Audit production dependencies
@@ -113,6 +117,49 @@ jobs:
 
       - run: pnpm build
         # Note: next build includes linting — no separate lint step needed
+
+  secret-scan:
+    name: Secret scan
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      # Official gitleaks release, pinned by version and archive checksum.
+      GITLEAKS_VERSION: 8.30.1
+      GITLEAKS_SHA256: 551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          # The scan reads every commit the pull request or push adds.
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Install gitleaks
+        run: |
+          archive="gitleaks_${GITLEAKS_VERSION}_linux_x64.tar.gz"
+          curl -fsSL --retry 3 -o "$RUNNER_TEMP/$archive" \
+            "https://github.com/gitleaks/gitleaks/releases/download/v${GITLEAKS_VERSION}/${archive}"
+          echo "${GITLEAKS_SHA256}  $RUNNER_TEMP/$archive" | sha256sum --check --strict
+          tar -xzf "$RUNNER_TEMP/$archive" -C "$RUNNER_TEMP" gitleaks
+
+      # Uses .gitleaks.toml: the default rules plus the exact synthetic values
+      # that unit tests use. Findings are redacted in the log.
+      - name: Scan new commits for secrets
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          PUSH_BEFORE_SHA: ${{ github.event.before }}
+        run: |
+          if [ "$EVENT_NAME" = "pull_request" ]; then
+            range="$PR_BASE_SHA..$PR_HEAD_SHA"
+          elif [[ "$PUSH_BEFORE_SHA" =~ ^[0-9a-f]{40}$ && ! "$PUSH_BEFORE_SHA" =~ ^0+$ ]] &&
+            git cat-file -e "$PUSH_BEFORE_SHA^{commit}" 2>/dev/null; then
+            range="$PUSH_BEFORE_SHA..$GITHUB_SHA"
+          else
+            range="-1 $GITHUB_SHA"
+          fi
+          "$RUNNER_TEMP/gitleaks" git --no-banner --redact --config .gitleaks.toml \
+            --log-opts="--no-merges $range" .
 
   migration-integrity:
     name: Migration history integrity
