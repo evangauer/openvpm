@@ -3,6 +3,10 @@ import { randomUUID } from "node:crypto";
 import { tmpdir } from "node:os";
 import path from "node:path";
 
+// Playwright resolves paths and runs the web server relative to this file;
+// the offline server expects the repository root as its working directory.
+const repositoryRoot = path.resolve(__dirname, "..");
+
 // Each invocation owns its server, database and private fixture manifest.
 const runDirectory =
   process.env.OFFLINE_E2E_DIRECTORY ??
@@ -15,7 +19,7 @@ const baseURL =
 process.env.OFFLINE_E2E_BASE_URL = baseURL;
 
 export default defineConfig({
-  testDir: "./e2e",
+  testDir: ".",
   testMatch: ["offline-workspace.spec.ts", "offline-field.spec.ts"],
   outputDir:
     process.env.OFFLINE_E2E_ARTIFACT_DIRECTORY ??
@@ -72,6 +76,7 @@ export default defineConfig({
   ],
   webServer: {
     command: "node e2e/offline/server.mjs",
+    cwd: repositoryRoot,
     url: `${baseURL}/api/auth/csrf`,
     reuseExistingServer: false,
     ignoreHTTPSErrors: true,

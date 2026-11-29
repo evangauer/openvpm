@@ -3,8 +3,8 @@ import { randomUUID } from "node:crypto";
 import { createRequire } from "node:module";
 import path from "node:path";
 
-const enabled = process.env.JAYNE_GAPS_E2E === "1";
-const databaseUrl = process.env.JAYNE_GAPS_E2E_DATABASE_URL;
+const enabled = process.env.CLINIC_WORKFLOW_E2E === "1";
+const databaseUrl = process.env.CLINIC_WORKFLOW_E2E_DATABASE_URL;
 test.skip(
   !enabled,
   "Requires an explicitly selected disposable local clinic database",
@@ -17,8 +17,8 @@ const ids = {
   booking: randomUUID(),
   product: randomUUID(),
 };
-const productName = `Synthetic Jayne medication ${ids.product.slice(0, 8)} per mL`;
-const patientName = `Synthetic Jayne ${ids.patient.slice(0, 8)}`;
+const productName = `Synthetic workflow medication ${ids.product.slice(0, 8)} per mL`;
+const patientName = `Synthetic workflow ${ids.patient.slice(0, 8)}`;
 let sql: any;
 let practiceId: string;
 let clientId: string;
@@ -56,11 +56,11 @@ test.beforeAll(async () => {
   if (
     !["localhost", "127.0.0.1"].includes(url.hostname) ||
     !["localhost", "127.0.0.1"].includes(base.hostname) ||
-    !url.pathname.startsWith("/openvpm_jayne_") ||
+    !url.pathname.startsWith("/openvpm_workflow_e2e_") ||
     process.env.DATABASE_URL !== databaseUrl
   )
     throw new Error(
-      "Use a matching disposable local openvpm_jayne_ database and server",
+      "Use a matching disposable local openvpm_workflow_e2e_ database and server",
     );
   sql = require("postgres")(databaseUrl, { max: 1 });
   const [user] =
@@ -79,7 +79,7 @@ test.beforeAll(async () => {
     [ids.visit, "in_exam"],
     [ids.booking, "scheduled"],
   ]) {
-    await sql`insert into appointments (id, practice_id, patient_id, client_id, doctor_id, location_id, status, origin, start_time, end_time, notes) values (${id}, ${practiceId}, ${id === ids.visit ? ids.patient : ids.bookingPatient}, ${clientId}, ${user.id}, ${location.id}, ${status}, ${id === ids.visit ? "field" : "scheduled"}, date_trunc('day', now()) + interval '16 hours', date_trunc('day', now()) + interval '16 hours 30 minutes', 'Synthetic Jayne regression')`;
+    await sql`insert into appointments (id, practice_id, patient_id, client_id, doctor_id, location_id, status, origin, start_time, end_time, notes) values (${id}, ${practiceId}, ${id === ids.visit ? ids.patient : ids.bookingPatient}, ${clientId}, ${user.id}, ${location.id}, ${status}, ${id === ids.visit ? "field" : "scheduled"}, date_trunc('day', now()) + interval '16 hours', date_trunc('day', now()) + interval '16 hours 30 minutes', 'Synthetic workflow regression')`;
   }
 });
 test.afterAll(async () => {

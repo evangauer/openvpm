@@ -1,0 +1,14 @@
+blank_issues_enabled: true
+contact_links:
+  - name: Report a security vulnerability
+    url: https://github.com/evangauer/openvpm/security/policy
+    about: Please report vulnerabilities privately as described in the security policy, not in a public issue.
+  - name: Ask a question or share an idea
+    url: https://github.com/evangauer/openvpm/discussions
+    about: Setup help, questions, and early ideas belong in Discussions.
+  - name: Staff guides
+    url: https://docs.openvpm.com
+    about: How to use OpenVPM day to day in a clinic.
+  - name: Self-hosting guide
+    url: https://github.com/evangauer/openvpm#readme
+    about: Install, configure, and run your own OpenVPM.

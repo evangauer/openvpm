@@ -21,6 +21,10 @@
     "clean": "turbo clean",
     "test:e2e": "playwright test",
     "test:e2e:ui": "playwright test --ui",
+    "test:e2e:offline": "playwright test --config=e2e/playwright.offline.config.ts",
+    "test:e2e:clinic-workflow-gaps": "playwright test --config=e2e/playwright.clinic-workflow-gaps.config.ts",
+    "test:e2e:clinic-followup": "playwright test --config=e2e/playwright.clinic-followup.config.ts",
+    "test:e2e:hosted-followup": "playwright test --config=e2e/playwright.hosted-followup.config.ts",
     "verify:oss-release": "node scripts/verify-oss-release.mjs"
   },
   "devDependencies": {

@@ -16,7 +16,7 @@ const appPassword = process.env.OPENPIMS_APP_DB_PASSWORD;
 const production = process.env.OFFLINE_E2E_SERVER_MODE === "production";
 const publicOrigin = production ? "https://127.0.0.1:3457" : "http://127.0.0.1:3457";
 if (!directory || !adminUrl || !appPassword) {
-  throw new Error("Set OFFLINE_E2E_ADMIN_DATABASE_URL and OPENPIMS_APP_DB_PASSWORD; use playwright.offline.config.ts.");
+  throw new Error("Set OFFLINE_E2E_ADMIN_DATABASE_URL and OPENPIMS_APP_DB_PASSWORD; use e2e/playwright.offline.config.ts.");
 }
 const target = new URL(adminUrl);
 if (!["localhost", "127.0.0.1", "[::1]"].includes(target.hostname) ||

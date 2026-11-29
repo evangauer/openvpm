@@ -1,0 +1,22 @@
+# Secret scanning for pull requests and pushes (see the secret-scan job in
+# .github/workflows/ci.yml). Uses the gitleaks default rules plus one narrow
+# allowlist for synthetic values used by unit tests.
+
+title = "OpenVPM secret scan"
+
+[extend]
+useDefault = true
+
+# apps/web unit tests use these fixed, synthetic secrets and tokens. They look
+# like keys but unlock nothing. Only these exact values are allowed, so a new
+# key anywhere (including in a test) still fails the scan.
+[[allowlists]]
+description = "Synthetic secrets in apps/web unit tests"
+regexTarget = "secret"
+regexes = [
+  '''^0ba11c8c03cc892e40cac090ac14c4db6e655ecfaff2490257fbe4c10fba19f9$''',
+  '''^Xk7pQ2mR9vLw$''',
+  '''^q3vV9rJcK0m8yTfLw2ZpXa7Ns4Hd6Bu1Ee5Gi0Ko9Rs=$''',
+  '''^ovpm_ZyXwVuTsRqPoNmLkJiHgFeDcBa987654$''',
+  '''^integration-secret-at-least-32-characters$''',
+]

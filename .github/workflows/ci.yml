@@ -99,6 +99,10 @@ jobs:
       - run: pnpm install --frozen-lockfile
 
       - name: Verify public release contents
+        env:
+          # Optional maintainer-held regexes (names, accounts) that must never
+          # appear in tracked files. Unavailable to forks; generic rules still run.
+          OSS_PRIVATE_DENYLIST: ${{ secrets.OSS_PRIVATE_DENYLIST }}
         run: pnpm verify:oss-release
 
       - name: Audit production dependencies
@@ -113,6 +117,29 @@ jobs:
 
       - run: pnpm build
         # Note: next build includes linting — no separate lint step needed
+
+  secret-scan:
+    name: Secret scan
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      pull-requests: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          # gitleaks scans every commit the pull request or push adds.
+          fetch-depth: 0
+          persist-credentials: false
+
+      # Uses .gitleaks.toml (default rules plus the synthetic test values).
+      # No license key is needed for a repository owned by a personal account.
+      - uses: gitleaks/gitleaks-action@e0c47f4f8be36e29cdc102c57e68cb5cbf0e8d1e # v3.0.0
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          GITLEAKS_VERSION: 8.30.1
+          GITLEAKS_CONFIG: .gitleaks.toml
+          GITLEAKS_ENABLE_COMMENTS: "false"
 
   migration-integrity:
     name: Migration history integrity

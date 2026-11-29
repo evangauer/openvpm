@@ -341,5 +341,5 @@ UI, printing phase timings at the end.
 - **Launch-blocking gap at drill time:** file binaries existed only in primary
   object storage. The independent-copy implementation now has a separate
   activation gate; it is not operationally complete until provider setup,
-  backfill, and the combined-loss drill in the file/object runbook pass. Track
-  that evidence in OPENVPM-41.
+  backfill, and the combined-loss drill in the file/object runbook pass. Record
+  that evidence with the release.

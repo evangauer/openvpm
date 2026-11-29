@@ -1,6 +1,6 @@
 import { test, expect, type Page } from "@playwright/test";
 import { readFileSync } from "node:fs";
-const enabled = process.env.JAYNE_HOSTED_E2E === "1";
+const enabled = process.env.HOSTED_FOLLOWUP_E2E === "1";
 test.skip(
   !enabled,
   "Requires an explicitly provisioned synthetic hosted practice",
@@ -20,7 +20,7 @@ async function query(page: Page, procedure: string, input: unknown) {
 }
 test.beforeAll(async ({}, info) => {
   if (!enabled) return;
-  fixture = JSON.parse(readFileSync(process.env.JAYNE_HOSTED_FIXTURE!, "utf8"));
+  fixture = JSON.parse(readFileSync(process.env.HOSTED_FOLLOWUP_FIXTURE!, "utf8"));
   projectName = info.project.name;
   ids = fixture.cases[projectName];
   productName = ids.productName;
@@ -36,8 +36,8 @@ test.beforeEach(async ({ page }) => {
     localStorage.setItem("openvpm.cookie-consent.v1", "essential");
     sessionStorage.setItem("ovpm_verify_email_dismissed", "1");
   });
-  if (process.env.JAYNE_PREVIEW_ACCESS_URL)
-    await page.goto(process.env.JAYNE_PREVIEW_ACCESS_URL);
+  if (process.env.HOSTED_FOLLOWUP_PREVIEW_ACCESS_URL)
+    await page.goto(process.env.HOSTED_FOLLOWUP_PREVIEW_ACCESS_URL);
   await page.goto("/login");
   await page.getByLabel("Email").fill(fixture.email);
   await page.getByLabel("Password").fill(fixture.password);
