@@ -26,7 +26,10 @@ import {
   draftSoapNote,
 } from "@/lib/ai/soap-draft";
 import { rateLimit } from "@/lib/rate-limit";
-import { recordUsage } from "@/lib/billing/usage";
+import { randomUUID } from "node:crypto";
+import { recordUsageEvent } from "@/lib/billing/usage";
+import { readUsageAvailability } from "@/lib/billing/usage-limits";
+import type { ModelUsage } from "@/lib/ai/model-usage";
 import { readHostedAiAccess } from "@/lib/billing/ai-access";
 import {
   lockPracticeForExternalSideEffects,
@@ -339,15 +342,26 @@ export const aiRouter = createRouter({
           message: aiAccess.message ?? "OpenVPM AI is not available.",
         });
       }
+      // A trial stops at its AI action cap (paid plans are billed for overage).
+      const availability = await readUsageAvailability(
+        ctx.db,
+        ctx.practiceId,
+        "ai_action",
+      );
+      if (!availability.allowed) {
+        throw new TRPCError({ code: "FORBIDDEN", message: availability.message! });
+      }
 
+      let model: ModelUsage | null = null;
+      let draft;
       try {
-        const draft = await draftSoapNote({
-          ...chart,
-          visitContext: input.visitContext,
-        });
-        // Meter successful drafts like agent runs (no-op on self-host).
-        await recordUsage({ practiceId: ctx.practiceId, kind: "ai_run" });
-        return draft;
+        draft = await draftSoapNote(
+          {
+            ...chart,
+            visitContext: input.visitContext,
+          },
+          { onUsage: (usage) => (model = usage) },
+        );
       } catch (e) {
         if (e instanceof AgentNotConfiguredError) {
           throw new TRPCError({
@@ -363,6 +377,18 @@ export const aiRouter = createRouter({
           message: "Could not draft the note. Try again.",
         });
       }
+      // One successful in-chart draft is one AI action (no-op on self-host).
+      await recordUsageEvent(
+        ctx.db,
+        {
+          practiceId: ctx.practiceId,
+          feature: "soap_draft",
+          sourceKey: `soap-draft:${randomUUID()}`,
+          model,
+        },
+        { afterCommit: ctx.postCommitEffect },
+      );
+      return draft;
     }),
 
   /**

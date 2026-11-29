@@ -200,7 +200,9 @@ export function ActivationChecklist() {
       key: "ai",
       label: "Ask the AI assistant something",
       hint: "Try “Which pets are overdue for vaccines?”",
-      done: (subscriptionData.usage?.aiRuns ?? 0) > 0,
+      done:
+        (subscriptionData.usage?.units.find((unit) => unit.unit === "ai_action")
+          ?.used ?? 0) > 0,
       href: "/agent",
     },
   ];

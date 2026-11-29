@@ -17,6 +17,9 @@ import { EmptyState } from "@/components/common/empty-state";
 import { PageLoading } from "@/components/common/loading";
 import { SmsRecoveryConsole } from "@/components/admin/sms-recovery-console";
 import { ClinicPilotConsole } from "@/components/admin/clinic-pilot-console";
+import { PlatformActivityPanel } from "@/components/admin/platform-activity-panel";
+import { SelfHostedInstancesPanel } from "@/components/admin/self-hosted-instances-panel";
+import { UsageBillingPanel } from "@/components/admin/usage-billing-panel";
 import { BUILD_SCENE_LABELS } from "@/lib/build/catalog";
 import { DEMO_DISCLOSURE_FOLLOWUP_V2 } from "@/lib/growth/demo-disclosure";
 
@@ -318,6 +321,10 @@ export default function AdminPage() {
           );
         })}
       </div>
+
+      <PlatformActivityPanel />
+      <SelfHostedInstancesPanel />
+      <UsageBillingPanel />
 
       <ClinicPilotConsole practices={data.practices} />
 

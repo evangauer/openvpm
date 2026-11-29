@@ -141,7 +141,7 @@ pnpm type-check
 pnpm test
 pnpm build
 OFFLINE_WORKSPACE_DB_INTEGRATION=1 pnpm --filter @openpims/web exec vitest run server/__tests__/offline-field.integration.test.ts
-OFFLINE_E2E_SERVER_MODE=production pnpm exec playwright test --config=playwright.offline.config.ts
+OFFLINE_E2E_SERVER_MODE=production pnpm exec playwright test --config=e2e/playwright.offline.config.ts
 ```
 
 Database drills require local owner credentials and `OPENPIMS_APP_DB_PASSWORD`.

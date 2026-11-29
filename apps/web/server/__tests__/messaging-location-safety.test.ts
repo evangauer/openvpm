@@ -30,8 +30,7 @@ const mocks = vi.hoisted(() => {
     TelnyxError: MockTelnyxError,
     TelnyxMutationUncertainError: MockTelnyxMutationUncertainError,
     TelnyxNotConfiguredError: MockTelnyxNotConfiguredError,
-    usageForPractice: vi.fn(async () => 0),
-    currentPeriodMonth: vi.fn(() => "2026-06"),
+    practiceUsageSummary: vi.fn(async () => null),
     lockPracticeForExternalSideEffects: vi.fn(async () => true),
     loadSmsProviderEventGateSummaryInTransaction: vi.fn(async () => ({
       pending: 0,
@@ -76,8 +75,7 @@ vi.mock("@/lib/messaging/provisioning-attempt-gate", () => ({
 }));
 
 vi.mock("@/lib/billing/usage", () => ({
-  usageForPractice: mocks.usageForPractice,
-  currentPeriodMonth: mocks.currentPeriodMonth,
+  practiceUsageSummary: mocks.practiceUsageSummary,
 }));
 
 vi.mock("@/lib/recovery-hold", () => ({
@@ -758,10 +756,10 @@ describe("messaging location target safety", () => {
       message: "Practice not found",
     });
 
-    expect(mocks.usageForPractice).toHaveBeenCalledWith(
+    expect(mocks.practiceUsageSummary).toHaveBeenCalledWith(
+      db,
       PRACTICE_ID,
-      "sms",
-      "2026-06",
+      expect.objectContaining({ fallbackLocationCount: 0 }),
     );
   });
 
@@ -1979,7 +1977,9 @@ describe("messaging location sender join scoping", () => {
     expect(source).toContain("function activePracticePredicate");
     expect(source).toContain("function activePracticeWhere");
     expect(source).toContain("throw practiceNotFound()");
-    expect(source).toContain('getPlan(practice.tier ?? "free")');
+    expect(source).toContain(
+      "practiceUsageSummary(ctx.db, ctx.practiceId",
+    );
     expect(source).not.toContain('practice?.tier ?? "free"');
 
     const statusJoins = source.match(

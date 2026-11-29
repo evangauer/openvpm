@@ -154,6 +154,7 @@ describe("buildSubscriptionCheckoutSessionParams", () => {
         billingCadence: "month",
         source: "settings",
       },
+      billing_mode: { type: "flexible" },
     });
   });
 
@@ -177,6 +178,8 @@ describe("buildSubscriptionCheckoutSessionParams", () => {
     expect(params.subscription_data).toMatchObject({
       description: "OpenVPM Cloud — annual",
       metadata: { billingCadence: "year" },
+      // Annual plans take monthly overage items, which needs flexible mode.
+      billing_mode: { type: "flexible" },
     });
   });
 

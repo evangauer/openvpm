@@ -236,6 +236,9 @@ function ScribeTool({
 
   const transcribeRef = useRef(transcribeSegment.mutateAsync);
   transcribeRef.current = transcribeSegment.mutateAsync;
+  // The last recording that produced text here. A note drafted from a Scribe
+  // recording is part of Scribe rather than a separate AI action.
+  const recordingKeyRef = useRef<string | null>(null);
 
   const recorder = useScribeRecorder({
     transcribe: useCallback(
@@ -243,11 +246,13 @@ function ScribeTool({
       // stored segment to deduplicate and does not send the key.
       async ({ clientKey: _clientKey, ...input }) => {
         try {
-          return await transcribeRef.current({
+          const result = await transcribeRef.current({
             ...input,
             patientName: patientRef.current.patientName.trim() || undefined,
             species: patientRef.current.species.trim() || undefined,
           });
+          recordingKeyRef.current = input.recordingKey;
+          return result;
         } catch (error) {
           return rethrowForRecorder(error);
         }
@@ -288,6 +293,7 @@ function ScribeTool({
       transcript: transcript.trim(),
       patientName: patientName.trim() || undefined,
       species: species.trim() || undefined,
+      recordingKey: recordingKeyRef.current ?? undefined,
     });
   }, [draftMutate, patientName, species, transcript]);
 
@@ -343,6 +349,7 @@ function ScribeTool({
 
   function startOver() {
     recorder.reset();
+    recordingKeyRef.current = null;
     setDraftWhenReady(false);
     setConsentOpen(false);
     setPatientName("");

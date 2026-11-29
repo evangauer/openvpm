@@ -1,0 +1,45 @@
+name: DCO
+
+# Contributions are accepted under the Developer Certificate of Origin: each
+# commit carries a Signed-off-by trailer naming its author (`git commit -s`).
+# See CONTRIBUTING.md#developer-certificate-of-origin.
+
+on:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  dco:
+    name: DCO sign-off
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      # Release pull requests carry commits that were checked when they
+      # entered development, plus the merge commits that promoted them.
+      - name: Decide which commits to check
+        id: scope
+        env:
+          HEAD_REF: ${{ github.head_ref }}
+          HEAD_REPOSITORY: ${{ github.event.pull_request.head.repo.full_name }}
+        run: |
+          if [ "$HEAD_REPOSITORY" = "$GITHUB_REPOSITORY" ] && { [ "$HEAD_REF" = development ] || [ "$HEAD_REF" = staging ]; }; then
+            echo "::notice::Release promotion from '$HEAD_REF': its commits were checked when they entered development."
+            echo "check=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "check=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        if: steps.scope.outputs.check == 'true'
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Check every commit is signed off by its author
+        if: steps.scope.outputs.check == 'true'
+        env:
+          BASE_REF: ${{ github.base_ref }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: node scripts/check-dco.mjs "origin/$BASE_REF" "$HEAD_SHA"

@@ -1,4 +1,4 @@
 import { createSubscriptionWebhookHandler } from "@/lib/billing/subscription-webhook";
 
-/** Existing Get Talky subscriptions retain their original signing secret. */
+/** Subscriptions on the original Stripe account keep their original signing secret. */
 export const POST = createSubscriptionWebhookHandler("legacy");

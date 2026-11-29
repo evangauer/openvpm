@@ -13,10 +13,9 @@ dist/
 # Turbo
 .turbo/
 
-# Environment
-.env
-.env.local
-.env.*.local
+# Environment files hold real secrets. Only the documented example is public.
+.env*
+!.env.example
 
 # IDE
 .vscode/
@@ -36,22 +35,27 @@ pnpm-debug.log*
 # Testing
 coverage/
 
-# Internal build/launch docs (not for public repo)
-PIMS-CLAUDE-CODE-PROMPT.md
-LAUNCH-*.md
-DEMO-WALKTHROUGH-SCRIPT.md
-WEBSITE-BUILD-PROMPT.md
-.vercel
-docs/screenshots/audit/
+# Private operator material. Keep notes, drafts, exports, and anything else
+# that must never be published under /private/ (or list personal files in
+# .git/info/exclude). Office documents at the root are never source files.
+/private/
+/*.docx
+/*.xlsx
+/*.pptx
+/*.pdf
+
+# Test and drill output, including reports from the opt-in e2e suites
+outputs/
 test-results/
 playwright-report/
-CAVSG_AI_Innovator_Survey_COMPLETED.docx
-package-lock.json
+docs/screenshots/audit/
 
-# Local MCP server config (not for the public repo)
+# Deployment and local tool configuration
+.vercel
 .mcp.json
 .codex/
 .gstack/
+package-lock.json
 
 # Local Supabase CLI project linkage and generated state
 /supabase/.temp/

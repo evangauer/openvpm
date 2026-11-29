@@ -2,7 +2,15 @@
 import Stripe from "stripe";
 
 const get = (name) => process.env[`STRIPE_OPENVPM_${name}`]?.trim();
-const required = ["ACCOUNT_ID", "SECRET_KEY", "SUBSCRIPTION_WEBHOOK_SECRET", "PRICE_CLOUD_LOCATION", "PRICE_CLOUD_LOCATION_ANNUAL", "PRICE_AI_OVERAGE", "PRICE_SMS_OVERAGE", "BILLING_PORTAL_CONFIGURATION"];
+const required = ["ACCOUNT_ID", "SECRET_KEY", "SUBSCRIPTION_WEBHOOK_SECRET", "PRICE_CLOUD_LOCATION", "PRICE_CLOUD_LOCATION_ANNUAL", "PRICE_AI_ACTION_OVERAGE", "PRICE_SCRIBE_MINUTE_OVERAGE", "PRICE_TEXT_SEGMENT_OVERAGE", "BILLING_PORTAL_CONFIGURATION"];
+// Flat per-unit overage prices (cents) and meter event names. Keep in sync with
+// CLOUD_USAGE_PRICING in apps/web/lib/billing/plans.ts and
+// DEFAULT_METER_EVENT_NAMES in apps/web/lib/billing/stripe-meters.ts.
+const overageSpecs = [
+  ["PRICE_AI_ACTION_OVERAGE", 8, process.env.STRIPE_METER_EVENT_AI_ACTION_OVERAGE?.trim() || "openvpm_ai_action_overage"],
+  ["PRICE_SCRIBE_MINUTE_OVERAGE", 2, process.env.STRIPE_METER_EVENT_SCRIBE_MINUTE_OVERAGE?.trim() || "openvpm_scribe_minute_overage"],
+  ["PRICE_TEXT_SEGMENT_OVERAGE", 4, process.env.STRIPE_METER_EVENT_TEXT_SEGMENT_OVERAGE?.trim() || "openvpm_text_segment_overage"],
+];
 const missing = required.filter((name) => !get(name));
 if (missing.length) {
   console.error(JSON.stringify({ ready: false, missing: missing.map((name) => `STRIPE_OPENVPM_${name}`) }));
@@ -24,14 +32,13 @@ try {
       throw new Error(`Invalid ${name}: expected active USD ${amount} cents per ${interval} per location.`);
     }
   }
-  for (const [name, overage] of [["PRICE_AI_OVERAGE", 5], ["PRICE_SMS_OVERAGE", 3]]) {
-    const p = await client.prices.retrieve(get(name), { expand: ["tiers"] });
-    if (!p.active || p.currency !== "usd" || p.recurring?.interval !== "month" || p.recurring?.interval_count !== 1 || p.recurring?.usage_type !== "metered" || !p.recurring.meter || p.billing_scheme !== "tiered" || p.tiers_mode !== "graduated" || p.tiers?.length !== 2 || p.tiers[0].up_to !== 1000 || p.tiers[0].unit_amount !== 0 || (p.tiers[0].flat_amount ?? 0) !== 0 || p.tiers[1].up_to !== null || p.tiers[1].unit_amount !== overage || (p.tiers[1].flat_amount ?? 0) !== 0) {
-      throw new Error(`Invalid ${name}: expected 1,000 included units then USD ${overage} cents per unit.`);
+  for (const [name, cents, expectedEventName] of overageSpecs) {
+    const p = await client.prices.retrieve(get(name));
+    if (!p.active || p.currency !== "usd" || p.recurring?.interval !== "month" || p.recurring?.interval_count !== 1 || p.recurring?.usage_type !== "metered" || !p.recurring.meter || p.billing_scheme !== "per_unit" || p.unit_amount !== cents || p.transform_quantity) {
+      throw new Error(`Invalid ${name}: expected a monthly metered USD ${cents} cents per unit price on a meter.`);
     }
     const meter = await client.billing.meters.retrieve(p.recurring.meter);
-    const expectedEventName = name === "PRICE_AI_OVERAGE" ? "openvpm_ai_run" : "openvpm_sms";
-    if (meter.status !== "active" || meter.event_name !== expectedEventName) throw new Error(`Invalid ${name} meter binding.`);
+    if (meter.status !== "active" || meter.event_name !== expectedEventName || meter.default_aggregation?.formula !== "sum") throw new Error(`Invalid ${name} meter binding.`);
   }
   const portal = await client.billingPortal.configurations.retrieve(get("BILLING_PORTAL_CONFIGURATION"));
   if (!portal.active || !portal.features.subscription_cancel.enabled || !portal.features.payment_method_update.enabled) throw new Error("The customer portal must allow cancellation and payment-method updates.");

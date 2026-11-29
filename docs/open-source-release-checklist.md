@@ -16,9 +16,22 @@ pnpm audit --prod --audit-level high
 
 `verify:oss-release` examines only Git-tracked files. It fails when it finds a
 private migration handoff artifact, a tracked environment file other than the
-public example, a database/archive export, private-key material, or a missing
-public setup/security file. It reports only the file and rule; it never prints
-the matching value.
+public example, a database/archive export, private-key material, a missing
+public setup/security file, or internal operating material: team-scoped
+deployment URLs and identifiers, links into private trackers and workspaces,
+files under `private/` or `outputs/`, and private-file markers. It reports only
+the file, line, and rule; it never prints the matching value.
+
+The public rules describe shapes, never real names. Maintainers keep a private
+denylist of the people, clinics, and accounts that must not appear, as
+newline-separated regular expressions (case-insensitive; blank lines and `#`
+comments are ignored). Pass it as `OSS_PRIVATE_DENYLIST`, or point
+`OSS_PRIVATE_DENYLIST_FILE` at a file kept outside the repository. CI reads the
+`OSS_PRIVATE_DENYLIST` repository secret; findings name only the entry number.
+
+CI also runs a gitleaks secret scan over each pull request's commits using
+`.gitleaks.toml`. If a test needs a new synthetic value that looks like a key,
+add that exact value to the allowlist there rather than allowlisting a path.
 
 ## Fresh-machine rehearsal
 

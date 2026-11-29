@@ -2,7 +2,9 @@ import { and, eq, isNull } from "drizzle-orm";
 import { TRPCError } from "@trpc/server";
 import { auditLog, practices } from "@openpims/db";
 import type { Database } from "@openpims/db/client";
+import type { UsageUnit } from "@openpims/db";
 import { readHostedAiAccess } from "@/lib/billing/ai-access";
+import { readUsageAvailability } from "@/lib/billing/usage-limits";
 import { billingEnforced } from "@/lib/billing/plans";
 import { rateLimit } from "@/lib/rate-limit";
 import {
@@ -23,6 +25,8 @@ export type ScribeContext = {
   db: Database;
   practiceId: string;
   user: { id: string };
+  /** Runs after the request's transaction commits (e.g. Stripe delivery). */
+  postCommitEffect?: (effect: (rootDb: Database) => Promise<void>) => void;
 };
 
 export function activePracticeWhere(practiceId: string) {
@@ -63,7 +67,13 @@ export function scribeNotAvailable(): TRPCError {
  */
 export async function assertMayCallProvider(
   ctx: ScribeContext,
-  limit: { name: string; perMinute: number; message: string },
+  limit: {
+    name: string;
+    perMinute: number;
+    message: string;
+    /** The usage this call spends, checked against a trial's hard cap. */
+    unit?: UsageUnit;
+  },
 ) {
   if (!scribeRolloutEnabled() || !scribeClinicAllowed(ctx.practiceId)) {
     throw scribeNotAvailable();
@@ -105,6 +115,17 @@ export async function assertMayCallProvider(
       code: "FORBIDDEN",
       message: aiAccess.message ?? "OpenVPM AI is not available.",
     });
+  }
+
+  if (limit.unit) {
+    const availability = await readUsageAvailability(
+      ctx.db,
+      ctx.practiceId,
+      limit.unit,
+    );
+    if (!availability.allowed) {
+      throw new TRPCError({ code: "FORBIDDEN", message: availability.message! });
+    }
   }
 }
 

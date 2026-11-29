@@ -65,7 +65,10 @@ Self-hosted installations ignore that setting.
 ## Speech-to-text options
 
 **A Gemini model.** If `AI_MODEL` is a Gemini model, recording works with no more
-settings. If `AI_MODEL` is a model that cannot take audio, such as Claude, set
+settings: Scribe transcribes with the cheaper `gemini-3.5-flash-lite` at the
+minimal thinking level, and drafts the note with `AI_MODEL`. Set
+`SCRIBE_TRANSCRIPTION_MODEL` to transcribe with a different Gemini model. If
+`AI_MODEL` is a model that cannot take audio, such as Claude, set
 `SCRIBE_TRANSCRIPTION_MODEL` to a Gemini model.
 
 **Your own speech server.** Set `SCRIBE_TRANSCRIPTION_URL` to the base URL of any

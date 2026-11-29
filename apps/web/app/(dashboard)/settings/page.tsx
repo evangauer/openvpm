@@ -75,6 +75,7 @@ import { isSafeCheckoutRedirectUrl } from "@/lib/checkout-redirect";
 import { TRIAL_DAYS } from "@/lib/billing/plans";
 import { trialCalendarDaysLeft } from "@/lib/billing/trial-days";
 import { CloudBillingCadencePicker } from "@/components/billing/cloud-billing-cadence-picker";
+import { UsageCard } from "@/components/billing/usage-card";
 import {
   billingCadenceFromQuery,
   type BillingCadence,
@@ -149,6 +150,7 @@ import {
   isSupportedPracticeTimezone,
 } from "@/lib/settings-policy";
 import { downloadCsv, recordsToCsv } from "@/lib/csv/serialize";
+import { UsageStatisticsSettings } from "@/components/settings/usage-statistics-settings";
 
 // ── Types ───────────────────────────────────────────────────
 type Tab =
@@ -1749,16 +1751,7 @@ function BillingTab() {
             ))}
           </div>
 
-          {(currentPlan?.includedSmsPerMonth != null ||
-            currentPlan?.includedAiRunsPerMonth != null) && (
-            <p className="mt-5 border-t border-border pt-4 text-xs text-muted-foreground">
-              This month: {data.usage.sms} of{" "}
-              {currentPlan?.includedSmsPerMonth?.toLocaleString()} included
-              texts · {data.usage.aiRuns} of{" "}
-              {currentPlan?.includedAiRunsPerMonth?.toLocaleString()} included
-              AI actions
-            </p>
-          )}
+          {data.usage ? <UsageCard usage={data.usage} /> : null}
 
           {showSyncNote ? (
             <div
@@ -1992,10 +1985,13 @@ function PlanGrid({
     features: string[];
     seatLimit: number | null;
     locationLimit: number | null;
-    includedSmsPerMonth: number | null;
-    includedAiRunsPerMonth: number | null;
-    aiOveragePriceUsd: number | null;
-    smsOveragePriceUsd: number | null;
+    usage: Array<{
+      unit: string;
+      label: string;
+      noun: { one: string; other: string };
+      includedPerLocation: number;
+      overagePriceUsd: number;
+    }> | null;
     selfServe: boolean;
     purchasable: boolean;
   }>;
@@ -2051,23 +2047,13 @@ function PlanGrid({
                 location
                 {p.locationLimit === 1 ? "" : "s"}
               </li>
-              {p.includedSmsPerMonth ? (
-                <li>
-                  {p.includedSmsPerMonth.toLocaleString()} SMS/mo included
-                  {p.smsOveragePriceUsd
-                    ? `, then $${p.smsOveragePriceUsd}/SMS`
-                    : ""}
+              {p.usage?.map((usage) => (
+                <li key={usage.unit}>
+                  {usage.includedPerLocation.toLocaleString()}{" "}
+                  {usage.noun.other} per location each month, then $
+                  {usage.overagePriceUsd.toFixed(2)} per {usage.noun.one}
                 </li>
-              ) : null}
-              {p.includedAiRunsPerMonth ? (
-                <li>
-                  {p.includedAiRunsPerMonth.toLocaleString()} AI actions/mo
-                  included
-                  {p.aiOveragePriceUsd
-                    ? `, then $${p.aiOveragePriceUsd}/action`
-                    : ""}
-                </li>
-              ) : null}
+              ))}
               {p.features.length > 0 ? (
                 p.features.map((f) => (
                   <li key={f} className="flex items-center gap-1">
@@ -4546,6 +4532,8 @@ function DataTab() {
           </div>
         )}
       </div>
+
+      <UsageStatisticsSettings />
     </div>
   );
 }

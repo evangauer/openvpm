@@ -8,14 +8,30 @@ import {
   timestamp,
   index,
   primaryKey,
+  uniqueIndex,
 } from "drizzle-orm/pg-core";
 import { sql } from "drizzle-orm";
 import { baseColumns } from "./common";
 import { practices } from "./practices";
 
+/** What used the allowance. Each feature counts toward exactly one unit. */
+export const USAGE_FEATURES = [
+  "agent",
+  "soap_draft",
+  "scribe_audio",
+  "sms_out",
+] as const;
+export type UsageFeature = (typeof USAGE_FEATURES)[number];
+
+/** The billing meters: what a plan includes and what overage is charged in. */
+export const USAGE_UNITS = ["ai_action", "scribe_minute", "text_segment"] as const;
+export type UsageUnit = (typeof USAGE_UNITS)[number];
+
 /**
- * Metered usage events for the hosted service (SMS sends, AI agent runs). Rolled
- * up per billing period to charge overage beyond a plan's included allowance.
+ * Metered usage events for the hosted service: AI actions, Scribe minutes and
+ * outbound text segments. Summed per subscription billing period against the
+ * plan's included allowance; only the part of an event above the allowance
+ * (`overageQuantity`) is reported to Stripe.
  * Practice-scoped → covered by RLS (see packages/db/rls/enable-rls.sql).
  * Only written when HOSTED_BILLING_ENABLED — self-host never meters.
  */
@@ -26,15 +42,35 @@ export const usageRecords = pgTable(
     practiceId: uuid("practice_id")
       .notNull()
       .references(() => practices.id),
-    /** "sms" | "ai_run" */
+    /** Legacy rows: "sms" | "ai_run". New rows repeat the unit. */
     kind: varchar("kind", { length: 16 }).notNull(),
+    /** Measured amount in `unit` (e.g. minutes, segments, actions). */
     quantity: integer("quantity").notNull().default(1),
-    /** Billing period as YYYY-MM (UTC). */
+    /** UTC calendar month of the event, kept for exports and old reports. */
     periodMonth: varchar("period_month", { length: 7 }).notNull(),
     /** Stable Stripe meter-event identifier, derived from this row id. */
     stripeMeterIdentifier: varchar("stripe_meter_identifier", { length: 128 }),
     /** Set after the matching Stripe meter event is accepted. */
     stripeMeteredAt: timestamp("stripe_metered_at", { withTimezone: true }),
+    feature: varchar("feature", { length: 24 }).notNull(),
+    unit: varchar("unit", { length: 24 }).notNull(),
+    /** Units counted against the allowance (0 for included work). */
+    billableQuantity: integer("billable_quantity").notNull().default(0),
+    /** Units of this event above the allowance; the only part sent to Stripe. */
+    overageQuantity: integer("overage_quantity").notNull().default(0),
+    /** Idempotency key: one event per practice + feature + source. */
+    sourceKey: varchar("source_key", { length: 200 }).notNull(),
+    occurredAt: timestamp("occurred_at", { withTimezone: true })
+      .notNull()
+      .defaultNow(),
+    provider: varchar("provider", { length: 32 }),
+    model: varchar("model", { length: 100 }),
+    inputTokens: integer("input_tokens"),
+    cachedInputTokens: integer("cached_input_tokens"),
+    outputTokens: integer("output_tokens"),
+    thinkingTokens: integer("thinking_tokens"),
+    /** Internal provider cost estimate in millionths of a US dollar. */
+    estimatedCostMicros: integer("estimated_cost_micros"),
   },
   (t) => ({
     practicePeriodIdx: index("usage_practice_period_idx").on(
@@ -42,6 +78,37 @@ export const usageRecords = pgTable(
       t.periodMonth
     ),
     meterRetryIdx: index("usage_meter_retry_idx").on(t.stripeMeteredAt),
+    sourceUq: uniqueIndex("usage_records_source_uq").on(
+      t.practiceId,
+      t.feature,
+      t.sourceKey
+    ),
+    unitOccurredIdx: index("usage_records_unit_occurred_idx").on(
+      t.practiceId,
+      t.unit,
+      t.occurredAt
+    ),
+    pendingOverageIdx: index("usage_records_pending_overage_idx")
+      .on(t.occurredAt)
+      .where(
+        sql`${t.overageQuantity} > 0 and ${t.stripeMeteredAt} is null and ${t.deletedAt} is null`
+      ),
+    featureCheck: check(
+      "usage_records_feature_check",
+      sql`${t.feature} in ('agent', 'soap_draft', 'scribe_audio', 'sms_out')`
+    ),
+    unitCheck: check(
+      "usage_records_unit_check",
+      sql`${t.unit} in ('ai_action', 'scribe_minute', 'text_segment')`
+    ),
+    quantitiesCheck: check(
+      "usage_records_quantities_check",
+      sql`${t.quantity} >= 0 and ${t.billableQuantity} >= 0 and ${t.overageQuantity} >= 0 and ${t.overageQuantity} <= ${t.billableQuantity}`
+    ),
+    sourceKeyCheck: check(
+      "usage_records_source_key_check",
+      sql`length(btrim(${t.sourceKey})) > 0`
+    ),
   })
 );
 

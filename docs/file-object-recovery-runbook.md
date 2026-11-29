@@ -186,7 +186,7 @@ The replica is launch-ready only after:
 
 - code, migration, RLS, unit, integration, build, and production smoke checks
   are green;
-- Evan approves the independent provider/account and any resulting spend;
+- the operator approves the independent provider/account and any resulting spend;
 - bucket independence, encryption, versioning, immutability, IAM, retention,
   and spend alerts are evidenced;
 - production backfill reaches 100% fresh coverage;
@@ -195,8 +195,8 @@ The replica is launch-ready only after:
 
 Until then, leave `FILE_REPLICA_ENABLED=false`. Credentials may be staged only
 after the independent bucket controls are evidenced; keep
-`FILE_REPLICA_REQUIRED=false` until the operational gate is complete. Track the
-remaining gate in OPENVPM-41.
+`FILE_REPLICA_REQUIRED=false` until the operational gate is complete, and record
+the evidence for each remaining item with the release.
 
 ## Release evidence — 2026-08-10
 

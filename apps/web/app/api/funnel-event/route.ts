@@ -33,7 +33,21 @@ const ALLOWED_PROP_KEYS = new Set([
   "system",
   "ms",
   "services",
+  "utm_source",
+  "utm_medium",
+  "utm_campaign",
+  "utm_content",
+  "utm_term",
 ]);
+const UTM_PROP_KEYS: ReadonlySet<string> = new Set([
+  "utm_source",
+  "utm_medium",
+  "utm_campaign",
+  "utm_content",
+  "utm_term",
+]);
+/** Same shape the signup acquisition fields accept. */
+const ATTRIBUTION_VALUE_RE = /^[a-zA-Z0-9._:/-]{1,80}$/;
 const ALLOWED_CLINIC_MODELS = new Set([
   "companion",
   "mobile",
@@ -151,6 +165,9 @@ function cleanProps(
   const entries = Object.entries(props)
     .filter(([key, value]) => {
       if (!ALLOWED_PROP_KEYS.has(key)) return false;
+      if (UTM_PROP_KEYS.has(key)) {
+        return typeof value === "string" && ATTRIBUTION_VALUE_RE.test(value);
+      }
       if (key === "model") {
         return typeof value === "string" && ALLOWED_CLINIC_MODELS.has(value);
       }

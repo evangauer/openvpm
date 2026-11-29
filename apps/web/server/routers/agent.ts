@@ -22,6 +22,7 @@ import {
 import { AGENT_INSTRUCTION_MAX_LENGTH } from "@/lib/agent/policy";
 import { billingEnforced } from "@/lib/billing/plans";
 import { readHostedAiAccess } from "@/lib/billing/ai-access";
+import { UsageCapReachedError } from "@/lib/billing/usage-limits";
 
 export { AGENT_INSTRUCTION_MAX_LENGTH } from "@/lib/agent/policy";
 
@@ -115,7 +116,7 @@ export const agentRouter = createRouter({
           },
         });
       } catch (e) {
-        if (e instanceof AgentBillingAccessError) {
+        if (e instanceof AgentBillingAccessError || e instanceof UsageCapReachedError) {
           throw new TRPCError({ code: "FORBIDDEN", message: e.message });
         }
         if (e instanceof AgentNotConfiguredError) {

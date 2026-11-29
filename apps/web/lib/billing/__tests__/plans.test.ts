@@ -17,7 +17,11 @@ import {
   tierForStripePrice,
   cloudCheckoutPriceIds,
   billingCadenceForStripePrice,
-  cloudMeteredPriceIds,
+  cloudOveragePriceIds,
+  legacyMeteredPriceIds,
+  overageBillingConfigured,
+  CLOUD_USAGE_PRICING,
+  STRIPE_OVERAGE_PRICE_ENVS,
   stripePriceIdFromEnv,
   STRIPE_PRICE_CLOUD_LOCATION_ENV,
   STRIPE_PRICE_CLOUD_LOCATION_ANNUAL_ENV,
@@ -28,8 +32,6 @@ import {
   CLOUD_LOCATION_UNIT_PRICE_MONTHLY_USD,
   CLOUD_LOCATION_UNIT_PRICE_ANNUAL_USD,
   CLOUD_SEAT_UNIT_PRICE_MONTHLY_USD,
-  CLOUD_AI_OVERAGE_PRICE_USD,
-  CLOUD_SMS_OVERAGE_PRICE_USD,
   ALL_FEATURES,
 } from "../plans";
 
@@ -197,36 +199,74 @@ describe("hosted billing enforcement flag", () => {
 });
 
 describe("metered overage", () => {
-  it("cloud carries included allowances + overage prices; free/enterprise do not bill overage", () => {
-    expect(PLANS.cloud.includedAiRunsPerMonth).toBe(1000);
-    expect(PLANS.cloud.includedSmsPerMonth).toBe(1000);
-    expect(PLANS.cloud.aiOveragePriceUsd).toBe(CLOUD_AI_OVERAGE_PRICE_USD);
-    expect(PLANS.cloud.smsOveragePriceUsd).toBe(CLOUD_SMS_OVERAGE_PRICE_USD);
-    expect(PLANS.free.aiOveragePriceUsd).toBeNull();
-    expect(PLANS.enterprise.smsOveragePriceUsd).toBeNull();
+  it("prices Cloud usage exactly as decided, per location", () => {
+    expect(CLOUD_USAGE_PRICING.ai_action).toMatchObject({
+      includedPerLocation: 300,
+      overagePriceUsd: 0.08,
+      trialCap: 100,
+    });
+    expect(CLOUD_USAGE_PRICING.scribe_minute).toMatchObject({
+      includedPerLocation: 300,
+      overagePriceUsd: 0.02,
+      trialCap: 300,
+    });
+    expect(CLOUD_USAGE_PRICING.text_segment).toMatchObject({
+      includedPerLocation: 1000,
+      overagePriceUsd: 0.04,
+      // Texting waits for the first paid invoice.
+      trialCap: 0,
+    });
   });
 
-  it("cloudMeteredPriceIds reads the configured overage price envs", () => {
-    expect(cloudMeteredPriceIds()).toEqual({
-      aiOveragePriceId: undefined,
-      smsOveragePriceId: undefined,
+  it("keeps every overage price a whole number of cents with margin over cost", () => {
+    for (const pricing of Object.values(CLOUD_USAGE_PRICING)) {
+      const cents = pricing.overagePriceUsd * 100;
+      expect(Math.abs(cents - Math.round(cents))).toBeLessThan(1e-9);
+      expect(pricing.overagePriceUsd).toBeGreaterThanOrEqual(
+        pricing.estimatedCostUsd * 3,
+      );
+    }
+  });
+
+  it("cloud carries the usage table; free/enterprise do not bill overage", () => {
+    expect(PLANS.cloud.usage).toBe(CLOUD_USAGE_PRICING);
+    expect(PLANS.free.usage).toBeNull();
+    expect(PLANS.enterprise.usage).toBeNull();
+  });
+
+  it("cloudOveragePriceIds reads one trimmed price env per usage unit", () => {
+    expect(cloudOveragePriceIds()).toEqual({});
+    expect(overageBillingConfigured()).toBe(false);
+    vi.stubEnv(STRIPE_OVERAGE_PRICE_ENVS.ai_action, " price_ai ");
+    vi.stubEnv(STRIPE_OVERAGE_PRICE_ENVS.scribe_minute, "price_scribe");
+    expect(cloudOveragePriceIds()).toEqual({
+      ai_action: "price_ai",
+      scribe_minute: "price_scribe",
     });
-    vi.stubEnv(STRIPE_PRICE_AI_OVERAGE_ENV, " price_ai ");
-    vi.stubEnv(STRIPE_PRICE_SMS_OVERAGE_ENV, "price_sms");
-    expect(cloudMeteredPriceIds()).toEqual({
-      aiOveragePriceId: "price_ai",
-      smsOveragePriceId: "price_sms",
-    });
+    expect(overageBillingConfigured()).toBe(false);
+    vi.stubEnv(STRIPE_OVERAGE_PRICE_ENVS.text_segment, "price_text");
+    expect(overageBillingConfigured()).toBe(true);
+  });
+
+  it("reads the separate account's overage prices for its clinics", () => {
+    vi.stubEnv("STRIPE_OPENVPM_PRICE_AI_ACTION_OVERAGE", "price_ai_openvpm");
+    vi.stubEnv(STRIPE_OVERAGE_PRICE_ENVS.ai_action, "price_ai_legacy");
+    expect(cloudOveragePriceIds("openvpm")).toEqual({ ai_action: "price_ai_openvpm" });
   });
 
   it("ignores blank configured overage price envs", () => {
+    vi.stubEnv(STRIPE_OVERAGE_PRICE_ENVS.ai_action, "   ");
     vi.stubEnv(STRIPE_PRICE_AI_OVERAGE_ENV, "   ");
     vi.stubEnv(STRIPE_PRICE_SMS_OVERAGE_ENV, "\n");
 
-    expect(cloudMeteredPriceIds()).toEqual({
-      aiOveragePriceId: undefined,
-      smsOveragePriceId: undefined,
-    });
+    expect(cloudOveragePriceIds()).toEqual({});
+    expect(legacyMeteredPriceIds()).toEqual([]);
+  });
+
+  it("lists the earlier tiered prices so sync can retire them", () => {
+    vi.stubEnv(STRIPE_PRICE_AI_OVERAGE_ENV, " price_ai_old ");
+    vi.stubEnv(STRIPE_PRICE_SMS_OVERAGE_ENV, "price_sms_old");
+    expect(legacyMeteredPriceIds()).toEqual(["price_ai_old", "price_sms_old"]);
   });
 });
 

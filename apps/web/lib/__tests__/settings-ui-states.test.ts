@@ -92,7 +92,7 @@ describe("settings UI states", () => {
     expect(source).toContain(
       "mailto:support@openvpm.com?subject=OpenVPM%20Enterprise",
     );
-    expect(source).not.toContain("mailto:evan@openvpm.com");
+    expect(source).not.toMatch(/mailto:(?!support@)[^"'?\s]+@openvpm\.com/);
   });
 
   it("uses shared empty states for first-run settings panels", () => {
