@@ -35,6 +35,8 @@ import { wellnessRouter } from "./wellness";
 import { waitlistRouter } from "./waitlist";
 import { subscriptionRouter } from "./subscription";
 import { adminRouter } from "./admin";
+import { platformActivityRouter } from "./platform-activity";
+import { telemetryRouter } from "./telemetry";
 import { messagingRouter } from "./messaging";
 import { bookingRouter } from "./booking";
 import { careRemindersRouter } from "./care-reminders";
@@ -78,6 +80,8 @@ export const appRouter = createRouter({
   waitlist: waitlistRouter,
   subscription: subscriptionRouter,
   admin: adminRouter,
+  platformActivity: platformActivityRouter,
+  telemetry: telemetryRouter,
   messaging: messagingRouter,
   booking: bookingRouter,
   careReminders: careRemindersRouter,

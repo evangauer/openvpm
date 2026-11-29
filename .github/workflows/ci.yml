@@ -369,4 +369,11 @@ jobs:
       - name: Prove tenant/RLS pool-reuse isolation
         run: pnpm --filter @openpims/db db:rls:test
 
+      # Activity markers, adoption reports, the anonymous usage-statistics
+      # claim/send/ingest cycle, and operator reads under a one-connection pool.
+      - name: Verify adoption reporting and bounded operator reads
+        env:
+          PLATFORM_ACTIVITY_DB_INTEGRATION: "1"
+        run: pnpm --filter @openpims/web exec vitest run server/__tests__/platform-activity.integration.test.ts
+
       - run: pnpm --filter @openpims/db db:migration-runs:test

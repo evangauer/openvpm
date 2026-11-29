@@ -834,6 +834,13 @@
       "when": 1795555995984,
       "tag": "0118_scribe_visit_transcripts",
       "breakpoints": true
+    },
+    {
+      "idx": 119,
+      "version": "7",
+      "when": 1795976735385,
+      "tag": "0119_anonymous_usage_activity",
+      "breakpoints": true
     }
   ]
 }

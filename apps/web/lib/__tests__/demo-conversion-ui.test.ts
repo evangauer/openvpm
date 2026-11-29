@@ -26,7 +26,12 @@ describe("demo conversion bridge UI", () => {
     expect(demoAccessRoute).toContain('name: "demo_gate_submitted"');
     expect(demoAccessRoute).toContain("await recordAcceptedDemoGate");
     expect(login).toContain("FUNNEL_EVENTS.demoCtaStartClinic");
-    expect(login).toContain("buildCloudSignupUrl");
+    expect(login).toContain("buildDemoLoginSignupUrl(attribution");
+    expect(login).toContain("demoAttributionFromSearchParams(searchParams)");
+    expect(login).toContain(
+      "trackFunnelEvent(FUNNEL_EVENTS.demoLand, attribution)",
+    );
+    expect(login).not.toContain('source: "demo"');
     expect(login).toContain("Enter the demo");
     expect(login).not.toContain("password123");
     expect(login).not.toContain("View raw credentials");

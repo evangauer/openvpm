@@ -149,6 +149,7 @@ import {
   isSupportedPracticeTimezone,
 } from "@/lib/settings-policy";
 import { downloadCsv, recordsToCsv } from "@/lib/csv/serialize";
+import { UsageStatisticsSettings } from "@/components/settings/usage-statistics-settings";
 
 // ── Types ───────────────────────────────────────────────────
 type Tab =
@@ -4546,6 +4547,8 @@ function DataTab() {
           </div>
         )}
       </div>
+
+      <UsageStatisticsSettings />
     </div>
   );
 }
