@@ -3,10 +3,13 @@ name: Apply migrations
 # Schema changes ship with the code that needs them. Each environment is an
 # explicit job so no matrix expression can receive broad access to repository
 # secrets or choose a secret name dynamically.
+#
+# - main: pushes migrate demo; production is a confirmed manual dispatch.
+# - staging: pushes (release merges) migrate the staging database.
 
 on:
   push:
-    branches: [main]
+    branches: [main, staging]
   workflow_dispatch:
     inputs:
       target:
@@ -16,6 +19,7 @@ on:
         default: demo
         options:
           - demo
+          - staging
           - production
       production_confirmation:
         description: Type MIGRATE_PRODUCTION for a production run
@@ -30,18 +34,28 @@ permissions:
   contents: read
 
 concurrency:
-  group: apply-migrations-${{ inputs.target || 'demo' }}
+  # Pushes to staging share the staging dispatch queue; pushes to main migrate demo.
+  group: apply-migrations-${{ inputs.target || (github.ref == 'refs/heads/staging' && 'staging') || 'demo' }}
   queue: max
   cancel-in-progress: false
 
 jobs:
   reject-non-main-dispatch:
     name: reject non-main dispatch
-    if: github.event_name == 'workflow_dispatch' && github.ref != 'refs/heads/main'
+    if: github.event_name == 'workflow_dispatch' && inputs.target != 'staging' && github.ref != 'refs/heads/main'
     runs-on: ubuntu-latest
     steps:
       - run: |
           echo "::error::Migration dispatches must run from the main branch."
+          exit 1
+
+  reject-non-staging-dispatch:
+    name: reject non-staging dispatch
+    if: github.event_name == 'workflow_dispatch' && inputs.target == 'staging' && github.ref != 'refs/heads/staging'
+    runs-on: ubuntu-latest
+    steps:
+      - run: |
+          echo "::error::Staging migration dispatches must run from the staging branch."
           exit 1
 
   validate-production-request:
@@ -71,8 +85,8 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-      - uses: pnpm/action-setup@0977fd99725f1db4007ccb2928dbb4e90d06cc86 # v6
-      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7
         with:
           node-version-file: .nvmrc
           cache: "pnpm"
@@ -128,12 +142,12 @@ jobs:
 
   demo:
     name: demo
-    if: github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.target == 'demo')
+    if: (github.event_name == 'push' && github.ref == 'refs/heads/main') || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.target == 'demo')
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-      - uses: pnpm/action-setup@0977fd99725f1db4007ccb2928dbb4e90d06cc86 # v6
-      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7
         with:
           node-version-file: .nvmrc
           cache: "pnpm"
@@ -181,4 +195,82 @@ jobs:
         if: steps.configured.outputs.ready == 'true'
         env:
           DATABASE_URL: ${{ secrets.DEMO_DATABASE_URL }}
+        run: pnpm db:drift
+
+  staging:
+    name: staging
+    if: github.ref == 'refs/heads/staging' && (github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.target == 'staging'))
+    environment: Staging
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7
+        with:
+          node-version-file: .nvmrc
+          cache: "pnpm"
+      - run: pnpm install --frozen-lockfile
+
+      # A repository without a staging database skips this job. A partial
+      # configuration fails instead of migrating without re-applying RLS.
+      - name: Check staging database credentials
+        id: configured
+        env:
+          DATABASE_URL: ${{ secrets.STAGING_DATABASE_URL }}
+          APP_DB_PASSWORD: ${{ secrets.STAGING_OPENPIMS_APP_DB_PASSWORD }}
+        run: |
+          url_missing=false
+          password_missing=false
+          if [[ -z "$DATABASE_URL" || "$DATABASE_URL" =~ ^[[:space:]]*$ ]]; then
+            url_missing=true
+          fi
+          if [[ -z "$APP_DB_PASSWORD" || "$APP_DB_PASSWORD" =~ ^[[:space:]]*$ ]]; then
+            password_missing=true
+          fi
+
+          if [ "$url_missing" = true ] && [ "$password_missing" = true ]; then
+            echo "::notice::STAGING_DATABASE_URL and STAGING_OPENPIMS_APP_DB_PASSWORD are not configured — skipping staging."
+            echo "ready=false" >> "$GITHUB_OUTPUT"
+          elif [ "$url_missing" = true ]; then
+            echo "::error::STAGING_DATABASE_URL is not configured."
+            exit 1
+          elif [ "$password_missing" = true ]; then
+            echo "::error::STAGING_OPENPIMS_APP_DB_PASSWORD is not configured."
+            exit 1
+          else
+            echo "ready=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Schema state before
+        if: steps.configured.outputs.ready == 'true'
+        continue-on-error: true
+        env:
+          DATABASE_URL: ${{ secrets.STAGING_DATABASE_URL }}
+        run: pnpm db:drift
+
+      - name: Verify RLS deployment ownership
+        if: steps.configured.outputs.ready == 'true'
+        env:
+          DATABASE_URL: ${{ secrets.STAGING_DATABASE_URL }}
+        run: pnpm db:rls:preflight
+
+      - name: Apply migrations
+        if: steps.configured.outputs.ready == 'true'
+        env:
+          DATABASE_URL: ${{ secrets.STAGING_DATABASE_URL }}
+        run: pnpm db:migrate
+
+      - name: Re-apply row-level security
+        if: steps.configured.outputs.ready == 'true'
+        env:
+          DATABASE_URL: ${{ secrets.STAGING_DATABASE_URL }}
+          OPENPIMS_APP_DB_PASSWORD: ${{ secrets.STAGING_OPENPIMS_APP_DB_PASSWORD }}
+        run: pnpm db:rls
+
+      - name: Verify schema matches the code
+        if: steps.configured.outputs.ready == 'true'
+        env:
+          DATABASE_URL: ${{ secrets.STAGING_DATABASE_URL }}
         run: pnpm db:drift

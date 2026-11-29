@@ -1,0 +1,51 @@
+name: Promotion path
+
+# Changes reach production in one direction: development -> staging -> main.
+# Release pull requests must come from the previous branch in that path, or
+# from a hotfix/* branch in this repository. Feature and fix work targets
+# development instead. See docs/repository-governance.md.
+
+on:
+  pull_request:
+    branches: [staging, main]
+    # `edited` re-runs the check when a pull request's base branch changes.
+    types: [opened, edited, reopened, synchronize]
+
+permissions: {}
+
+jobs:
+  promotion-path:
+    name: Promotion path
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Check the source branch for this target
+        env:
+          BASE_REF: ${{ github.base_ref }}
+          HEAD_REF: ${{ github.head_ref }}
+          HEAD_REPOSITORY: ${{ github.event.pull_request.head.repo.full_name }}
+          REPOSITORY: ${{ github.repository }}
+        run: |
+          case "$BASE_REF" in
+            staging) allowed="'development' (a release) or a 'hotfix/*' branch" ;;
+            main) allowed="'staging' (a release) or a 'hotfix/*' branch" ;;
+            *)
+              echo "::error title=Promotion path::Unexpected target branch '$BASE_REF'."
+              exit 1
+              ;;
+          esac
+
+          if [ "$HEAD_REPOSITORY" != "$REPOSITORY" ]; then
+            echo "::error title=Promotion path::Pull requests into '$BASE_REF' must come from $allowed in $REPOSITORY, not from a fork. Please open your change against 'development' instead."
+            exit 1
+          fi
+
+          case "$BASE_REF:$HEAD_REF" in
+            staging:development | staging:hotfix/?* | main:staging | main:hotfix/?*)
+              echo "'$HEAD_REF' -> '$BASE_REF' follows the release path."
+              ;;
+            *)
+              echo "::error title=Promotion path::Pull requests into '$BASE_REF' must come from $allowed, not '$HEAD_REF'. Feature and fix pull requests target 'development', and releases move development -> staging -> main."
+              exit 1
+              ;;
+          esac

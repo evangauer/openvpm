@@ -1,3 +1,9 @@
+<!--
+Feature and fix pull requests target `development`. Releases move
+`development` -> `staging` -> `main`; only release and `hotfix/*` branches
+target `staging` or `main`. See CONTRIBUTING.md.
+-->
+
 ## Summary
 
 Brief description of what this PR does and why.
@@ -15,6 +21,7 @@ Brief description of what this PR does and why.
 - [ ] Feature/fix PR into `development`
 - [ ] Release promotion from `development` into `staging`
 - [ ] Production promotion from `staging` into `main`
+- [ ] Hotfix from a `hotfix/*` branch into `main` or `staging` (follow-up into `development` planned)
 - [ ] Changes auth, billing, migrations, tenant isolation, deployment, or secrets
 
 Risk and blast radius:
@@ -35,6 +42,7 @@ If this affects the UI, include before/after screenshots.
 
 ## Checklist
 
+- [ ] Every commit is signed off (`git commit -s`) with a `Signed-off-by:` trailer matching its author
 - [ ] Code follows the existing style (TypeScript, Tailwind, tRPC patterns)
 - [ ] No hardcoded secrets or credentials
 - [ ] Database changes include schema updates in `packages/db/schema/`

@@ -193,7 +193,7 @@ Dashboard tRPC routers cover the product's clinic workflows, including patients,
 ### Prerequisites
 
 - Node.js 24.22.1 or a newer Node.js 24 patch (`nvm use`)
-- pnpm 9+
+- pnpm 9.15.0 (pinned in `package.json`)
 - Docker (for PostgreSQL and MinIO)
 
 ### Setup
@@ -202,6 +202,8 @@ Dashboard tRPC routers cover the product's clinic workflows, including patients,
 # Clone the repository
 git clone https://github.com/evangauer/openvpm.git
 cd openvpm
+# main is the latest release. To contribute, switch to the integration branch:
+# git switch development
 
 # Copy environment config
 cp .env.example .env
@@ -226,7 +228,7 @@ pnpm db:migrate
 OPENPIMS_APP_DB_PASSWORD='local-openpims-app' pnpm db:rls
 OPENPIMS_APP_DB_PASSWORD='local-openpims-app' pnpm db:rls:test
 
-# Seed with realistic demo data
+# Seed synthetic demo data once, on a new empty local database
 pnpm db:seed
 
 # Start the development server
@@ -425,6 +427,15 @@ We believe the best software for veterinary medicine should be built _with_ the 
 We welcome contributions from developers, veterinary professionals, and anyone who believes in open-source healthcare software.
 
 See [CONTRIBUTING.md](CONTRIBUTING.md) for development setup, coding standards, and how to submit pull requests.
+Branch from `development` and open pull requests into `development`; maintainers
+promote releases from `development` to `staging` to `main`, and `main` is the
+production release line. See [Branches and releases](docs/repository-governance.md).
+Sign off each commit with `git commit -s` under the
+[Developer Certificate of Origin](CONTRIBUTING.md#developer-certificate-of-origin).
+
+For terminology and localization contributions, start with
+[the translation guide](docs/TRANSLATING.md). Regional formatting does not imply
+translated UI or supported card payments.
 
 ### Contributors
 
@@ -462,7 +473,7 @@ Thanks to [everyone who contributes](https://github.com/evangauer/openvpm/graphs
 
 Free to use, run, self-host, modify, and share. Your clinic owns its data and can export it any time — no lock-in, ever. The only obligation: if you run a **modified** version as a network service, share your changes under the same license (the AGPL "network use" clause).
 
-Need different terms — e.g. to embed OpenVPM in a closed-source product or offer a modified hosted service without the AGPL obligations? A **commercial license** is available. Reach out.
+OpenVPM is licensed only under the AGPLv3. Contributions are accepted under the same license, with a [Developer Certificate of Origin](CONTRIBUTING.md#developer-certificate-of-origin) sign-off on every commit.
 
 ---
 
