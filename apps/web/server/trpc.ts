@@ -21,6 +21,8 @@ import { knownDeviceCookieFromHeader } from "@/lib/known-device";
 import { sessionVersionIsCurrent } from "@/lib/session-version";
 import { externallyVisibleRequestOrigin } from "@/lib/request-origin";
 import { isPlatformAdmin } from "@/lib/platform-admin";
+import { noteAuthenticatedActivity } from "@/lib/activity/user-activity";
+import { scheduleTelemetryCheck } from "@/lib/telemetry/send";
 import { practices, users } from "@openpims/db";
 import {
   billingEnforced,
@@ -200,6 +202,15 @@ export async function createTRPCContext(opts?: {
     ? null
     : ((await getServerSession(authOptions)) as AppSession | null);
   const session = await activeSessionOrNull(db, rawSession);
+  if (session) {
+    // Both run after the response and are throttled in memory, so they never
+    // add a database round trip to the request itself.
+    noteAuthenticatedActivity(db, {
+      userId: session.user.id,
+      practiceId: session.user.practiceId,
+    });
+    scheduleTelemetryCheck(db);
+  }
   return {
     db,
     session,

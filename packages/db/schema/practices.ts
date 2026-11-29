@@ -78,6 +78,10 @@ export const practices = pgTable(
     // Practice-wide by design: one shared clinic calendar, same trust
     // boundary as the whiteboard. Rotating it invalidates the old URL.
     calendarFeedToken: varchar("calendar_feed_token", { length: 64 }),
+    // Coarse activity marker for operator reporting: the last time any staff
+    // member of this practice made an authenticated request, written at most
+    // about once an hour and never in the request path.
+    lastActiveAt: timestamp("last_active_at", { withTimezone: true }),
   },
   (table) => ({
     billingTrialIdx: index("practices_billing_trial_idx").on(

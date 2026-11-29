@@ -39,6 +39,8 @@ the new site yet.
   webhooks, then verify payment capture, balances, and refunds.
 - [Set up SMS](self-hosted-sms.md). Understand provider setup, location
   activation, callbacks, consent, and current onboarding limits.
+- [Anonymous usage statistics](../telemetry.md). Off by default. See exactly
+  what an opted-in installation shares once a day, and how to turn it off.
 
 ## For your clients
 
