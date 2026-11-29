@@ -3917,7 +3917,9 @@ function ChargeCapture({
           }),
       )
       .map((prescription) => ({
-        id: `prescription:${prescription.id}`,
+        // One prescription can have several visit dispenses (the original
+        // fill plus refills), so key each charge by its dispense record.
+        id: `dispense:${prescription.dispenseChargeId}`,
         itemId: prescription.productId!,
         itemType: "product" as const,
         name: prescription.dispenseChargeDescription!,
