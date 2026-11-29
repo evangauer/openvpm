@@ -16,6 +16,25 @@ describe("legal pages", () => {
     expect(privacy).toContain("hello@openvpm.com");
   });
 
+  it("describes the analytics, demo, Scribe, and usage statistics the code runs", () => {
+    const privacy = readFileSync("app/legal/privacy/page.tsx", "utf8");
+
+    // Web Analytics loads without a consent banner, so the policy must not
+    // promise one.
+    expect(privacy).not.toContain("Allow Analytics");
+    expect(privacy).not.toContain("cookie banner");
+    expect(privacy).toContain("Vercel Web Analytics");
+    expect(privacy).toContain("Anonymous journey id");
+    expect(privacy).toContain("Demo visitors");
+    expect(privacy).toContain("we never store the audio");
+    expect(privacy).toContain("Share anonymous usage statistics");
+    expect(privacy).toContain("TELEMETRY_DISABLED=true");
+    expect(privacy).toContain("docs/telemetry.md");
+    for (const provider of ["Vercel", "Supabase", "Stripe", "Resend", "Telnyx", "Vertex AI"]) {
+      expect(privacy).toContain(provider);
+    }
+  });
+
   it("links the terms from signup and privacy from the portal", () => {
     const register = readFileSync("app/(auth)/register/register-form.tsx", "utf8");
     const portal = readFileSync("components/portal/portal-shell.tsx", "utf8");
