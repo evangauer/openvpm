@@ -8,9 +8,10 @@
  *
  * Pricing (managed Cloud): ONE simple self-serve tier — flat $79/mo or
  * $790/yr per active location, unlimited staff. Hosted entitlements are included while
- * trialing/active, with AI enabled after signed billing setup during a trial
- * and generous included SMS / AI allowances with metered
- * overage beyond. Enterprise = custom.
+ * trialing/active, with AI enabled after signed billing setup during a trial.
+ * Each location includes an allowance of AI actions, Scribe minutes and text
+ * segments per usage period, with metered overage beyond (CLOUD_USAGE_PRICING
+ * below is the single source of those numbers). Enterprise = custom.
  */
 
 import { envFlagEnabled } from "@/lib/env-bool";
@@ -21,6 +22,9 @@ import {
   type BillingCadence,
 } from "@/lib/billing/catalog";
 import { trialEndOfCalendarDay } from "@/lib/billing/trial-days";
+import type { UsageUnit } from "@openpims/db";
+
+export type { UsageUnit };
 
 export type PlanTier = "free" | "cloud" | "enterprise";
 
@@ -56,14 +60,80 @@ export const CLOUD_LOCATION_UNIT_PRICE_ANNUAL_USD = CLOUD_ANNUAL_PRICE_USD;
 export const CLOUD_SEAT_UNIT_PRICE_MONTHLY_USD = 0;
 
 /**
- * Metered overage list prices (USD per unit) beyond the included monthly
- * allowance. Set ~2-3x our marginal cost so heavy users stay margin-positive
- * while the price is still cheap and transparent for the clinic. The included
- * allowance is modeled as the $0 first tier on the Stripe metered price, so
- * these only bill past `includedAiRunsPerMonth` / `includedSmsPerMonth`.
+ * The usage units a Cloud location includes, what each unit costs past the
+ * allowance, and the trial hard stops. Every allowance, price, cap and label
+ * in the app and in docs/usage-billing.md comes from here.
+ *
+ * - `includedPerLocation`: units included per billed location per usage
+ *   period (the monthly window the allowance resets on).
+ * - `overagePriceUsd`: flat price per unit above the allowance. Each must be a
+ *   whole number of cents so it maps onto a flat per-unit Stripe price.
+ * - `trialCap`: hard stop per clinic during the trial (no overage in a
+ *   trial). 0 = not available until the first paid invoice.
+ * - `estimatedCostUsd`: our rough provider cost per unit, used only for the
+ *   operator margin view. Kept here so price and cost are reviewed together.
  */
-export const CLOUD_AI_OVERAGE_PRICE_USD = 0.05;
-export const CLOUD_SMS_OVERAGE_PRICE_USD = 0.03;
+export interface UsageUnitPricing {
+  unit: UsageUnit;
+  label: string;
+  /** Singular / plural nouns for UI copy. */
+  noun: { one: string; other: string };
+  includedPerLocation: number;
+  overagePriceUsd: number;
+  trialCap: number;
+  estimatedCostUsd: number;
+}
+
+export const CLOUD_USAGE_PRICING: Record<UsageUnit, UsageUnitPricing> = {
+  ai_action: {
+    unit: "ai_action",
+    label: "AI actions",
+    noun: { one: "AI action", other: "AI actions" },
+    includedPerLocation: 300,
+    overagePriceUsd: 0.08,
+    trialCap: 100,
+    estimatedCostUsd: 0.025,
+  },
+  scribe_minute: {
+    unit: "scribe_minute",
+    label: "Scribe minutes",
+    noun: { one: "Scribe minute", other: "Scribe minutes" },
+    includedPerLocation: 300,
+    overagePriceUsd: 0.02,
+    trialCap: 300,
+    estimatedCostUsd: 0.004,
+  },
+  text_segment: {
+    unit: "text_segment",
+    label: "Text segments",
+    noun: { one: "text segment", other: "text segments" },
+    includedPerLocation: 1000,
+    overagePriceUsd: 0.04,
+    trialCap: 0,
+    estimatedCostUsd: 0.012,
+  },
+};
+
+export const USAGE_UNIT_ORDER: UsageUnit[] = [
+  "ai_action",
+  "scribe_minute",
+  "text_segment",
+];
+
+/**
+ * Operator abuse alert, per billed location per usage period. Overage is
+ * billed, so these sit far above the allowance and only flag volume worth a
+ * human look.
+ */
+export const USAGE_ABUSE_ALERT_PER_LOCATION: Record<UsageUnit, number> = {
+  ai_action: 3000,
+  scribe_minute: 6000,
+  text_segment: 10000,
+};
+
+/** Back-compat aliases for older callers (per location, per usage period). */
+export const CLOUD_AI_OVERAGE_PRICE_USD = CLOUD_USAGE_PRICING.ai_action.overagePriceUsd;
+export const CLOUD_SMS_OVERAGE_PRICE_USD = CLOUD_USAGE_PRICING.text_segment.overagePriceUsd;
 
 /** Env vars holding Stripe Price IDs for hosted billing (PRIVATE). */
 export const STRIPE_PRICE_CLOUD_LOCATION_ENV = "STRIPE_PRICE_CLOUD_LOCATION";
@@ -72,6 +142,21 @@ export const STRIPE_PRICE_CLOUD_LOCATION_ANNUAL_ENV =
 export const STRIPE_PRICE_CLOUD_USER_ENV = "STRIPE_PRICE_CLOUD_USER";
 /** Legacy one-price Cloud env. Kept only for old subscription/webhook mapping. */
 export const STRIPE_PRICE_CLOUD_LEGACY_ENV = "STRIPE_PRICE_CLOUD";
+/**
+ * Flat per-unit monthly metered prices for usage above the allowance. Each is
+ * attached to a Stripe meter (see docs/usage-billing.md); the app reports only
+ * over-allowance units to those meters.
+ */
+export const STRIPE_OVERAGE_PRICE_ENVS: Record<UsageUnit, string> = {
+  ai_action: "STRIPE_PRICE_AI_ACTION_OVERAGE",
+  scribe_minute: "STRIPE_PRICE_SCRIBE_MINUTE_OVERAGE",
+  text_segment: "STRIPE_PRICE_TEXT_SEGMENT_OVERAGE",
+};
+/**
+ * Earlier tiered metered prices (a $0 first tier per subscription). They are
+ * removed from subscriptions once the new overage prices are configured and
+ * are never reported to again.
+ */
 export const STRIPE_PRICE_SMS_OVERAGE_ENV = "STRIPE_PRICE_SMS_OVERAGE";
 export const STRIPE_PRICE_AI_OVERAGE_ENV = "STRIPE_PRICE_AI_OVERAGE";
 
@@ -98,14 +183,11 @@ export interface PlanDefinition {
   locationLimit: number | null;
   /** Premium features included in this tier. */
   features: Feature[];
-  /** Included monthly SMS before metered overage. null = unlimited/custom. */
-  includedSmsPerMonth: number | null;
-  /** Included monthly AI agent runs before metered overage. null = unlimited/custom. */
-  includedAiRunsPerMonth: number | null;
-  /** USD per AI action beyond the included allowance. null = no metered overage. */
-  aiOveragePriceUsd: number | null;
-  /** USD per SMS beyond the included allowance. null = no metered overage. */
-  smsOveragePriceUsd: number | null;
+  /**
+   * Included usage per billed location per usage period and overage prices.
+   * null = no metered usage (self-host fallback tier, or custom contracts).
+   */
+  usage: Record<UsageUnit, UsageUnitPricing> | null;
   /** Env var holding the recurring location Stripe Price ID for this tier. */
   stripeLocationPriceEnv?: string;
   /** Env var holding the recurring staff-user Stripe Price ID for this tier. */
@@ -128,10 +210,7 @@ export const PLANS: Record<PlanTier, PlanDefinition> = {
     seatLimit: null,
     locationLimit: null,
     features: [],
-    includedSmsPerMonth: 0,
-    includedAiRunsPerMonth: 0,
-    aiOveragePriceUsd: null,
-    smsOveragePriceUsd: null,
+    usage: null,
     selfServe: true,
   },
   cloud: {
@@ -144,10 +223,7 @@ export const PLANS: Record<PlanTier, PlanDefinition> = {
     seatLimit: null, // unlimited staff under the flat model
     locationLimit: null, // billed by location quantity, not capped
     features: [...ALL_FEATURES],
-    includedSmsPerMonth: 1000,
-    includedAiRunsPerMonth: 1000,
-    aiOveragePriceUsd: CLOUD_AI_OVERAGE_PRICE_USD,
-    smsOveragePriceUsd: CLOUD_SMS_OVERAGE_PRICE_USD,
+    usage: CLOUD_USAGE_PRICING,
     stripeLocationPriceEnv: STRIPE_PRICE_CLOUD_LOCATION_ENV,
     stripeSeatPriceEnv: STRIPE_PRICE_CLOUD_USER_ENV,
     selfServe: true,
@@ -162,10 +238,7 @@ export const PLANS: Record<PlanTier, PlanDefinition> = {
     seatLimit: null,
     locationLimit: null,
     features: [...ALL_FEATURES],
-    includedSmsPerMonth: null,
-    includedAiRunsPerMonth: null,
-    aiOveragePriceUsd: null,
-    smsOveragePriceUsd: null,
+    usage: null,
     selfServe: false,
   },
 };
@@ -236,19 +309,41 @@ export function billingCadenceForStripePrice(
 }
 
 /**
- * Metered overage Stripe Price IDs (AI + SMS), if configured. These are added
- * as additional, quantity-less subscription items at checkout so Stripe meters
- * usage and bills overage beyond the included allowance. Absent = no overage
- * billing wired (the app still records usage and alerts ops on spikes).
+ * Overage Stripe Price IDs per usage unit, if configured. Sync attaches them
+ * to every Cloud subscription (monthly and annual) after Checkout. Absent =
+ * overage is computed and kept locally, but nothing is reported to Stripe.
  */
-export function cloudMeteredPriceIds(account: SubscriptionBillingAccount = "legacy"): {
-  aiOveragePriceId?: string;
-  smsOveragePriceId?: string;
-} {
-  return {
-    aiOveragePriceId: stripePriceIdFromEnv(subscriptionBillingEnv(STRIPE_PRICE_AI_OVERAGE_ENV, account)),
-    smsOveragePriceId: stripePriceIdFromEnv(subscriptionBillingEnv(STRIPE_PRICE_SMS_OVERAGE_ENV, account)),
-  };
+export function cloudOveragePriceIds(
+  account: SubscriptionBillingAccount = "legacy",
+): Partial<Record<UsageUnit, string>> {
+  const ids: Partial<Record<UsageUnit, string>> = {};
+  for (const unit of USAGE_UNIT_ORDER) {
+    const id = stripePriceIdFromEnv(
+      subscriptionBillingEnv(STRIPE_OVERAGE_PRICE_ENVS[unit], account),
+    );
+    if (id) ids[unit] = id;
+  }
+  return ids;
+}
+
+/** Every overage price is configured, so Stripe can bill all three meters. */
+export function overageBillingConfigured(
+  account: SubscriptionBillingAccount = "legacy",
+): boolean {
+  const ids = cloudOveragePriceIds(account);
+  return USAGE_UNIT_ORDER.every((unit) => Boolean(ids[unit]));
+}
+
+/** The earlier tiered metered prices, removed from subscriptions by sync. */
+export function legacyMeteredPriceIds(
+  account: SubscriptionBillingAccount = "legacy",
+): string[] {
+  return [STRIPE_PRICE_AI_OVERAGE_ENV, STRIPE_PRICE_SMS_OVERAGE_ENV].flatMap(
+    (env) => {
+      const id = stripePriceIdFromEnv(subscriptionBillingEnv(env, account));
+      return id ? [id] : [];
+    },
+  );
 }
 
 export function estimatedCloudBaseMonthlyUsd(

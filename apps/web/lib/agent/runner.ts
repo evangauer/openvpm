@@ -15,7 +15,9 @@ import {
   type AgentTool,
   type AgentToolContext,
 } from "./tools";
-import { recordUsage } from "@/lib/billing/usage";
+import { randomUUID } from "node:crypto";
+import { recordUsageEvent } from "@/lib/billing/usage";
+import { modelUsageFromSdk } from "@/lib/ai/model-usage";
 import { readHostedAiAccess } from "@/lib/billing/ai-access";
 import { rateLimit } from "@/lib/rate-limit";
 import {
@@ -100,6 +102,10 @@ function nonBlank(value: string | undefined): string | undefined {
 }
 
 /** Resolve the model id from request override → AI_MODEL → legacy AGENT_MODEL → default. */
+export function configuredModelId(override?: string): string {
+  return activeModelId(override);
+}
+
 function activeModelId(override?: string): string {
   return (
     nonBlank(override) ??
@@ -110,8 +116,40 @@ function activeModelId(override?: string): string {
 }
 
 /** Google (Gemini) vs Anthropic (Claude) inferred from the model id. */
-function isGoogleModel(modelId: string): boolean {
+export function isGoogleModel(modelId: string): boolean {
   return /^(google\/|models\/)?gemini/i.test(modelId);
+}
+
+export type ThinkingLevel = "minimal" | "low";
+type ProviderOptions = NonNullable<
+  Parameters<typeof generateText>[0]["providerOptions"]
+>;
+
+/**
+ * Set how much a Gemini model thinks before answering, explicitly, instead of
+ * the model default (thinking tokens are billed as output). "minimal" for
+ * transcription, "low" for drafts and the agent. Gemini 3+ takes a thinking
+ * level (Pro models have no "minimal"); Gemini 2.x Flash takes a token budget.
+ * Other providers do not think unless asked, so they get nothing.
+ */
+export function thinkingProviderOptions(
+  modelId: string,
+  level: ThinkingLevel,
+): ProviderOptions | undefined {
+  if (!isGoogleModel(modelId)) return undefined;
+  const id = modelId.replace(/^(google\/|models\/)/i, "").toLowerCase();
+  const version = /^gemini-(\d+)(?:\.(\d+))?/.exec(id);
+  const major = version ? Number(version[1]) : NaN;
+  if (major >= 3) {
+    const thinkingLevel = level === "minimal" && id.includes("-pro") ? "low" : level;
+    return { google: { thinkingConfig: { thinkingLevel } } };
+  }
+  if (major === 2 && id.includes("flash")) {
+    return {
+      google: { thinkingConfig: { thinkingBudget: level === "minimal" ? 0 : 1024 } },
+    };
+  }
+  return undefined;
 }
 
 function vertexProject(): string | undefined {
@@ -449,10 +487,21 @@ export async function runAgent(opts: {
     ),
     stopWhen: stepCountIs(MAX_ITERATIONS),
     maxOutputTokens: MAX_OUTPUT_TOKENS,
+    providerOptions: thinkingProviderOptions(modelId, "low"),
   });
 
-  // Meter only successful agent runs for hosted billing (no-op on self-host).
-  await recordUsage({ practiceId: opts.context.practiceId, kind: "ai_run" });
+  // One successful request is one AI action (no-op on self-host). Written in
+  // the run's own transaction, so a run that rolls back is never charged.
+  await recordUsageEvent(
+    opts.context.db,
+    {
+      practiceId: opts.context.practiceId,
+      feature: "agent",
+      sourceKey: `agent:${randomUUID()}`,
+      model: modelUsageFromSdk(modelId, result.totalUsage ?? result.usage),
+    },
+    { afterCommit: opts.context.postCommitEffect },
+  );
 
   return {
     text: result.text.trim(),

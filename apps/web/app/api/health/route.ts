@@ -61,10 +61,11 @@ function envValue(name: string): string | undefined {
   return trimmed ? trimmed : undefined;
 }
 
-// Overage price envs (STRIPE_PRICE_SMS_OVERAGE / STRIPE_PRICE_AI_OVERAGE) drive
-// metered overage via Stripe Billing Meters. They are NOT required here so the
-// app still boots before the meters are configured (and so usage is recorded
-// even when overage billing is intentionally off). See lib/billing/usage.ts.
+// Overage price envs (STRIPE_PRICE_AI_ACTION_OVERAGE, STRIPE_PRICE_SCRIBE_
+// MINUTE_OVERAGE, STRIPE_PRICE_TEXT_SEGMENT_OVERAGE) drive metered overage via
+// Stripe Billing Meters. They are NOT required here so the app still boots
+// before the meters are configured (usage and overage are still recorded and
+// are sent once they are). See docs/usage-billing.md.
 const HOSTED_BILLING_ENV_NAMES = [
   "STRIPE_SECRET_KEY",
   "STRIPE_WEBHOOK_SECRET",

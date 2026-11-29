@@ -240,7 +240,7 @@ export function MessagingTab() {
       {/* Usage + consent summary */}
       <div className="grid gap-4 sm:grid-cols-3">
         <SummaryStat
-          label="SMS this month"
+          label="Text segments this period"
           value={
             usage
               ? usage.includedSms != null

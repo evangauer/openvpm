@@ -5,15 +5,16 @@ import { SCRIBE_MAX_RECORDING_SECONDS } from "./audio";
 
 /**
  * Server-side bookkeeping for a recording: how much audio it has taken and how
- * many AI runs that has been metered as. Nothing here trusts the recording
- * device, which only names its recording with a key. Naming a new recording
- * for every part costs a full run each time, so it can never cost less.
+ * many Scribe minutes that has been metered as. Nothing here trusts the
+ * recording device, which only names its recording with a key. Minutes round
+ * up per recording, so naming a new recording for every part costs a full
+ * minute each time and can never cost less.
  *
  * Counts only: no audio, transcript, or note text is ever written here.
  */
 
-/** One metered AI run covers this much recorded audio, or any part of it. */
-export const SCRIBE_METERED_SECONDS_PER_RUN = 10 * 60;
+/** Recorded audio is metered in whole minutes, rounded up per recording. */
+export const SCRIBE_METERED_SECONDS_PER_MINUTE = 60;
 /** The longest recording, plus room for the last part and a retry or two. */
 export const SCRIBE_RECORDING_MAX_AUDIO_SECONDS =
   SCRIBE_MAX_RECORDING_SECONDS + 5 * 60;
@@ -32,9 +33,9 @@ export interface ScribeRecordingRow {
   deviceKeyHash: string | null;
 }
 
-export function meteredRunsFor(audioSeconds: number): number {
+export function meteredMinutesFor(audioSeconds: number): number {
   if (audioSeconds <= 0) return 0;
-  return Math.ceil(audioSeconds / SCRIBE_METERED_SECONDS_PER_RUN);
+  return Math.ceil(audioSeconds / SCRIBE_METERED_SECONDS_PER_MINUTE);
 }
 
 export async function findRecording(
@@ -104,9 +105,20 @@ export function recordingMatches(
   );
 }
 
+export interface RecordingAudioAdded {
+  recordingId: string;
+  /** Total audio on the recording after this part. Unique per part. */
+  audioSeconds: number;
+  /** Scribe minutes newly due for this part (0 while inside a minute). */
+  minutesDue: number;
+  /** True when this is the recording's first audio. */
+  first: boolean;
+}
+
 /**
- * Add transcribed audio to a recording and say how many AI runs are now due.
- * `first` is true when this is the recording's first audio.
+ * Add transcribed audio to a recording and say how many Scribe minutes are
+ * now due. Run it in the same transaction as the usage record it feeds, so
+ * the counter and the ledger can never disagree.
  */
 export async function addRecordingAudio(
   db: Database,
@@ -118,7 +130,7 @@ export async function addRecordingAudio(
     source: ScribeRecordingSource;
     seconds: number;
   },
-): Promise<{ runsDue: number; first: boolean }> {
+): Promise<RecordingAudioAdded | null> {
   const seconds = Math.max(1, Math.ceil(input.seconds));
   const [row] = await db
     .insert(scribeRecordings)
@@ -140,15 +152,18 @@ export async function addRecordingAudio(
     .returning({
       id: scribeRecordings.id,
       audioSeconds: scribeRecordings.audioSeconds,
-      meteredRuns: scribeRecordings.meteredRuns,
+      meteredMinutes: scribeRecordings.meteredMinutes,
     });
-  if (!row) return { runsDue: 0, first: false };
+  if (!row) return null;
 
-  const runsDue = meteredRunsFor(row.audioSeconds) - row.meteredRuns;
-  if (runsDue > 0) {
+  const minutesDue = Math.max(
+    0,
+    meteredMinutesFor(row.audioSeconds) - row.meteredMinutes,
+  );
+  if (minutesDue > 0) {
     await db
       .update(scribeRecordings)
-      .set({ meteredRuns: row.meteredRuns + runsDue })
+      .set({ meteredMinutes: row.meteredMinutes + minutesDue })
       .where(
         and(
           eq(scribeRecordings.practiceId, input.practiceId),
@@ -156,7 +171,29 @@ export async function addRecordingAudio(
         ),
       );
   }
-  return { runsDue: Math.max(0, runsDue), first: row.audioSeconds === seconds };
+  return {
+    recordingId: row.id,
+    audioSeconds: row.audioSeconds,
+    minutesDue,
+    first: row.audioSeconds === seconds,
+  };
+}
+
+/**
+ * Whether a note drafted on the standalone page came from this person's own
+ * Scribe recording (one that has taken audio), which makes the draft part of
+ * Scribe rather than a separate AI action.
+ */
+export function draftFromOwnRecording(
+  recording: ScribeRecordingRow | null,
+  userId: string,
+): boolean {
+  return Boolean(
+    recording &&
+      recording.createdBy === userId &&
+      recording.appointmentId === null &&
+      recording.audioSeconds > 0,
+  );
 }
 
 /** Is a different recording taking audio for this visit right now? */

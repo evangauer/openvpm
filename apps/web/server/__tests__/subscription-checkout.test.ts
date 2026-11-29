@@ -14,7 +14,7 @@ const mocks = vi.hoisted(() => ({
   })),
   readBillingSyncState: vi.fn(async () => null),
   syncPracticeSubscriptionQuantities: vi.fn(),
-  usageForPractice: vi.fn(async () => 0),
+  practiceUsageSummary: vi.fn(async (): Promise<unknown> => null),
   recordAuditLog: vi.fn(async () => undefined),
 }));
 
@@ -34,8 +34,7 @@ vi.mock("@/lib/billing/subscription-sync", () => ({
 }));
 
 vi.mock("@/lib/billing/usage", () => ({
-  usageForPractice: mocks.usageForPractice,
-  currentPeriodMonth: () => "2026-06",
+  practiceUsageSummary: mocks.practiceUsageSummary,
 }));
 
 vi.mock("@/lib/audit", () => ({
@@ -122,7 +121,7 @@ afterEach(() => {
     billableSeatCount: 4,
   });
   mocks.readBillingSyncState.mockResolvedValue(null);
-  mocks.usageForPractice.mockResolvedValue(0);
+  mocks.practiceUsageSummary.mockResolvedValue(null);
 });
 
 describe("subscription checkout", () => {

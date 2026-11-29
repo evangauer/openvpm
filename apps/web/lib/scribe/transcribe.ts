@@ -1,5 +1,13 @@
 import { generateText } from "ai";
-import { configuredModel, isAudioModelConfigured } from "@/lib/agent/runner";
+import {
+  configuredModel,
+  configuredModelId,
+  isAudioModelConfigured,
+  isGoogleModel,
+  thinkingProviderOptions,
+} from "@/lib/agent/runner";
+import { modelUsageFromSdk } from "@/lib/ai/model-usage";
+import type { ModelUsageOptions } from "@/lib/ai/soap-draft";
 import { withCommonDrugNames } from "./drug-names";
 
 /**
@@ -13,7 +21,12 @@ import { withCommonDrugNames } from "./drug-names";
  *    `POST /audio/transcriptions` API (SCRIBE_TRANSCRIPTION_URL). This is how
  *    a self-hosted clinic keeps audio on its own machine with a local Whisper
  *    server, and how a clinic whose AI model cannot take audio records at all.
- * 2. Otherwise, the configured AI model when it accepts audio (Gemini).
+ * 2. Otherwise, a model that accepts audio (Gemini): SCRIBE_TRANSCRIPTION_MODEL,
+ *    or the cheaper Flash-Lite tier when the AI model is a Gemini model.
+ *    Transcription needs no reasoning, so it runs at the minimal thinking
+ *    level, and the drug-name list sits in the system prompt, which is the
+ *    same for every part of a clinic's recordings so the provider can serve
+ *    it from its prompt cache instead of billing it in full each time.
  */
 
 export const SCRIBE_TRANSCRIPTION_MODEL_ENV = "SCRIBE_TRANSCRIPTION_MODEL";
@@ -23,6 +36,8 @@ export const SCRIBE_TRANSCRIPTION_MAX_OUTPUT_TOKENS = 2048;
 /** A part that takes longer than this is retried by the recording device. */
 export const SCRIBE_TRANSCRIPTION_TIMEOUT_MS = 30_000;
 const SPEECH_SERVER_DEFAULT_MODEL = "whisper-1";
+/** Default audio model when the AI model is Gemini and no override is set. */
+export const SCRIBE_DEFAULT_GEMINI_TRANSCRIPTION_MODEL = "gemini-3.5-flash-lite";
 export const SCRIBE_PREVIOUS_TAIL_MAX_LENGTH = 600;
 /** A 45-second segment of fast speech is well under this. */
 const SEGMENT_TEXT_MAX_LENGTH = 4000;
@@ -52,6 +67,19 @@ function transcriptionModelOverride(): string | undefined {
   return value ? value : undefined;
 }
 
+/**
+ * The model that transcribes on the AI-model path: the override, else
+ * Flash-Lite when the AI model is Gemini. undefined falls back to the AI model
+ * itself (which then has to accept audio).
+ */
+export function scribeTranscriptionModelId(): string | undefined {
+  const override = transcriptionModelOverride();
+  if (override) return override;
+  return isGoogleModel(configuredModelId())
+    ? SCRIBE_DEFAULT_GEMINI_TRANSCRIPTION_MODEL
+    : undefined;
+}
+
 /** Base URL of a speech-to-text server, when one is configured. */
 export function speechServerUrl(): string | null {
   const value = process.env.SCRIBE_TRANSCRIPTION_URL?.trim();
@@ -68,7 +96,7 @@ export function speechServerUrl(): string | null {
 export function isScribeAudioConfigured(): boolean {
   return (
     speechServerUrl() !== null ||
-    isAudioModelConfigured(transcriptionModelOverride())
+    isAudioModelConfigured(scribeTranscriptionModelId())
   );
 }
 
@@ -97,8 +125,23 @@ export interface ScribeSegmentInput {
   vocabulary?: readonly string[];
 }
 
+/**
+ * The transcription rules plus the clinic's spelling list. Identical for every
+ * part of every recording a clinic makes (until its product list changes), so
+ * it is the cacheable prefix of each request.
+ */
+export function buildTranscriptionSystemPrompt(
+  vocabulary: readonly string[] = [],
+): string {
+  // The clinic's own names first, then common veterinary names. The model
+  // takes a long hint, so it gets the whole common list.
+  const names = withCommonDrugNames(vocabulary, MODEL_HINT_LIMITS);
+  return `${SCRIBE_TRANSCRIPTION_SYSTEM_PROMPT}\n\nDrug and product names, for spelling only (the clinic's own first):\n${names.join(", ")}`;
+}
+
+/** The part of the request that changes with every segment. */
 export function buildTranscriptionPrompt(
-  input: Omit<ScribeSegmentInput, "wav">,
+  input: Omit<ScribeSegmentInput, "wav" | "vocabulary">,
 ): string {
   let prompt = "Transcribe this part of a veterinary visit recording.\n";
   const patientName = input.patientName?.trim();
@@ -108,10 +151,6 @@ export function buildTranscriptionPrompt(
     if (patientName) prompt += `Patient name: ${patientName}\n`;
     if (species) prompt += `Species: ${species}\n`;
   }
-  // The clinic's own names first, then common veterinary names. The model
-  // takes a long hint, so it gets the whole common list.
-  const names = withCommonDrugNames(input.vocabulary ?? [], MODEL_HINT_LIMITS);
-  prompt += `\nDrug and product names, for spelling only (the clinic's own first):\n${names.join(", ")}\n`;
   const tail = input.previousTail?.trim().replace(/"{3,}/g, '"');
   if (tail) {
     prompt += `\nThe recording continues from this earlier text. Do not repeat it:\n"""\n${tail}\n"""\n`;
@@ -203,10 +242,14 @@ async function transcribeWithSpeechServer(
   return cleanSegmentText(text);
 }
 
-async function transcribeWithModel(input: ScribeSegmentInput): Promise<string> {
+async function transcribeWithModel(
+  input: ScribeSegmentInput,
+  options: ModelUsageOptions,
+): Promise<string> {
+  const modelId = configuredModelId(scribeTranscriptionModelId());
   const result = await generateText({
-    model: configuredModel(transcriptionModelOverride()),
-    system: SCRIBE_TRANSCRIPTION_SYSTEM_PROMPT,
+    model: configuredModel(scribeTranscriptionModelId()),
+    system: buildTranscriptionSystemPrompt(input.vocabulary ?? []),
     messages: [
       {
         role: "user",
@@ -221,7 +264,10 @@ async function transcribeWithModel(input: ScribeSegmentInput): Promise<string> {
     // The recording device retries, with the audio still in hand.
     maxRetries: 0,
     abortSignal: AbortSignal.timeout(SCRIBE_TRANSCRIPTION_TIMEOUT_MS),
+    providerOptions: thinkingProviderOptions(modelId, "minimal"),
   });
+  // Billed by the provider whether or not the answer is usable.
+  options.onUsage?.(modelUsageFromSdk(modelId, result.usage));
   // The model is told to answer "[no speech]" for silence, so an empty or
   // cut-off answer is a failure (a filter, a token limit), not silence.
   // Treating it as silence would quietly drop part of the visit.
@@ -240,9 +286,10 @@ async function transcribeWithModel(input: ScribeSegmentInput): Promise<string> {
  */
 export async function transcribeScribeSegment(
   input: ScribeSegmentInput,
+  options: ModelUsageOptions = {},
 ): Promise<string> {
   const speechServer = speechServerUrl();
   if (speechServer) return transcribeWithSpeechServer(speechServer, input);
   if (!isScribeAudioConfigured()) throw new ScribeAudioUnsupportedError();
-  return transcribeWithModel(input);
+  return transcribeWithModel(input, options);
 }

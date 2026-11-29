@@ -26,7 +26,7 @@ vi.mock("@/lib/billing/plans", () => ({
   billingEnforced: mocks.billingEnforced,
   hasHostedFullAccess: mocks.hasHostedFullAccess,
 }));
-vi.mock("@/lib/billing/usage", () => ({ recordUsage: mocks.recordUsage }));
+vi.mock("@/lib/billing/usage", () => ({ recordSmsUsage: mocks.recordUsage }));
 vi.mock("@/lib/alerts", () => ({ alertOps: mocks.alertOps }));
 vi.mock("@/lib/recovery-hold", () => ({
   RECOVERY_HOLD_BLOCK_MESSAGE: "recovery hold",
@@ -1097,9 +1097,11 @@ describe("durable SMS dispatch", () => {
       success: true,
       sid: "sms-1",
     });
-    expect(mocks.recordUsage).toHaveBeenCalledWith({
+    // Metered by segments of the exact body sent, keyed by the attempt.
+    expect(mocks.recordUsage).toHaveBeenCalledWith(null, {
       practiceId: PRACTICE_ID,
-      kind: "sms",
+      attemptId: expect.any(String),
+      body: expect.stringContaining("Reply STOP to opt out"),
     });
   });
 

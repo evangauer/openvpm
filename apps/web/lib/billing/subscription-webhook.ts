@@ -10,6 +10,10 @@ import {
   normalizeBillingStatus,
 } from "@/lib/billing/plans";
 import { syncPracticeSubscriptionQuantities } from "@/lib/billing/subscription-sync";
+import {
+  CLEARED_USAGE_BILLING_FIELDS,
+  subscriptionUsageBillingFields,
+} from "@/lib/billing/subscription-periods";
 import { alertOps } from "@/lib/alerts";
 import { withSystem } from "@/lib/tenant-db";
 import { sendPaymentReceiptEmail, sendPaymentFailedEmail } from "@/lib/email";
@@ -198,6 +202,7 @@ export function createSubscriptionWebhookHandler(account: SubscriptionBillingAcc
                   subscriptionTier: "free",
                   billingStatus: "canceled",
                   stripeSubscriptionId: null,
+                  ...CLEARED_USAGE_BILLING_FIELDS,
                 })
                 .where(
                   and(
@@ -399,6 +404,11 @@ export function createSubscriptionWebhookHandler(account: SubscriptionBillingAcc
       typeof sub.customer === "string" ? sub.customer : sub.customer?.id;
     const billingStatus = normalizeBillingStatus(sub.status);
     const terminalWithoutSubscriptionIdentity = billingStatus === "canceled";
+    // Allowances follow the subscription's own periods and billed location
+    // quantity, so usage resets when Stripe's billing period does.
+    const usageBilling = terminalWithoutSubscriptionIdentity
+      ? CLEARED_USAGE_BILLING_FIELDS
+      : subscriptionUsageBillingFields(sub, account);
 
     const [practice] = await tx
       .update(practices)
@@ -408,6 +418,7 @@ export function createSubscriptionWebhookHandler(account: SubscriptionBillingAcc
         stripeSubscriptionId: terminalWithoutSubscriptionIdentity ? null : sub.id,
         ...(customerId ? { stripeCustomerId: customerId } : {}),
         trialEndsAt: sub.trial_end ? new Date(sub.trial_end * 1000) : null,
+        ...usageBilling,
       })
       .where(
         and(

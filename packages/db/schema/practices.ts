@@ -46,6 +46,22 @@ export const practices = pgTable(
     // Hosted preview before card: in-app setup on sample data until this time,
     // without a trial or payment details. NULL for every other signup path.
     previewEndsAt: timestamp("preview_ends_at", { withTimezone: true }),
+    // Usage billing, projected from Stripe subscription webhooks. The billing
+    // period is the licensed location item's; the usage period is the monthly
+    // window allowances reset on (the overage item's, or the monthly billing
+    // period). Both stay NULL until a subscription exists.
+    billingCadence: varchar("billing_cadence", { length: 8 }),
+    billingPeriodStart: timestamp("billing_period_start", { withTimezone: true }),
+    billingPeriodEnd: timestamp("billing_period_end", { withTimezone: true }),
+    usagePeriodStart: timestamp("usage_period_start", { withTimezone: true }),
+    usagePeriodEnd: timestamp("usage_period_end", { withTimezone: true }),
+    // Location quantity Stripe bills; allowances scale with it.
+    billedLocationQuantity: integer("billed_location_quantity"),
+    // When every configured overage price was first seen on the subscription.
+    // Overage that happened earlier cannot be billed through Stripe meters.
+    usageMetersAttachedAt: timestamp("usage_meters_attached_at", {
+      withTimezone: true,
+    }),
     // Region/locale — gates currency, tax, formatting, and (later) regulatory
     // behavior. Defaults keep existing US practices working unchanged.
     country: varchar("country", { length: 2 }).notNull().default("US"), // ISO 3166-1 alpha-2
@@ -105,6 +121,14 @@ export const practices = pgTable(
     appointmentReminderLeadHoursCheck: check(
       "practices_appointment_reminder_lead_hours_check",
       sql`${table.appointmentReminderLeadHours} in (24, 48, 72)`,
+    ),
+    billingCadenceCheck: check(
+      "practices_billing_cadence_check",
+      sql`${table.billingCadence} is null or ${table.billingCadence} in ('month', 'year')`,
+    ),
+    billedLocationQuantityCheck: check(
+      "practices_billed_location_quantity_check",
+      sql`${table.billedLocationQuantity} is null or ${table.billedLocationQuantity} >= 0`,
     ),
     recoveryHoldEvidenceCheck: check(
       "practices_recovery_hold_evidence_check",

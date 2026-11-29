@@ -90,7 +90,7 @@ describe("AI SOAP note safety", () => {
 
     const lockIndex = handler.indexOf("lockPracticeForExternalSideEffects");
     const accessIndex = handler.indexOf("readHostedAiAccess");
-    const providerIndex = handler.indexOf("const draft = await draftSoapNote");
+    const providerIndex = handler.indexOf("draft = await draftSoapNote");
 
     expect(lockIndex).toBeGreaterThanOrEqual(0);
     expect(accessIndex).toBeGreaterThan(lockIndex);

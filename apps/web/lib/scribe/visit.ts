@@ -5,7 +5,9 @@ import {
   SoapDraftUnavailableError,
   type SoapDraft,
 } from "@/lib/ai/soap-draft";
-import { recordUsage } from "@/lib/billing/usage";
+import { randomUUID } from "node:crypto";
+import { recordUsageEvent } from "@/lib/billing/usage";
+import type { ModelUsage } from "@/lib/ai/model-usage";
 import { draftScribeNote } from "./draft";
 import { loadScribeVocabulary } from "./vocabulary";
 import {
@@ -106,6 +108,11 @@ function providerError(error: unknown, fallback: string): TRPCError {
  * Meter a stretch of transcribed audio against its recording, and write the
  * content-free audit entry when it is the recording's first. Shared by the
  * standalone page and visits so both are metered the same way.
+ *
+ * The recording counter and its usage record are written in the same
+ * transaction (`ctx.db`), so a part is either counted in both or in neither.
+ * Every part gets a usage record (its provider cost); only parts that start a
+ * new minute of the recording carry billable Scribe minutes.
  */
 export async function meterRecordedAudio(
   ctx: ScribeContext,
@@ -114,9 +121,10 @@ export async function meterRecordedAudio(
     recordingKey: string;
     source: ScribeSegmentSource;
     seconds: number;
+    model?: ModelUsage | null;
   },
 ): Promise<void> {
-  const { runsDue, first } = await addRecordingAudio(ctx.db, {
+  const added = await addRecordingAudio(ctx.db, {
     practiceId: ctx.practiceId,
     userId: ctx.user.id,
     appointmentId: input.appointmentId,
@@ -124,14 +132,25 @@ export async function meterRecordedAudio(
     source: input.source,
     seconds: input.seconds,
   });
-  if (runsDue > 0) {
-    await recordUsage({
-      practiceId: ctx.practiceId,
-      kind: "ai_run",
-      quantity: runsDue,
+  if (!added) {
+    throw new TRPCError({
+      code: "INTERNAL_SERVER_ERROR",
+      message: "Could not record that part of the recording. Try again.",
     });
   }
-  if (first) {
+  await recordUsageEvent(
+    ctx.db,
+    {
+      practiceId: ctx.practiceId,
+      feature: "scribe_audio",
+      // The running audio total is unique to each part of a recording.
+      sourceKey: `recording:${added.recordingId}:${added.audioSeconds}`,
+      quantity: added.minutesDue,
+      model: input.model ?? null,
+    },
+    { afterCommit: ctx.postCommitEffect },
+  );
+  if (added.first) {
     await recordScribeAudit(
       ctx,
       "recorded",
@@ -139,6 +158,29 @@ export async function meterRecordedAudio(
       input.appointmentId,
     );
   }
+}
+
+/**
+ * A Scribe note draft. A draft written from a Scribe recording is part of
+ * Scribe (its cost is in the recorded minutes), so it is recorded for cost
+ * only; a draft from a pasted or typed transcript is one AI action.
+ */
+export async function recordScribeDraftUsage(
+  ctx: ScribeContext,
+  input: { fromRecording: boolean; model: ModelUsage | null },
+): Promise<void> {
+  await recordUsageEvent(
+    ctx.db,
+    {
+      practiceId: ctx.practiceId,
+      feature: "soap_draft",
+      sourceKey: `scribe-draft:${randomUUID()}`,
+      quantity: 1,
+      billableQuantity: input.fromRecording ? 0 : 1,
+      model: input.model,
+    },
+    { afterCommit: ctx.postCommitEffect },
+  );
 }
 
 /**
@@ -248,14 +290,18 @@ export async function transcribeIntoVisit(
   });
 
   let text: string;
+  let model: ModelUsage | null = null;
   try {
-    text = await transcribeScribeSegment({
-      wav: input.wav,
-      previousTail: transcript.slice(-SCRIBE_PREVIOUS_TAIL_LENGTH) || undefined,
-      patientName: visit.patientName,
-      species: visit.species,
-      vocabulary: await loadScribeVocabulary(ctx.db, ctx.practiceId),
-    });
+    text = await transcribeScribeSegment(
+      {
+        wav: input.wav,
+        previousTail: transcript.slice(-SCRIBE_PREVIOUS_TAIL_LENGTH) || undefined,
+        patientName: visit.patientName,
+        species: visit.species,
+        vocabulary: await loadScribeVocabulary(ctx.db, ctx.practiceId),
+      },
+      { onUsage: (usage) => (model = usage) },
+    );
   } catch (error) {
     throw providerError(error, "Could not transcribe that part of the recording.");
   }
@@ -302,6 +348,7 @@ export async function transcribeIntoVisit(
     recordingKey: input.recordingKey,
     source: input.source,
     seconds: input.durationSeconds,
+    model,
   });
 
   return { text };
@@ -341,17 +388,22 @@ export async function draftVisitNote(
   }
 
   let draft: SoapDraft;
+  let model: ModelUsage | null = null;
   try {
-    draft = await draftScribeNote({
-      transcript,
-      chart,
-      vocabulary: await loadScribeVocabulary(ctx.db, ctx.practiceId),
-    });
+    draft = await draftScribeNote(
+      {
+        transcript,
+        chart,
+        vocabulary: await loadScribeVocabulary(ctx.db, ctx.practiceId),
+      },
+      { onUsage: (usage) => (model = usage) },
+    );
   } catch (error) {
     throw providerError(error, "Could not draft the note. Try again.");
   }
 
-  await recordUsage({ practiceId: ctx.practiceId, kind: "ai_run" });
+  // A visit transcript only ever comes from Scribe recordings.
+  await recordScribeDraftUsage(ctx, { fromRecording: true, model });
   await recordScribeAudit(
     ctx,
     "drafted",

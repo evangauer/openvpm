@@ -219,9 +219,15 @@ export async function POST(
   }
 
   try {
+    const postCommitEffects: Array<(rootDb: typeof db) => Promise<void>> = [];
     const result = await withTenant(db, link.practiceId, (tx) =>
       transcribeIntoVisit(
-        { db: tx, practiceId: link.practiceId, user: { id: creatorId } },
+        {
+          db: tx,
+          practiceId: link.practiceId,
+          user: { id: creatorId },
+          postCommitEffect: (effect) => postCommitEffects.push(effect),
+        },
         {
           appointmentId,
           clientKey: body.clientKey,
@@ -234,6 +240,15 @@ export async function POST(
         },
       ),
     );
+    // Usage delivery (e.g. Stripe overage) only after the part is committed;
+    // anything that fails here is retried by the hourly reconciliation.
+    for (const effect of postCommitEffects) {
+      try {
+        await effect(db);
+      } catch {
+        console.error("[scribe-capture] post-commit effect failed");
+      }
+    }
     // Never the words: the phone only counts the parts that held speech.
     return noStore(
       NextResponse.json({ ok: true, heardSpeech: result.text.length > 0 }),

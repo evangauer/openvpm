@@ -514,32 +514,26 @@ Create one subscription product with these recurring prices:
   location).
 - Location, annual: env `STRIPE_PRICE_CLOUD_LOCATION_ANNUAL`. Annual billing is
   offered only when it is set.
-- AI overage metered price: env `STRIPE_PRICE_AI_OVERAGE`.
-- SMS overage metered price: env `STRIPE_PRICE_SMS_OVERAGE`.
+- Three flat per-unit monthly overage prices, envs
+  `STRIPE_PRICE_AI_ACTION_OVERAGE`, `STRIPE_PRICE_SCRIBE_MINUTE_OVERAGE` and
+  `STRIPE_PRICE_TEXT_SEGMENT_OVERAGE`, each on its own meter.
 
-If either overage price is omitted, usage is still recorded locally and
-reconciliation can report it, but Stripe does not bill that overage line.
+`STRIPE_PRICE_AI_OVERAGE` and `STRIPE_PRICE_SMS_OVERAGE` are the earlier tiered
+overage prices, kept only until subscription sync has replaced them.
 
 ### Included allowance and metered overage (Stripe Billing Meters)
 
-Usage beyond the included monthly allowance is billed with Stripe Billing
-Meters:
-
-1. Create two meters, `openvpm_ai_run` and `openvpm_sms`, with sum aggregation,
-   value payload key `value`, and customer mapping by `stripe_customer_id`. The
-   event names must match `apps/web/lib/billing/stripe-meters.ts`.
-2. Create a graduated metered price per meter whose first tier is the included
-   allowance at $0, for example
-   `[{ up_to: 1000, unit_amount: 0 }, { up_to: inf, unit_amount: 5 }]` (cents),
-   each with `recurring.usage_type=metered` and `recurring.meter=<meter id>`.
-   Keep the tiers in line with `apps/web/lib/billing/plans.ts`.
+Each location includes an allowance of AI actions, Scribe minutes and text
+segments per usage period, on monthly and annual plans. The app computes the
+allowance and reports only overage, to three Stripe meters. See
+[usage-billing.md](usage-billing.md) for the rules, the exact meters and prices
+to create, and the rollout from the earlier tiered prices.
 
 Checkout shows one subscription item whose quantity is the number of active
-locations, kept current by quantity sync. Monthly subscription sync attaches the
-configured metered items after checkout; annual subscriptions stay flat-rate.
-`recordUsage()` writes the local `usage_records` row (the display and
-reconciliation source of truth) and, once the practice has a Stripe customer,
-reports a meter event. Usage before checkout completes stays local.
+locations, kept current by quantity sync. Subscription sync attaches the monthly
+overage items after checkout, including on annual plans (flexible billing
+mode). Leaving the overage price envs unset keeps usage and overage recorded
+but unbilled.
 
 Stripe Tax gates hosted readiness. Complete Stripe Tax registrations and the
 origin address in Stripe, then set `STRIPE_TAX_ENABLED=true` so subscription
