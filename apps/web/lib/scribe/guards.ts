@@ -23,6 +23,8 @@ export type ScribeContext = {
   db: Database;
   practiceId: string;
   user: { id: string };
+  /** Runs after the request's transaction commits (e.g. Stripe delivery). */
+  postCommitEffect?: (effect: (rootDb: Database) => Promise<void>) => void;
 };
 
 export function activePracticeWhere(practiceId: string) {

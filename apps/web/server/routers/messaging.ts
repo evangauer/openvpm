@@ -12,8 +12,8 @@ import {
   practices,
 } from "@openpims/db";
 import type { Database } from "@openpims/db/client";
-import { usageForPractice, currentPeriodMonth } from "@/lib/billing/usage";
-import { billingEnforced, getPlan } from "@/lib/billing/plans";
+import { practiceUsageSummary } from "@/lib/billing/usage";
+import { billingEnforced } from "@/lib/billing/plans";
 import { normalizeE164 } from "@/lib/messaging";
 import { summarizeInboxSmsStatus } from "@/lib/messaging/inbox-status";
 import { hasNonBlankMessagingSender } from "@/lib/messaging/sender-query";
@@ -783,12 +783,15 @@ export const messagingRouter = createRouter({
         ),
       );
 
-    const period = currentPeriodMonth();
-    const smsUsed = await usageForPractice(ctx.practiceId, "sms", period);
+    const usageSummary = await practiceUsageSummary(ctx.db, ctx.practiceId, {
+      fallbackLocationCount: locs.length,
+    });
+    const textUsage = usageSummary?.units.find(
+      (unit) => unit.unit === "text_segment",
+    );
 
     const [practice] = await ctx.db
       .select({
-        tier: practices.subscriptionTier,
         appointmentRemindersEnabled: practices.appointmentRemindersEnabled,
         appointmentReminderLeadHours: practices.appointmentReminderLeadHours,
       })
@@ -798,8 +801,8 @@ export const messagingRouter = createRouter({
     if (!practice) {
       throw practiceNotFound();
     }
-    const includedSms =
-      getPlan(practice.tier ?? "free")?.includedSmsPerMonth ?? null;
+    // Texting is billed in carrier segments against the plan's allowance.
+    const includedSms = textUsage?.limit ?? null;
     const launchEligibleLocationIds = hostedLaunchEligibleLocationIds(
       ctx.practiceId,
       locs.map((location) => location.locationId),
@@ -856,7 +859,16 @@ export const messagingRouter = createRouter({
             }
           : null,
       })),
-      usage: { period, smsUsed, includedSms },
+      usage: {
+        period: usageSummary
+          ? {
+              start: usageSummary.period.start.toISOString(),
+              end: usageSummary.period.end.toISOString(),
+            }
+          : null,
+        smsUsed: textUsage?.used ?? 0,
+        includedSms,
+      },
       consent: {
         optedIn: consentRow?.n ?? 0,
         suppressed: suppressedRow?.n ?? 0,

@@ -1,5 +1,10 @@
 import { generateText } from "ai";
-import { configuredModel } from "@/lib/agent/runner";
+import {
+  configuredModel,
+  configuredModelId,
+  thinkingProviderOptions,
+} from "@/lib/agent/runner";
+import { modelUsageFromSdk, type ModelUsage } from "@/lib/ai/model-usage";
 import { SOAP_SECTION_MAX_LENGTH } from "@/lib/records/soap-content";
 
 /**
@@ -148,16 +153,26 @@ export class SoapDraftUnavailableError extends Error {
   }
 }
 
+/** Receives the provider's token usage for the usage ledger. */
+export interface ModelUsageOptions {
+  onUsage?: (usage: ModelUsage) => void;
+}
+
 /** Generate a SOAP draft. Throws AgentNotConfiguredError when no AI key is set. */
 export async function draftSoapNote(
-  context: SoapDraftContext
+  context: SoapDraftContext,
+  options: ModelUsageOptions = {},
 ): Promise<SoapDraft> {
+  const modelId = configuredModelId();
   const result = await generateText({
     model: configuredModel(),
     system: SOAP_DRAFT_SYSTEM_PROMPT,
     prompt: buildSoapDraftPrompt(context),
     maxOutputTokens: SOAP_DRAFT_MAX_OUTPUT_TOKENS,
+    providerOptions: thinkingProviderOptions(modelId, "low"),
   });
+  // A paid-for response counts even if it cannot be parsed into a draft.
+  options.onUsage?.(modelUsageFromSdk(modelId, result.usage));
 
   const draft = parseSoapDraft(result.text);
   if (!draft) {

@@ -15,7 +15,6 @@ import { seedPractice, seedDemoData } from "@/lib/onboarding/defaults";
 import {
   billingEnforced,
   cloudCheckoutPriceIds,
-  cloudMeteredPriceIds,
   noCardTrialEnabled,
   trialEndsAtFrom,
   TRIAL_DAYS,

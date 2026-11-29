@@ -3,20 +3,32 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 const mocks = vi.hoisted(() => ({
   retrieve: vi.fn(),
+  migrate: vi.fn(),
   update: vi.fn(),
   create: vi.fn(),
+  del: vi.fn(),
+  withSystem: vi.fn(),
 }));
 
 vi.mock("@/lib/stripe", () => ({
   stripe: {
-    subscriptions: { retrieve: mocks.retrieve },
-    subscriptionItems: { update: mocks.update, create: mocks.create },
+    subscriptions: { retrieve: mocks.retrieve, migrate: mocks.migrate },
+    subscriptionItems: {
+      update: mocks.update,
+      create: mocks.create,
+      del: mocks.del,
+    },
   },
+}));
+
+vi.mock("@/lib/tenant-db", () => ({
+  withSystem: mocks.withSystem,
 }));
 
 import {
   countBillableStaffRows,
   syncPracticeSubscriptionQuantities,
+  syncSubscriptionsMissingOverage,
 } from "../subscription-sync";
 
 afterEach(() => {
@@ -105,38 +117,21 @@ describe("billing sync practice scoping", () => {
 
   it("attaches missing metered overage items idempotently during sync", () => {
     const syncState = source.slice(
-      source.indexOf("export async function syncPracticeSubscriptionQuantities"),
+      source.indexOf("export async function attachOverageItems"),
       source.length
     );
 
     // Checkout carries only the base price; sync adds the metered items and
     // must never duplicate ones that already exist on the subscription.
-    expect(syncState).toContain("cloudMeteredPriceIds(billingAccount)");
-    expect(syncState).toMatch(
-      /meteredPriceId &&\s*!items\.some\(\(item\) => item\.price\?\.id === meteredPriceId\)/
-    );
+    expect(syncState).toContain("cloudOveragePriceIds(input.billingAccount)");
+    expect(syncState).toContain("!present.has(priceId)");
     expect(syncState).toContain("stripe.subscriptionItems.create({");
   });
 
-  it("syncs annual quantity without attaching monthly metered items", async () => {
-    vi.stubEnv("HOSTED_BILLING_ENABLED", "true");
-    vi.stubEnv("STRIPE_PRICE_CLOUD_LOCATION", "price_monthly");
-    vi.stubEnv("STRIPE_PRICE_CLOUD_LOCATION_ANNUAL", "price_annual");
-    vi.stubEnv("STRIPE_PRICE_AI_OVERAGE", "price_ai");
-    vi.stubEnv("STRIPE_PRICE_SMS_OVERAGE", "price_sms");
-    mocks.retrieve.mockResolvedValue({
-      items: {
-        data: [{ id: "si_annual", price: { id: "price_annual" } }],
-      },
-    });
-    mocks.update.mockResolvedValue({});
-
+  function syncDb(practiceRow: Record<string, unknown>) {
     let selectCall = 0;
     const select = vi.fn(() => {
-      const rows =
-        selectCall++ === 0
-          ? [{ stripeSubscriptionId: "sub_annual", recoveryHold: false }]
-          : [{ c: 1 }];
+      const rows = selectCall++ === 0 ? [practiceRow] : [{ c: 2 }];
       const builder: Record<string, unknown> = {};
       builder.from = () => builder;
       builder.where = () => builder;
@@ -148,25 +143,123 @@ describe("billing sync practice scoping", () => {
       ) => Promise.resolve(rows).then(resolve, reject);
       return builder;
     });
+    const sets: unknown[] = [];
     const writeWhere = vi.fn(async () => []);
     const dbUpdate = vi.fn(() => ({
-      set: () => ({ where: writeWhere }),
+      set: (values: unknown) => {
+        sets.push(values);
+        return { where: writeWhere };
+      },
     }));
+    return { db: { select, update: dbUpdate } as never, sets };
+  }
+
+  function stubOverageEnv() {
+    vi.stubEnv("HOSTED_BILLING_ENABLED", "true");
+    vi.stubEnv("STRIPE_PRICE_CLOUD_LOCATION", "price_monthly");
+    vi.stubEnv("STRIPE_PRICE_CLOUD_LOCATION_ANNUAL", "price_annual");
+    vi.stubEnv("STRIPE_PRICE_AI_ACTION_OVERAGE", "price_ai_action");
+    vi.stubEnv("STRIPE_PRICE_SCRIBE_MINUTE_OVERAGE", "price_scribe_minute");
+    vi.stubEnv("STRIPE_PRICE_TEXT_SEGMENT_OVERAGE", "price_text_segment");
+    vi.stubEnv("STRIPE_PRICE_AI_OVERAGE", "price_ai_old");
+    vi.stubEnv("STRIPE_PRICE_SMS_OVERAGE", "price_sms_old");
+  }
+
+  it("bills overage on annual plans: migrates to flexible mode, then adds monthly items", async () => {
+    stubOverageEnv();
+    mocks.retrieve.mockResolvedValue({
+      billing_mode: { type: "classic" },
+      items: {
+        data: [{ id: "si_annual", price: { id: "price_annual" } }],
+      },
+    });
+    const { db, sets } = syncDb({
+      stripeSubscriptionId: "sub_annual",
+      recoveryHold: false,
+    });
 
     await expect(
-      syncPracticeSubscriptionQuantities({
-        db: { select, update: dbUpdate } as never,
-        practiceId: "practice-annual",
-      }),
+      syncPracticeSubscriptionQuantities({ db, practiceId: "practice-annual" }),
     ).resolves.toMatchObject({
       status: "ok",
       billingCadence: "year",
-      locationCount: 1,
+      locationCount: 2,
     });
 
-    expect(mocks.update).toHaveBeenCalledWith("si_annual", { quantity: 1 });
-    expect(mocks.create).not.toHaveBeenCalled();
-    expect(writeWhere).toHaveBeenCalledOnce();
+    expect(mocks.update).toHaveBeenCalledWith("si_annual", { quantity: 2 });
+    expect(mocks.migrate).toHaveBeenCalledWith("sub_annual", {
+      billing_mode: { type: "flexible" },
+    });
+    expect(mocks.migrate.mock.invocationCallOrder[0]).toBeLessThan(
+      mocks.create.mock.invocationCallOrder[0]!,
+    );
+    expect(mocks.create.mock.calls.map(([params]) => params)).toEqual([
+      { subscription: "sub_annual", price: "price_ai_action", proration_behavior: "none" },
+      { subscription: "sub_annual", price: "price_scribe_minute", proration_behavior: "none" },
+      { subscription: "sub_annual", price: "price_text_segment", proration_behavior: "none" },
+    ]);
+    // The allowance follows the billed quantity, and overage reporting is
+    // armed only once every overage price is on the subscription.
+    expect(sets).toContainEqual(
+      expect.objectContaining({
+        billedLocationQuantity: 2,
+        usageMetersAttachedAt: expect.anything(),
+      }),
+    );
+  });
+
+  it("retires the earlier tiered prices once the new ones are attached", async () => {
+    stubOverageEnv();
+    mocks.retrieve.mockResolvedValue({
+      billing_mode: { type: "flexible" },
+      items: {
+        data: [
+          { id: "si_monthly", price: { id: "price_monthly" } },
+          { id: "si_ai_old", price: { id: "price_ai_old" } },
+          { id: "si_sms_old", price: { id: "price_sms_old" } },
+          { id: "si_ai", price: { id: "price_ai_action" } },
+        ],
+      },
+    });
+    const { db } = syncDb({ stripeSubscriptionId: "sub_m", recoveryHold: false });
+
+    await syncPracticeSubscriptionQuantities({ db, practiceId: "practice-m" });
+
+    // Monthly plans never need a billing-mode migration.
+    expect(mocks.migrate).not.toHaveBeenCalled();
+    expect(mocks.create.mock.calls.map(([params]) => params.price)).toEqual([
+      "price_scribe_minute",
+      "price_text_segment",
+    ]);
+    expect(mocks.del).toHaveBeenCalledWith("si_ai_old", {
+      clear_usage: true,
+      proration_behavior: "none",
+    });
+    expect(mocks.del).toHaveBeenCalledWith("si_sms_old", {
+      clear_usage: true,
+      proration_behavior: "none",
+    });
+  });
+
+  it("keeps old items and leaves overage unarmed until every new price is configured", async () => {
+    stubOverageEnv();
+    vi.stubEnv("STRIPE_PRICE_TEXT_SEGMENT_OVERAGE", "");
+    mocks.retrieve.mockResolvedValue({
+      items: {
+        data: [
+          { id: "si_monthly", price: { id: "price_monthly" } },
+          { id: "si_ai_old", price: { id: "price_ai_old" } },
+        ],
+      },
+    });
+    const { db, sets } = syncDb({ stripeSubscriptionId: "sub_m", recoveryHold: false });
+
+    await syncPracticeSubscriptionQuantities({ db, practiceId: "practice-m" });
+
+    expect(mocks.del).not.toHaveBeenCalled();
+    expect(sets).toContainEqual(
+      expect.objectContaining({ usageMetersAttachedAt: null }),
+    );
   });
 
   it("resolves Stripe price IDs through trim-aware billing helpers", () => {
@@ -188,3 +281,21 @@ describe("billing sync practice scoping", () => {
     );
   });
 });
+
+describe("overage rollout for existing subscriptions", () => {
+  it("does nothing on self-host or before every overage price is configured", async () => {
+    await expect(syncSubscriptionsMissingOverage()).resolves.toEqual({
+      attempted: 0,
+      synced: 0,
+    });
+    vi.stubEnv("HOSTED_BILLING_ENABLED", "true");
+    vi.stubEnv("STRIPE_PRICE_AI_ACTION_OVERAGE", "price_ai_action");
+    await expect(syncSubscriptionsMissingOverage()).resolves.toEqual({
+      attempted: 0,
+      synced: 0,
+    });
+    expect(mocks.withSystem).not.toHaveBeenCalled();
+    expect(mocks.retrieve).not.toHaveBeenCalled();
+  });
+});
+

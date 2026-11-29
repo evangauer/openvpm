@@ -11,7 +11,7 @@ import {
 import { AgentNotConfiguredError, isAgentConfigured } from "@/lib/agent";
 import { SoapDraftUnavailableError } from "@/lib/ai/soap-draft";
 import { readHostedAiAccess } from "@/lib/billing/ai-access";
-import { recordUsage } from "@/lib/billing/usage";
+import type { ModelUsage } from "@/lib/ai/model-usage";
 import {
   clinicalTextInput,
   optionalClinicalTextInput,
@@ -41,10 +41,15 @@ import {
   assertRecordingMayContinue,
   draftVisitNote,
   meterRecordedAudio,
+  recordScribeDraftUsage,
   requireOpenVisit,
   transcribeIntoVisit,
 } from "@/lib/scribe/visit";
-import { findRecording, openRecording } from "@/lib/scribe/recordings";
+import {
+  draftFromOwnRecording,
+  findRecording,
+  openRecording,
+} from "@/lib/scribe/recordings";
 import {
   activePhoneLink,
   clearVisitTranscript,
@@ -232,14 +237,18 @@ export const scribeRouter = createRouter({
       });
 
       let text: string;
+      let model: ModelUsage | null = null;
       try {
-        text = await transcribeScribeSegment({
-          wav,
-          previousTail: input.previousTail,
-          patientName: input.patientName,
-          species: input.species,
-          vocabulary: await loadScribeVocabulary(ctx.db, ctx.practiceId),
-        });
+        text = await transcribeScribeSegment(
+          {
+            wav,
+            previousTail: input.previousTail,
+            patientName: input.patientName,
+            species: input.species,
+            vocabulary: await loadScribeVocabulary(ctx.db, ctx.practiceId),
+          },
+          { onUsage: (usage) => (model = usage) },
+        );
       } catch (e) {
         if (
           e instanceof AgentNotConfiguredError ||
@@ -257,7 +266,11 @@ export const scribeRouter = createRouter({
       }
 
       // Metered by how much audio the server itself measured.
-      await meterRecordedAudio(ctx, { ...recording, seconds: durationSeconds });
+      await meterRecordedAudio(ctx, {
+        ...recording,
+        seconds: durationSeconds,
+        model,
+      });
 
       return { text };
     }),
@@ -288,6 +301,12 @@ export const scribeRouter = createRouter({
             "Species",
             SCRIBE_SPECIES_MAX_LENGTH,
           ),
+          /**
+           * The recording the transcript came from, if any. A note drafted
+           * from a Scribe recording is part of Scribe; one drafted from a
+           * pasted or typed transcript is an AI action.
+           */
+          recordingKey: z.string().uuid().optional(),
         })
         .strict(),
     )
@@ -298,12 +317,17 @@ export const scribeRouter = createRouter({
         message: "Too many drafts at once. Wait a minute and try again.",
       });
 
+      const { recordingKey, ...draftInput } = input;
       let draft;
+      let model: ModelUsage | null = null;
       try {
-        draft = await draftScribeNote({
-          ...input,
-          vocabulary: await loadScribeVocabulary(ctx.db, ctx.practiceId),
-        });
+        draft = await draftScribeNote(
+          {
+            ...draftInput,
+            vocabulary: await loadScribeVocabulary(ctx.db, ctx.practiceId),
+          },
+          { onUsage: (usage) => (model = usage) },
+        );
       } catch (e) {
         if (e instanceof AgentNotConfiguredError) {
           throw new TRPCError({
@@ -320,8 +344,14 @@ export const scribeRouter = createRouter({
         });
       }
 
-      // Meter successful drafts like other AI runs (no-op on self-host).
-      await recordUsage({ practiceId: ctx.practiceId, kind: "ai_run" });
+      // No-op on self-host.
+      const fromRecording = recordingKey
+        ? draftFromOwnRecording(
+            await findRecording(ctx.db, ctx.practiceId, recordingKey),
+            ctx.user.id,
+          )
+        : false;
+      await recordScribeDraftUsage(ctx, { fromRecording, model });
       await recordScribeAudit(ctx, "drafted", {
         transcriptCharacters: input.transcript.length,
       });

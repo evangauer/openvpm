@@ -397,6 +397,44 @@ describe("Stripe subscription webhook", () => {
     ).not.toHaveBeenCalled();
   });
 
+  it("stores the subscription's billing period, usage period and billed locations", async () => {
+    process.env.STRIPE_PRICE_CLOUD_LOCATION = PRICE_ID;
+    const periodStart = Math.floor(Date.parse("2026-11-03T15:00:00.000Z") / 1000);
+    const periodEnd = Math.floor(Date.parse("2026-12-03T15:00:00.000Z") / 1000);
+    mocks.retrieveSubscription.mockResolvedValueOnce({
+      ...stripeSubscription(),
+      items: {
+        data: [
+          {
+            id: "si_location",
+            quantity: 2,
+            price: { id: PRICE_ID, recurring: { interval: "month" } },
+            current_period_start: periodStart,
+            current_period_end: periodEnd,
+          },
+        ],
+      },
+    });
+    mocks.constructSubscriptionWebhookEvent.mockResolvedValue(
+      subscriptionUpdatedEvent(),
+    );
+    mocks.updateReturns.push([{ id: PRACTICE_ID }]);
+
+    await POST(stripeRequest());
+
+    // Allowances reset with Stripe's period and scale with billed locations.
+    expect(mocks.updateSet).toHaveBeenCalledWith(
+      expect.objectContaining({
+        billingCadence: "month",
+        billingPeriodStart: new Date(periodStart * 1000),
+        billingPeriodEnd: new Date(periodEnd * 1000),
+        usagePeriodStart: new Date(periodStart * 1000),
+        usagePeriodEnd: new Date(periodEnd * 1000),
+        billedLocationQuantity: 2,
+      }),
+    );
+  });
+
   it("does not manufacture payment evidence from a zero-dollar invoice", async () => {
     const event = invoicePaymentSucceededEvent(SUBSCRIPTION_ID);
     event.data.object.amount_paid = 0;

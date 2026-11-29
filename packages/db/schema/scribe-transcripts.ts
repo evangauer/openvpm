@@ -109,7 +109,10 @@ export const scribeRecordings = pgTable(
     /** SHA-256 of the secret held by the one phone a link is opened on. */
     deviceKeyHash: varchar("device_key_hash", { length: 64 }),
     audioSeconds: integer("audio_seconds").notNull().default(0),
+    /** Legacy 10-minute AI runs; recordings now meter whole minutes. */
     meteredRuns: integer("metered_runs").notNull().default(0),
+    /** Scribe minutes already written to usage records for this recording. */
+    meteredMinutes: integer("metered_minutes").notNull().default(0),
   },
   (table) => ({
     recordingKeyUq: uniqueIndex("scribe_recordings_recording_key_uq").on(
@@ -139,6 +142,10 @@ export const scribeRecordings = pgTable(
     countsCheck: check(
       "scribe_recordings_counts_check",
       sql`${table.audioSeconds} >= 0 and ${table.meteredRuns} >= 0`,
+    ),
+    meteredMinutesCheck: check(
+      "scribe_recordings_metered_minutes_check",
+      sql`${table.meteredMinutes} >= 0`,
     ),
   }),
 );

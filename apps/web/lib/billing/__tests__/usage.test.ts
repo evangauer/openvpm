@@ -1,72 +1,349 @@
-import { describe, it, expect } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { readFileSync } from "node:fs";
-import {
-  currentPeriodMonth,
-  crossesAbuseThreshold,
-  ABUSE_ALERT_THRESHOLDS,
-  meterIdentifierForUsageRecord,
-} from "../usage";
+import { activePractice, createFakeTx, PRACTICE_ID } from "./usage-fakes";
 
-describe("currentPeriodMonth", () => {
-  it("formats the billing period as YYYY-MM (UTC)", () => {
-    expect(currentPeriodMonth(new Date("2026-06-07T12:00:00Z"))).toBe("2026-06");
-    expect(currentPeriodMonth(new Date("2026-01-31T23:59:59Z"))).toBe("2026-01");
-    expect(currentPeriodMonth(new Date("2026-12-01T00:00:00Z"))).toBe("2026-12");
+const mocks = vi.hoisted(() => ({
+  recordMeterEvent: vi.fn(async (_opts: unknown) => true),
+  alertOps: vi.fn(async (_subject: string, _detail: string) => undefined),
+  systemTx: null as unknown,
+  withSystem: vi.fn(async (_db: unknown, fn: (tx: unknown) => unknown) =>
+    fn(mocks.systemTx),
+  ),
+}));
+
+vi.mock("@openpims/db/client", () => ({ db: {} }));
+vi.mock("@/lib/tenant-db", () => ({ withSystem: mocks.withSystem }));
+vi.mock("@/lib/alerts", () => ({ alertOps: mocks.alertOps }));
+vi.mock("../stripe-meters", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../stripe-meters")>()),
+  recordMeterEvent: mocks.recordMeterEvent,
+}));
+
+const {
+  crossesAbuseThreshold,
+  currentPeriodMonth,
+  meterIdentifierForUsageRecord,
+  practiceUsageSummary,
+  recordSmsUsage,
+  recordUsageEvent,
+} = await import("../usage");
+
+const NOW = new Date("2026-11-20T12:00:00Z");
+
+let fake: ReturnType<typeof createFakeTx>;
+
+beforeEach(() => {
+  vi.stubEnv("HOSTED_BILLING_ENABLED", "true");
+  fake = createFakeTx();
+  mocks.systemTx = fake.tx;
+  mocks.recordMeterEvent.mockResolvedValue(true);
+});
+
+afterEach(() => {
+  vi.unstubAllEnvs();
+  vi.clearAllMocks();
+});
+
+/** Queue: practice row, then the period's prior usage. */
+function queueEvent(usedBefore: number, practice = activePractice()) {
+  fake.selectResults.push([practice], [{ total: usedBefore }]);
+}
+
+/** Queue the row the post-commit Stripe delivery locks and reads. */
+function queueMeterRow(overrides: Record<string, unknown> = {}) {
+  fake.selectResults.push([
+    {
+      id: "usage-1",
+      unit: "scribe_minute",
+      overageQuantity: 3,
+      occurredAt: NOW,
+      stripeMeteredAt: null,
+      stripeCustomerId: "cus_123",
+      stripeBillingAccount: null,
+      recoveryHold: false,
+      usageMetersAttachedAt: new Date("2026-11-01T00:00:00Z"),
+      ...overrides,
+    },
+  ]);
+}
+
+describe("self-hosted installs", () => {
+  it("never touch the ledger or Stripe when hosted billing is off", async () => {
+    vi.stubEnv("HOSTED_BILLING_ENABLED", "");
+    await expect(
+      recordUsageEvent(fake.tx as never, {
+        practiceId: PRACTICE_ID,
+        feature: "agent",
+        sourceKey: "agent:1",
+      }),
+    ).resolves.toBeNull();
+    await expect(
+      recordSmsUsage(null, { practiceId: PRACTICE_ID, attemptId: "a1", body: "Hi" }),
+    ).resolves.toBeNull();
+    expect(fake.select).not.toHaveBeenCalled();
+    expect(fake.insertValues).not.toHaveBeenCalled();
+    expect(mocks.withSystem).not.toHaveBeenCalled();
+    expect(mocks.recordMeterEvent).not.toHaveBeenCalled();
   });
 });
 
-describe("usage query scoping", () => {
+describe("recordUsageEvent", () => {
+  it("counts included usage against the allowance without calling Stripe", async () => {
+    queueEvent(10);
+    const recorded = await recordUsageEvent(null, {
+      practiceId: PRACTICE_ID,
+      feature: "agent",
+      sourceKey: "agent:run-1",
+      occurredAt: NOW,
+    });
+
+    expect(recorded).toMatchObject({
+      unit: "ai_action",
+      usedBefore: 10,
+      usedAfter: 11,
+      limit: 300,
+      overageQuantity: 0,
+    });
+    expect(fake.insertValues).toHaveBeenCalledWith(
+      expect.objectContaining({
+        practiceId: PRACTICE_ID,
+        feature: "agent",
+        unit: "ai_action",
+        kind: "ai_action",
+        quantity: 1,
+        billableQuantity: 1,
+        overageQuantity: 0,
+        sourceKey: "agent:run-1",
+        occurredAt: NOW,
+        periodMonth: "2026-11",
+      }),
+    );
+    // The allowance decision is serialized per practice and unit.
+    expect(fake.calls).toEqual(["select", "execute", "select", "insert"]);
+    expect(mocks.recordMeterEvent).not.toHaveBeenCalled();
+  });
+
+  it("sends only the over-allowance part of an event, with its timestamp", async () => {
+    queueEvent(298);
+    queueMeterRow({ overageQuantity: 3 });
+    const recorded = await recordUsageEvent(null, {
+      practiceId: PRACTICE_ID,
+      feature: "scribe_audio",
+      sourceKey: "recording:r1:300",
+      quantity: 5,
+      occurredAt: NOW,
+    });
+
+    expect(recorded?.overageQuantity).toBe(3);
+    expect(fake.insertValues).toHaveBeenCalledWith(
+      expect.objectContaining({ billableQuantity: 5, overageQuantity: 3 }),
+    );
+    expect(mocks.recordMeterEvent).toHaveBeenCalledWith({
+      unit: "scribe_minute",
+      stripeCustomerId: "cus_123",
+      billingAccount: null,
+      value: 3,
+      identifier: meterIdentifierForUsageRecord("usage-1"),
+      occurredAt: NOW,
+    });
+    expect(fake.updateSet).toHaveBeenCalledWith({
+      stripeMeterIdentifier: "usage:usage-1",
+      stripeMeteredAt: expect.any(Date),
+    });
+  });
+
+  it("scales the allowance with billed locations", async () => {
+    queueEvent(400, activePractice({ billedLocationQuantity: 2 }));
+    const recorded = await recordUsageEvent(null, {
+      practiceId: PRACTICE_ID,
+      feature: "soap_draft",
+      sourceKey: "soap-draft:1",
+      occurredAt: NOW,
+    });
+    expect(recorded).toMatchObject({ limit: 600, overageQuantity: 0 });
+    expect(mocks.recordMeterEvent).not.toHaveBeenCalled();
+  });
+
+  it("is idempotent: a repeated source key is not counted or sent again", async () => {
+    queueEvent(500);
+    fake.insertResults.push([]);
+    await expect(
+      recordUsageEvent(null, {
+        practiceId: PRACTICE_ID,
+        feature: "sms_out",
+        sourceKey: "sms:attempt-1",
+        occurredAt: NOW,
+      }),
+    ).resolves.toBeNull();
+    const [conflict] = fake.onConflictDoNothing.mock.calls[0] as [
+      { target: Array<{ name: string }> },
+    ];
+    expect(conflict.target.map((column) => column.name)).toEqual([
+      "practice_id",
+      "feature",
+      "source_key",
+    ]);
+    expect(mocks.recordMeterEvent).not.toHaveBeenCalled();
+    expect(mocks.alertOps).not.toHaveBeenCalled();
+  });
+
+  it("never bills overage during a trial (hard caps apply instead)", async () => {
+    queueEvent(
+      150,
+      activePractice({
+        billingStatus: "trialing",
+        trialEndsAt: new Date("2026-11-25T05:00:00Z"),
+      }),
+    );
+    const recorded = await recordUsageEvent(null, {
+      practiceId: PRACTICE_ID,
+      feature: "agent",
+      sourceKey: "agent:trial",
+      occurredAt: NOW,
+    });
+    expect(recorded).toMatchObject({ trial: true, limit: 100, overageQuantity: 0 });
+    expect(mocks.recordMeterEvent).not.toHaveBeenCalled();
+  });
+
+  it("writes in the caller's transaction and delivers only after commit", async () => {
+    queueEvent(300);
+    const effects: Array<() => Promise<void>> = [];
+    await recordUsageEvent(
+      fake.tx as never,
+      {
+        practiceId: PRACTICE_ID,
+        feature: "agent",
+        sourceKey: "agent:in-tx",
+        occurredAt: NOW,
+      },
+      { afterCommit: (effect) => effects.push(() => effect({} as never)) },
+    );
+    expect(fake.insertValues).toHaveBeenCalledOnce();
+    expect(mocks.recordMeterEvent).not.toHaveBeenCalled();
+    expect(effects).toHaveLength(1);
+
+    queueMeterRow({ unit: "ai_action", overageQuantity: 1 });
+    await effects[0]!();
+    expect(mocks.recordMeterEvent).toHaveBeenCalledWith(
+      expect.objectContaining({ unit: "ai_action", value: 1 }),
+    );
+  });
+
+  it("surfaces write failures to the caller instead of dropping usage", async () => {
+    queueEvent(0);
+    fake.insertValues.mockImplementationOnce(() => {
+      throw new Error("insert failed");
+    });
+    await expect(
+      recordUsageEvent(fake.tx as never, {
+        practiceId: PRACTICE_ID,
+        feature: "scribe_audio",
+        sourceKey: "recording:r1:60",
+      }),
+    ).rejects.toThrow("insert failed");
+  });
+
+  it("keeps the ledger but holds Stripe and ops delivery during recovery", async () => {
+    queueEvent(2999, activePractice({ recoveryHold: true }));
+    await recordUsageEvent(null, {
+      practiceId: PRACTICE_ID,
+      feature: "agent",
+      sourceKey: "agent:held",
+      occurredAt: NOW,
+    });
+    expect(fake.insertValues).toHaveBeenCalledOnce();
+    expect(mocks.recordMeterEvent).not.toHaveBeenCalled();
+    expect(mocks.alertOps).not.toHaveBeenCalled();
+  });
+
+  it("meters texts by segment and keys them by send attempt", async () => {
+    queueEvent(0);
+    await recordSmsUsage(null, {
+      practiceId: PRACTICE_ID,
+      attemptId: "attempt-9",
+      body: "x".repeat(170),
+      occurredAt: NOW,
+    });
+    expect(fake.insertValues).toHaveBeenCalledWith(
+      expect.objectContaining({
+        feature: "sms_out",
+        unit: "text_segment",
+        sourceKey: "sms:attempt-9",
+        quantity: 2,
+        billableQuantity: 2,
+        estimatedCostMicros: 24000,
+      }),
+    );
+  });
+});
+
+describe("abuse alert", () => {
+  it("scales the threshold with billed locations and fires once", () => {
+    expect(crossesAbuseThreshold("ai_action", 1, 2999, 3000)).toBe(true);
+    expect(crossesAbuseThreshold("ai_action", 1, 3000, 3001)).toBe(false);
+    expect(crossesAbuseThreshold("ai_action", 2, 2999, 3000)).toBe(false);
+    expect(crossesAbuseThreshold("ai_action", 2, 5999, 6000)).toBe(true);
+  });
+
+  it("alerts ops when an event crosses it", async () => {
+    queueEvent(2999);
+    queueMeterRow({ unit: "ai_action", overageQuantity: 1 });
+    await recordUsageEvent(null, {
+      practiceId: PRACTICE_ID,
+      feature: "agent",
+      sourceKey: "agent:spike",
+      occurredAt: NOW,
+    });
+    expect(mocks.alertOps).toHaveBeenCalledWith(
+      "usage spike: ai_action",
+      expect.stringContaining("crossed 3000 ai_action (1 location(s))"),
+    );
+  });
+});
+
+describe("practiceUsageSummary", () => {
+  it("reports each unit's period usage, allowance and projected overage", async () => {
+    fake.selectResults.push(
+      [activePractice({ billedLocationQuantity: 2 })],
+      [
+        { unit: "ai_action", total: 650 },
+        { unit: "text_segment", total: 100 },
+      ],
+    );
+    const summary = await practiceUsageSummary(fake.tx as never, PRACTICE_ID, {
+      now: NOW,
+    });
+    expect(summary?.period).toEqual({
+      start: new Date("2026-11-03T15:00:00Z"),
+      end: new Date("2026-12-03T15:00:00Z"),
+      source: "subscription",
+    });
+    const ai = summary!.units.find((unit) => unit.unit === "ai_action")!;
+    expect(ai).toMatchObject({
+      used: 650,
+      limit: 600,
+      overageUnits: 50,
+      overageUsd: 4,
+      warning: 100,
+    });
+    expect(ai.projectedOverageUnits).toBeGreaterThan(50);
+    expect(summary!.units.find((unit) => unit.unit === "scribe_minute")).toMatchObject({
+      used: 0,
+      limit: 600,
+      overageUsd: 0,
+    });
+  });
+});
+
+describe("ledger invariants", () => {
   const source = readFileSync(new URL("../usage.ts", import.meta.url), "utf8");
 
-  it("keeps metering and reconciliation scoped to active rows", () => {
-    const activePracticeGuard = source.indexOf("const [activePractice]");
-    const usageInsert = source.indexOf("tx.insert(usageRecords)");
-    expect(activePracticeGuard).toBeGreaterThanOrEqual(0);
-    expect(usageInsert).toBeGreaterThan(activePracticeGuard);
-    expect(source).toMatch(
-      /id: practices\.id,\s*recoveryHold: practices\.recoveryHold,[\s\S]+?where\(\s*and\(\s*eq\(practices\.id, opts\.practiceId\),\s*isNull\(practices\.deletedAt\)\s*\)\s*\)/s
-    );
-    expect(source).toContain("if (!activePractice) return;");
-    expect(source).toMatch(
-      /eq\(practices\.id, opts\.practiceId\),\s*isNull\(practices\.deletedAt\)/s
-    );
-    expect(source).toContain("eq(practices.recoveryHold, false)");
-    expect(source).toContain('.for("share", { of: practices })');
-    expect(source).toMatch(
-      /eq\(usageRecords\.id, opts\.usageRecordId\),\s*isNull\(usageRecords\.deletedAt\)/s
-    );
-    expect(source).toMatch(
-      /isNull\(usageRecords\.stripeMeteredAt\),\s*isNull\(usageRecords\.deletedAt\)/s
-    );
-    expect(source).toMatch(
-      /eq\(usageRecords\.periodMonth, periodMonth\),\s*isNull\(usageRecords\.deletedAt\)/s
-    );
-  });
-});
-
-describe("meterIdentifierForUsageRecord", () => {
-  it("uses a stable identifier derived from the usage row id", () => {
-    expect(meterIdentifierForUsageRecord("usage-row-1")).toBe("usage:usage-row-1");
-  });
-});
-
-describe("crossesAbuseThreshold", () => {
-  const sms = ABUSE_ALERT_THRESHOLDS.sms;
-  const ai = ABUSE_ALERT_THRESHOLDS.ai_run;
-
-  it("fires exactly once on the insert that crosses the boundary", () => {
-    expect(crossesAbuseThreshold("sms", sms - 1, sms)).toBe(true);
-    expect(crossesAbuseThreshold("sms", sms - 5, sms + 3)).toBe(true);
-    expect(crossesAbuseThreshold("ai_run", ai - 1, ai)).toBe(true);
+  it("keeps the UTC month on every row for exports", () => {
+    expect(currentPeriodMonth(new Date("2026-01-31T23:59:59Z"))).toBe("2026-01");
   });
 
-  it("does not fire below the threshold", () => {
-    expect(crossesAbuseThreshold("sms", 0, 1)).toBe(false);
-    expect(crossesAbuseThreshold("sms", sms - 10, sms - 1)).toBe(false);
-  });
-
-  it("does not re-fire once already past the threshold", () => {
-    expect(crossesAbuseThreshold("sms", sms, sms + 1)).toBe(false);
-    expect(crossesAbuseThreshold("ai_run", ai + 5, ai + 6)).toBe(false);
+  it("locks the usage row so delivery and reconciliation never both send it", () => {
+    expect(source).toContain('.for("update", { of: usageRecords, skipLocked: true })');
+    expect(source).toContain("pg_advisory_xact_lock");
   });
 });

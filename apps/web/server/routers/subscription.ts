@@ -20,11 +20,12 @@ import {
   CLOUD_LOCATION_UNIT_PRICE_MONTHLY_USD,
   CLOUD_SEAT_UNIT_PRICE_MONTHLY_USD,
   TRIAL_DAYS,
+  USAGE_UNIT_ORDER,
   hasHostedFullAccess,
 } from "@/lib/billing/plans";
 import { hasPreviewAccess, isPreviewPractice } from "@/lib/billing/preview";
 import { BILLING_CADENCES, CLOUD_BILLING_OPTIONS } from "@/lib/billing/catalog";
-import { usageForPractice, currentPeriodMonth } from "@/lib/billing/usage";
+import { practiceUsageSummary } from "@/lib/billing/usage";
 import {
   countBillableLocationsAndSeats,
   readBillingSyncState,
@@ -80,13 +81,12 @@ export const subscriptionRouter = createRouter({
       ctx.db,
       ctx.practiceId
     );
-    const period = currentPeriodMonth();
-    const [smsUsed, aiUsed] = enforced
-      ? await Promise.all([
-          usageForPractice(ctx.practiceId, "sms", period),
-          usageForPractice(ctx.practiceId, "ai_run", period),
-        ])
-      : [0, 0];
+    // Usage only exists on the hosted service (self-host never meters).
+    const usageSummary = enforced
+      ? await practiceUsageSummary(ctx.db, ctx.practiceId, {
+          fallbackLocationCount: counts.locationCount,
+        })
+      : null;
 
     return {
       tier: practice.tier ?? "free",
@@ -134,7 +134,14 @@ export const subscriptionRouter = createRouter({
         purchasable: !!cloudCheckoutPriceIds(option.cadence, billingAccount).locationPriceId,
       })),
       billingSyncStatus: billingSync,
-      usage: { period, sms: smsUsed, aiRuns: aiUsed },
+      usage: usageSummary
+        ? {
+            periodStart: usageSummary.period.start.toISOString(),
+            periodEnd: usageSummary.period.end.toISOString(),
+            trial: usageSummary.trial,
+            units: usageSummary.units,
+          }
+        : null,
       plans: PLAN_ORDER.map((t) => {
         const p = PLANS[t];
         return {
@@ -146,10 +153,15 @@ export const subscriptionRouter = createRouter({
           features: p.features,
           seatLimit: p.seatLimit,
           locationLimit: p.locationLimit,
-          includedSmsPerMonth: p.includedSmsPerMonth,
-          includedAiRunsPerMonth: p.includedAiRunsPerMonth,
-          aiOveragePriceUsd: p.aiOveragePriceUsd,
-          smsOveragePriceUsd: p.smsOveragePriceUsd,
+          usage: p.usage
+            ? USAGE_UNIT_ORDER.map((unit) => ({
+                unit,
+                label: p.usage![unit].label,
+                noun: p.usage![unit].noun,
+                includedPerLocation: p.usage![unit].includedPerLocation,
+                overagePriceUsd: p.usage![unit].overagePriceUsd,
+              }))
+            : null,
           selfServe: p.selfServe,
           purchasable: purchasable(t, billingAccount),
         };
