@@ -245,19 +245,23 @@ function ScribeTool({
   // The last recording that produced text here. A note drafted from a Scribe
   // recording is part of Scribe rather than a separate AI action.
   const recordingKeyRef = useRef<string | null>(null);
+  const recordingGenerationRef = useRef(0);
 
   const recorder = useScribeRecorder({
     transcribe: useCallback(
       // The standalone page keeps its transcript in the browser, so it has no
       // stored segment to deduplicate and does not send the key.
       async ({ clientKey: _clientKey, ...input }) => {
+        const generation = recordingGenerationRef.current;
         try {
           const result = await transcribeRef.current({
             ...input,
             patientName: patientRef.current.patientName.trim() || undefined,
             species: patientRef.current.species.trim() || undefined,
           });
-          recordingKeyRef.current = input.recordingKey;
+          if (generation === recordingGenerationRef.current) {
+            recordingKeyRef.current = input.recordingKey;
+          }
           return result;
         } catch (error) {
           return rethrowForRecorder(error);
@@ -305,40 +309,24 @@ function ScribeTool({
     });
   }, [draftMutate, patientName, species, transcript]);
 
-  // After "Stop and write note": wait for the last of the transcript, then
-  // draft. If part of the recording failed, leave it to the clinician.
-  useEffect(() => {
-    if (!draftWhenReady || recorder.busy) return;
-    if (recorder.failed) return;
-    setDraftWhenReady(false);
-    if (recorder.error) return;
-    if (
-      configured &&
-      transcript.trim().length > 0 &&
-      transcript.trim().length <= SCRIBE_TRANSCRIPT_MAX_LENGTH
-    ) {
-      sendDraft();
-    }
-  }, [
-    configured,
-    draftWhenReady,
-    recorder.busy,
-    recorder.error,
-    recorder.failed,
-    sendDraft,
-    transcript,
-  ]);
-
-  function requestDraft() {
-    // A new draft replaces the note on screen, including the clinician's edits.
+  const requestDraft = useCallback(() => {
+    if (!canDraft) return;
+    // Automatic drafting after audio needs the same deliberate replacement
+    // decision as the button: the current note may contain clinician edits.
     if (
       edited &&
       !window.confirm("Drafting again replaces the edits you made. Continue?")
-    ) {
-      return;
-    }
+    ) return;
     sendDraft();
-  }
+  }, [canDraft, edited, sendDraft]);
+
+  // After "Stop and write note": wait for the last of the transcript, then
+  // draft. If part of the recording failed, leave it to the clinician.
+  useEffect(() => {
+    if (!draftWhenReady || recorder.busy || recorder.failed) return;
+    setDraftWhenReady(false);
+    if (!recorder.error) requestDraft();
+  }, [draftWhenReady, recorder.busy, recorder.error, recorder.failed, requestDraft]);
 
   async function copy(key: string, text: string): Promise<boolean> {
     try {
@@ -357,6 +345,7 @@ function ScribeTool({
 
   function startOver() {
     if (hasUnsavedWork && !window.confirm("Discard this recording, transcript and note and start over?")) return;
+    recordingGenerationRef.current += 1;
     recorder.reset();
     recordingKeyRef.current = null;
     setDraftWhenReady(false);
@@ -408,6 +397,7 @@ function ScribeTool({
             <Input
               id="scribe-patient"
               value={patientName}
+              disabled={recorder.busy}
               maxLength={SCRIBE_PATIENT_NAME_MAX_LENGTH}
               onChange={(event) => setPatientName(event.target.value)}
               autoComplete="off"
@@ -421,6 +411,7 @@ function ScribeTool({
             <Input
               id="scribe-species"
               value={species}
+              disabled={recorder.busy}
               maxLength={SCRIBE_SPECIES_MAX_LENGTH}
               onChange={(event) => setSpecies(event.target.value)}
               autoComplete="off"
@@ -694,6 +685,7 @@ function ScribeTool({
               <Textarea
                 id={`scribe-${key}`}
                 value={draft[key]}
+                disabled={draftNote.isPending}
                 onChange={(event) => {
                   setDraft({ ...draft, [key]: event.target.value });
                   setEdited(true);
