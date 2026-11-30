@@ -156,6 +156,15 @@ export default function NewInvoicePage() {
   );
 }
 
+// A failed refresh must not erase a draft that was initialized from valid data.
+// Access and identity failures still remove the editor immediately.
+function isTransientRefreshError(error: { data?: { code?: string } | null }) {
+  return error.data?.code === undefined || [
+    "INTERNAL_SERVER_ERROR", "TIMEOUT", "BAD_GATEWAY", "SERVICE_UNAVAILABLE",
+    "GATEWAY_TIMEOUT", "TOO_MANY_REQUESTS",
+  ].includes(error.data.code);
+}
+
 function PatientInvoiceContext() {
   const searchParams = useSearchParams();
   const estimateId = searchParams.get("estimateId");
@@ -181,7 +190,7 @@ function PatientInvoiceContext() {
       </InlineQueryMessage>
     );
   if (
-    patient.error ||
+    (patient.error && !isTransientRefreshError(patient.error)) ||
     !patient.data?.clientId ||
     !patient.data.clientFirstName ||
     !patient.data.clientLastName
@@ -197,6 +206,8 @@ function PatientInvoiceContext() {
     );
   }
   return (
+    <>
+      {patient.error && <InlineQueryMessage kind="error">Patient details could not be refreshed. Your draft is retained. <Button onClick={() => void patient.refetch()}>Retry refresh</Button></InlineQueryMessage>}
     <NewInvoiceForm
       key={patient.data.id}
       initialPatientId={patient.data.id}
@@ -206,6 +217,7 @@ function PatientInvoiceContext() {
         lastName: patient.data.clientLastName,
       }}
     />
+    </>
   );
 }
 
@@ -227,7 +239,7 @@ function SavedEstimateContext({ estimateId }: { estimateId: string }) {
         Loading saved proposal…
       </InlineQueryMessage>
     );
-  if (query.error || !query.data)
+  if ((query.error && !isTransientRefreshError(query.error)) || !query.data)
     return (
       <InlineQueryMessage kind="error">
         Unable to load this estimate.{" "}
@@ -242,6 +254,8 @@ function SavedEstimateContext({ estimateId }: { estimateId: string }) {
       </InlineQueryMessage>
     );
   return (
+    <>
+      {query.error && <InlineQueryMessage kind="error">Proposal details could not be refreshed. Your draft is retained. <Button onClick={() => void query.refetch()}>Retry refresh</Button></InlineQueryMessage>}
     <NewInvoiceForm
       key={estimateId}
       initialInvoice={query.data}
@@ -252,6 +266,7 @@ function SavedEstimateContext({ estimateId }: { estimateId: string }) {
         lastName: query.data.clientLastName ?? "",
       }}
     />
+    </>
   );
 }
 
@@ -269,6 +284,11 @@ function NewInvoiceForm({
   const searchParams = useSearchParams();
   const [initialInvoice] = useState(loadedInvoice);
   const [saved, setSaved] = useState(false);
+  const mounted = useRef(false);
+  useEffect(() => {
+    mounted.current = true;
+    return () => { mounted.current = false; };
+  }, []);
 
   // Client search
   const [clientSearch, setClientSearch] = useState("");
@@ -392,31 +412,37 @@ function NewInvoiceForm({
   // Mutation
   const utils = trpc.useUtils();
   const createInvoice = trpc.billing.createInvoice.useMutation({
-    onSuccess: (invoice) => {
+    onSuccess: (invoice, submitted) => {
+      void utils.billing.listInvoices.invalidate();
+      // Mutations can finish after confirmed navigation unmounts this composer.
+      // Never let that response redirect the next page or clear its draft guard.
+      if (!mounted.current) return;
       setSaved(true);
-      toast.success(isEstimate ? "Estimate created" : "Invoice created");
-      utils.billing.listInvoices.invalidate();
+      toast.success(submitted.isEstimate ? "Estimate created" : "Invoice created");
       leaveGuardedPage(
-        isEstimate ? `/billing/estimates/${invoice.id}` : "/billing",
+        submitted.isEstimate ? `/billing/estimates/${invoice.id}` : "/billing",
       );
     },
     onError: (err) => {
-      toast.error(err.message);
+      if (mounted.current) toast.error(err.message);
     },
   });
 
   const updateEstimate = trpc.billing.updateEstimate.useMutation({
     onSuccess: (result) => {
+      void utils.billing.invalidate();
+      void utils.estimateProposals.invalidate();
+      if (!mounted.current) return;
       setSaved(true);
       toast.success(
         `Proposal version ${result.revision.version} saved. Review before sharing.`,
       );
-      void utils.billing.invalidate();
-      void utils.estimateProposals.invalidate();
       leaveGuardedPage(`/billing/estimates/${result.invoiceId}`);
     },
-    onError: (error) => toast.error(error.message),
+    onError: (error) => { if (mounted.current) toast.error(error.message); },
   });
+
+  const saving = createInvoice.isPending || updateEstimate.isPending;
 
   // Calculations — preview only; the server recomputes tax authoritatively
   // from the practice's configured (region-aware) rate.
@@ -485,6 +511,7 @@ function NewInvoiceForm({
     !createInvoice.isPending;
 
   function handleServiceSelect(serviceId: string) {
+    if (saving) return;
     setSelectedServiceId(serviceId);
     const service = serviceOptions.find((s) => s.id === serviceId);
     if (service) {
@@ -494,7 +521,7 @@ function NewInvoiceForm({
   }
 
   function handleAddItem() {
-    if (!canAddItem) return;
+    if (saving || !canAddItem) return;
     const service = serviceOptions.find((s) => s.id === selectedServiceId);
     setItems((prev) => [
       ...prev,
@@ -515,6 +542,7 @@ function NewInvoiceForm({
   }
 
   function handleRemoveItem(id: string) {
+    if (saving) return;
     setItems((prev) => prev.filter((item) => item.id !== id));
   }
 
@@ -558,7 +586,7 @@ function NewInvoiceForm({
   }
 
   return (
-    <div className="mx-auto max-w-3xl">
+    <fieldset disabled={saving} aria-busy={saving} className="mx-auto min-w-0 max-w-3xl">
       <Button
         variant="ghost"
         size="sm"
@@ -741,7 +769,7 @@ function NewInvoiceForm({
                   value={selectedServiceId}
                   onSelect={handleServiceSelect}
                   disabled={
-                    servicesQuery.isLoading ||
+                    saving || servicesQuery.isLoading ||
                     !!servicesQuery.error ||
                     servicesMissing
                   }
@@ -1028,6 +1056,6 @@ function NewInvoiceForm({
           </div>
         )}
       </div>
-    </div>
+    </fieldset>
   );
 }
