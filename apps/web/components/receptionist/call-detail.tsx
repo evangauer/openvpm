@@ -32,7 +32,11 @@ import {
 import { FormField } from "@/components/ui/form-field";
 import { Textarea } from "@/components/ui/textarea";
 import { EmptyState } from "@/components/common/empty-state";
-import { ReceptionistError, ReceptionistLoading } from "./feedback";
+import {
+  ReceptionistError,
+  ReceptionistLoading,
+  ReceptionistRefreshWarning,
+} from "./feedback";
 import {
   attentionCopy,
   callDateLabel,
@@ -148,7 +152,7 @@ export function ReceptionistCallDetail({
         <ReceptionistLoading>Loading call…</ReceptionistLoading>
       </div>
     );
-  if (detail.error || !detail.data)
+  if (!detail.data)
     return (
       <div className="flex flex-col gap-4 py-4">
         {backButton}
@@ -185,6 +189,13 @@ export function ReceptionistCallDetail({
     !staff.data?.some((person) => person.id === call.assigneeId);
   return (
     <div className="flex flex-col gap-5 py-4">
+      {detail.error ? (
+        <ReceptionistRefreshWarning
+          resource="call details"
+          isRetrying={detail.isFetching}
+          onRetry={() => void detail.refetch()}
+        />
+      ) : null}
       <div className="flex flex-wrap items-center justify-between gap-2">
         {backButton}
         <Button

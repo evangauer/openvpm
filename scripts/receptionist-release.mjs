@@ -202,7 +202,9 @@ function environment(fixture) {
 async function serve(fixture) {
   await assertNoEnvFiles();
   await freePort(appPort);
-  const child = spawn("pnpm", ["--filter", "@openpims/web", "exec", "next", "dev", "-H", "127.0.0.1", "-p", String(appPort)], { cwd: root, env: environment(fixture), stdio: "inherit" });
+  // Signal the Next CLI directly. An intermediate package-manager process can
+  // exit on SIGTERM while leaving its development server listening.
+  const child = spawn(process.execPath, [webRequire.resolve("next/dist/bin/next"), "dev", "-H", "127.0.0.1", "-p", String(appPort)], { cwd: path.join(root, "apps/web"), env: environment(fixture), stdio: "inherit" });
   for (const signal of ["SIGTERM", "SIGINT"]) process.once(signal, () => child.kill(signal));
   await new Promise((resolve, reject) => {
     child.once("error", reject);

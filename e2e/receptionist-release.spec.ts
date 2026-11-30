@@ -252,3 +252,157 @@ test("mobile inbox exposes a readable request and follow-up controls without hor
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth + 1)).toBe(true);
   await page.screenshot({ path: info.outputPath("receptionist-mobile-usage.png"), fullPage: true });
 });
+
+for (const scenario of [
+  { procedure: "getConfig", resource: "location setup", timeout: 25_000 },
+  { procedure: "availability", resource: "receptionist status", timeout: 45_000 },
+]) {
+  test(`unsaved drafts stay mounted when ${scenario.procedure} polling and retry fail`, async ({ page, clinic }) => {
+    const location = clinic.practices[0]!.locations[0]!;
+    await login(page, clinic);
+    await configuredLocation(page.request, clinic, location);
+    await page.goto("/receptionist?tab=settings");
+    await page.getByRole("button", { name: /Practice information$/ }).click();
+    const greeting = page.getByLabel(/^Opening greeting/);
+    const originalInput = await greeting.elementHandle();
+    const savedGreeting = await greeting.inputValue();
+    const draft = `Unsaved synthetic draft during a ${scenario.procedure} connection failure.`;
+    await greeting.fill(draft);
+    let failures = 0;
+    let blockRefresh = true;
+    let delayRecovery = false;
+    let dialogs = 0;
+    page.on("dialog", async (dialog) => { dialogs++; await dialog.dismiss(); });
+    // Interrupt only real authenticated responses. No replacement data or
+    // client query cache is injected, and mutations still reach the app.
+    await page.route("**/api/trpc/**", async (route) => {
+      if (route.request().url().includes(`receptionist.${scenario.procedure}`)) {
+        if (blockRefresh) { failures++; await route.abort("failed"); return; }
+        if (delayRecovery) { delayRecovery = false; await new Promise((resolve) => setTimeout(resolve, 2000)); }
+      }
+      await route.continue();
+    });
+    const warning = page.getByText(`We couldn't refresh ${scenario.resource}.`, { exact: true });
+    const retry = page.getByRole("button", { name: `Retry ${scenario.resource}`, exact: true });
+    await expect(warning).toBeVisible({ timeout: scenario.timeout });
+    await expect(greeting).toHaveValue(draft);
+    expect(await originalInput!.evaluate((node) => node.isConnected)).toBe(true);
+    const beforeRetry = failures;
+    await retry.click();
+    await expect.poll(() => failures).toBeGreaterThan(beforeRetry);
+    await expect(retry).toBeEnabled();
+    await expect(greeting).toHaveValue(draft);
+    expect(await originalInput!.evaluate((node) => node.isConnected)).toBe(true);
+    expect(dialogs).toBe(0);
+    const storedBeforeSave = await rpc(page.request, "getConfig", { locationId: location.id });
+    expect(storedBeforeSave.data.config.greeting).toBe(savedGreeting);
+
+    blockRefresh = false;
+    delayRecovery = true;
+    await retry.click();
+    await expect(retry).toBeDisabled();
+    await expect(greeting).toHaveValue(draft);
+    expect(await originalInput!.evaluate((node) => node.isConnected)).toBe(true);
+    await expect(warning).toHaveCount(0);
+    await expect(greeting).toHaveValue(draft);
+    expect(await originalInput!.evaluate((node) => node.isConnected)).toBe(true);
+
+    await page.getByRole("link", { name: "Calls & messages", exact: true }).click();
+    await expect(page).toHaveURL(/tab=settings/);
+    await expect(greeting).toHaveValue(draft);
+    expect(dialogs).toBe(1);
+    await page.getByRole("button", { name: "Save draft & continue", exact: true }).click();
+    await expect(page.getByText("Try a call before going live", { exact: true })).toBeVisible();
+    const storedAfterSave = await rpc(page.request, "getConfig", { locationId: location.id });
+    expect(storedAfterSave.data.config.greeting).toBe(draft);
+  });
+}
+
+test("an unsaved internal note survives failed call detail polling and retry", async ({ page, clinic }) => {
+  const location = clinic.practices[0]!.locations[0]!;
+  await login(page, clinic);
+  const { callId } = await publishSyntheticLocation(page.request, clinic, location);
+  await page.goto(`/receptionist?tab=calls&call=${callId}`);
+  const note = page.getByLabel("Internal note", { exact: true });
+  const draft = "Synthetic unsaved callback note must survive a dropped refresh.";
+  await note.fill(draft);
+  const originalInput = await note.elementHandle();
+  let blockRefresh = true;
+  let failures = 0;
+  await page.route("**/api/trpc/**", async (route) => {
+    if (blockRefresh && route.request().url().includes("receptionist.getCall")) { failures++; await route.abort("failed"); return; }
+    await route.continue();
+  });
+  const warning = page.getByText("We couldn't refresh call details.", { exact: true });
+  const retry = page.getByRole("button", { name: "Retry call details", exact: true });
+  await expect(warning).toBeVisible({ timeout: 30_000 });
+  await expect(note).toHaveValue(draft);
+  expect(await originalInput!.evaluate((node) => node.isConnected)).toBe(true);
+  const beforeRetry = failures;
+  await retry.click();
+  await expect.poll(() => failures).toBeGreaterThan(beforeRetry);
+  await expect(retry).toBeEnabled();
+  await expect(note).toHaveValue(draft);
+  expect(await originalInput!.evaluate((node) => node.isConnected)).toBe(true);
+  expect(await clinic.sql`select id from receptionist_activity where call_id = ${callId} and action = 'note'`).toHaveLength(0);
+  blockRefresh = false;
+  await retry.click();
+  await expect(warning).toHaveCount(0);
+  await expect(note).toHaveValue(draft);
+  expect(await originalInput!.evaluate((node) => node.isConnected)).toBe(true);
+  await page.getByRole("button", { name: "Add note", exact: true }).click();
+  await expect(page.getByLabel("Saved internal notes").getByText(draft, { exact: true })).toBeVisible();
+  const saved = await clinic.sql`select body from receptionist_activity where call_id = ${callId} and action = 'note'`;
+  expect(saved).toEqual([{ body: draft }]);
+});
+
+test("test-call links use a known server record and review checks stay with that call", async ({ page, clinic }) => {
+  const location = clinic.practices[0]!.locations[0]!;
+  await login(page, clinic);
+  await configuredLocation(page.request, clinic, location);
+  const config = await rpc(page.request, "getConfig", { locationId: location.id });
+  const started = await rpc(page.request, "startTest", { locationId: location.id, callerNumber: clinic.testCallerNumber, expectedRevision: config.data.revision }, true);
+  expect(started.response.ok()).toBe(true);
+  const originalCallId = await completeSyntheticCall(page.request, clinic, location);
+  await page.goto("/receptionist?tab=settings");
+  await page.getByRole("button", { name: /Make a test call$/ }).click();
+  const selectedCall = page.getByLabel("Completed test call", { exact: true });
+  const reviewLink = page.getByRole("link", { name: "Review test call in inbox", exact: true });
+  const approve = page.getByRole("button", { name: "Approve test call", exact: true });
+  const checks = page.getByRole("group", { name: "I checked this call and confirm:", exact: true }).getByRole("checkbox");
+  await expect(selectedCall).toHaveValue(originalCallId);
+  for (const checkbox of await checks.all()) await checkbox.check();
+  await expect(approve).toBeEnabled();
+
+  // A new completed call may become the default during polling. Attestations
+  // about the original call must not silently approve the newly selected one.
+  const newerCallId = await completeSyntheticCall(page.request, clinic, location);
+  await expect(selectedCall).toHaveValue(newerCallId, { timeout: 25_000 });
+  for (const checkbox of await checks.all()) await expect(checkbox).not.toBeChecked();
+  await expect(approve).toBeDisabled();
+
+  // Exercise the reported DOM source without injecting any HTML into the app.
+  // A forged option must not become a route or an approval identifier.
+  await selectedCall.evaluate((element) => {
+    const select = element as HTMLSelectElement;
+    const option = document.createElement("option");
+    option.value = '<strong>unknown</strong>&tab=settings#forged';
+    option.textContent = "Unrecognized synthetic selection";
+    select.append(option);
+    select.value = option.value;
+    select.dispatchEvent(new Event("change", { bubbles: true }));
+  });
+  await expect(selectedCall).toHaveValue("");
+  await expect(reviewLink).toHaveCount(0);
+  await expect(approve).toBeDisabled();
+  await expect(page.getByText("Choose an available completed test call before reviewing it.", { exact: true })).toBeVisible();
+
+  await selectedCall.selectOption(originalCallId);
+  const target = new URL((await reviewLink.getAttribute("href"))!, clinic.baseURL);
+  expect(target.origin).toBe(clinic.baseURL);
+  expect(target.pathname).toBe("/receptionist");
+  expect([...target.searchParams.entries()]).toEqual([["tab", "calls"], ["call", originalCallId]]);
+  for (const checkbox of await checks.all()) await checkbox.check();
+  await approve.click();
+  await expect.poll(async () => (await rpc(page.request, "getConfig", { locationId: location.id })).data.approvedTest?.callId).toBe(originalCallId);
+});

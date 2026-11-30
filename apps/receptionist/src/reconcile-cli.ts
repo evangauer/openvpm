@@ -81,7 +81,6 @@ async function main(): Promise<void> {
     JSON.stringify({
       callId,
       ...result,
-      usage: "conservative_unverified",
       providerActions: "none",
     }),
   );
@@ -98,6 +97,8 @@ const safeErrors = new Set([
   "Remote call ended with unresolved local data; manual investigation required",
   "Call has an active lease or recovery ownership changed",
   "Recovery lease is unavailable",
+  "Reconciliation audit was not persisted",
+  "Reconciliation decision differs from durable call evidence",
   "Apply flag is required for a decision",
   "Invalid service origin",
 ]);

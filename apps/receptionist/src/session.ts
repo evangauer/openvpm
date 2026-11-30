@@ -37,6 +37,11 @@ export class CallSession {
   private pendingTransferOutcome: { eventId: string; event: ReceptionistEvent } | null = null;
   private closedDuringTransfer = false;
   private confirmedTransfer = false;
+  private transferCompletedAt: number | null = null;
+  private uncertainTransfer = false;
+  private receivingClosed = false;
+  private readonly unpersisted = new Map<string, ReceptionistEvent>();
+  private ingestionWrite: Promise<void> = Promise.resolve();
 
   constructor(
     readonly providerCallId: string,
@@ -75,9 +80,9 @@ export class CallSession {
   }
 
   private enqueue(event: ProviderEvent): void {
-    if (this.stopping || !durableTypes.has(event.type)) return;
+    if (this.receivingClosed || !durableTypes.has(event.type)) return;
     this.queued++;
-    if (this.queued > 128) { void this.stop("failed"); return; }
+    if (this.queued > 128) { this.closeConnection(); void this.stop("failed"); }
     this.queue = this.queue.then(async () => {
       try { await this.handle(event); }
       finally { this.queued--; }
@@ -100,8 +105,24 @@ export class CallSession {
   }
 
   private async record(eventId: string, event: ReceptionistEvent): Promise<void> {
-    await this.outbox.append(this.ownership.callId, eventId, event);
+    const received = receptionistEventSchema.parse(event);
+    const existing = this.unpersisted.get(eventId);
+    if (existing && JSON.stringify(existing) !== JSON.stringify(received)) throw new Error("Received event identity conflict");
+    this.unpersisted.set(eventId, received);
+    await this.writeReceived();
     this.effect(() => this.outbox.flush(this.client, this.ownership));
+  }
+  private writeReceived(): Promise<void> {
+    const write = this.ingestionWrite.catch(() => undefined).then(async () => {
+      // Every new event queues behind earlier unpersisted evidence. A failed
+      // message write must not be overtaken by a later transcript or outcome.
+      for (const [eventId, event] of this.unpersisted) {
+        await this.outbox.append(this.ownership.callId, eventId, event);
+        this.unpersisted.delete(eventId);
+      }
+    });
+    this.ingestionWrite = write;
+    return write;
   }
   private send(value: Record<string, unknown>): void {
     if (!this.stopping) {
@@ -216,10 +237,12 @@ export class CallSession {
       let result: "connected" | "failed" | "unknown";
       try { result = await this.provider.transfer(this.providerCallId, this.admission.config.transferNumber!); }
       catch { result = "unknown"; }
+      this.uncertainTransfer = result === "unknown";
       // A stop request does not erase a REFER outcome. Finalization waits for
       // this bounded operation before deciding whether hangup is appropriate.
       if (result === "connected") {
         this.confirmedTransfer = true;
+        this.transferCompletedAt = this.now();
         this.pendingTransferOutcome = { eventId: `${eventId}:connected`, event: { type: "transfer", state: "connected" } };
         await this.persistTransferOutcome();
         this.toolResults.set(toolCallId, { transferred: true });
@@ -238,7 +261,6 @@ export class CallSession {
 
   private async persistTransferOutcome(): Promise<void> {
     if (!this.pendingTransferOutcome) return;
-    if (this.confirmedTransfer) await this.outbox.recordTerminal(this.ownership, this.terminal("transferred"));
     await this.record(this.pendingTransferOutcome.eventId, this.pendingTransferOutcome.event);
     this.pendingTransferOutcome = null;
   }
@@ -261,8 +283,24 @@ export class CallSession {
     return this.stopPromise;
   }
 
-  private terminal(reason: Reason): NonNullable<CallOutbox["terminal"]> {
-    return { reason, durationSeconds: Math.max(0, Math.min(86400, Math.ceil((this.now() - Date.parse(this.admission.startedAt)) / 1000))), usageVerified: reason !== "recovered", providerTerminated: true };
+  private terminal(reason: Reason, endedAt = this.now()): NonNullable<CallOutbox["terminal"]> {
+    return { reason, durationSeconds: Math.max(0, Math.min(86400, Math.ceil((endedAt - Date.parse(this.admission.startedAt)) / 1000))), usageVerified: reason !== "recovered", providerTerminated: true };
+  }
+
+  private async persistReceived(): Promise<void> {
+    let reported = false;
+    while (true) {
+      try {
+        await this.writeReceived();
+        await this.persistTransferOutcome();
+        return;
+      } catch {
+        if (!reported) { this.report("received_evidence_storage_pending"); reported = true; }
+        // Keep this supervised session and its shutdown promise alive while
+        // received evidence exists only in memory. Never settle around it.
+        await new Promise((resolve) => setTimeout(resolve, 1000));
+      }
+    }
   }
 
   private async finalize(reason: Reason, transferred: boolean): Promise<void> {
@@ -277,18 +315,43 @@ export class CallSession {
       try { await this.activeTransfer; }
       catch { this.report("transfer_outcome_persistence_pending"); }
       if (this.confirmedTransfer) { reason = "transferred"; transferred = true; }
-      const terminated = transferred || await this.provider.hangup(this.providerCallId);
+      let terminated = transferred;
+      if (!terminated && !this.uncertainTransfer) {
+        try { terminated = await this.provider.hangup(this.providerCallId); }
+        catch { this.report("call_termination_unconfirmed"); }
+      }
+      // Storage retry time is not call duration. Preserve the observed end
+      // boundary before waiting for the receipt queue to become durable.
+      const terminal = this.terminal(reason, this.transferCompletedAt ?? this.now());
       this.closeConnection();
-      const terminal = this.terminal(reason);
-      if (terminated) await this.outbox.recordTerminal(this.ownership, terminal);
-      await this.persistTransferOutcome();
+      // Events received while REFER was pending also belong to this drain.
+      await this.queue;
+      await this.persistReceived();
+      if (this.uncertainTransfer) {
+        this.report("transfer_outcome_unconfirmed");
+        // Deliver evidence without completing the call or clearing the hold.
+        // A timeout may hide an answered staff leg. Recovery must not hang up.
+        await this.outbox.flush(this.client, this.ownership);
+        return;
+      }
       if (!terminated) { this.report("call_termination_unconfirmed"); return; }
+      // A transient terminal write must not erase an observed successful
+      // transfer. The durable transfer hold remains until this write succeeds.
+      let terminalFailureReported = false;
+      while (true) {
+        try { await this.outbox.recordTerminal(this.ownership, terminal); break; }
+        catch {
+          if (!terminalFailureReported) { this.report("terminal_evidence_storage_pending"); terminalFailureReported = true; }
+          await new Promise((resolve) => setTimeout(resolve, 1000));
+        }
+      }
       await this.outbox.settle(this.client, this.ownership, terminal);
     } catch { this.report("call_settlement_pending"); }
     finally { this.closeConnection(); this.finished(this); }
   }
 
   private closeConnection(): void {
+    this.receivingClosed = true;
     const connection = this.connection;
     this.connection = null;
     connection?.close();

@@ -24,7 +24,11 @@ import {
   CardTitle,
 } from "@/components/ui/card";
 import { EmptyState } from "@/components/common/empty-state";
-import { ReceptionistError, ReceptionistLoading } from "./feedback";
+import {
+  ReceptionistError,
+  ReceptionistLoading,
+  ReceptionistRefreshWarning,
+} from "./feedback";
 import { ReceptionistPracticeEditor } from "./practice-editor";
 import { ReceptionistTestCall } from "./test-call";
 import { receptionistSelectClass, type ReceptionistSetup } from "./setup-types";
@@ -58,7 +62,7 @@ export function ReceptionistSettings({
   };
   if (locations.isLoading || availability.isLoading)
     return <ReceptionistLoading>Loading setup…</ReceptionistLoading>;
-  if (locations.error || availability.error || !availability.data)
+  if (!locations.data || !availability.data)
     return (
       <ReceptionistError
         onRetry={() => {
@@ -87,6 +91,13 @@ export function ReceptionistSettings({
     );
   return (
     <div className="flex flex-col gap-5">
+      {locations.error ? (
+        <ReceptionistRefreshWarning
+          resource="practice locations"
+          isRetrying={locations.isFetching}
+          onRetry={() => void locations.refetch()}
+        />
+      ) : null}
       <div className="max-w-sm">
         <FormField label="Practice location" htmlFor="receptionist-location">
           <select
@@ -166,7 +177,7 @@ function LocationSetup({
   });
   if (result.isLoading)
     return <ReceptionistLoading>Loading this location…</ReceptionistLoading>;
-  if (result.error || !result.data)
+  if (!result.data)
     return <ReceptionistError onRetry={() => void result.refetch()} />;
   const data = result.data;
   const step = chosenStep ?? (data.config.enabled ? "activate" : "connect");
@@ -193,6 +204,13 @@ function LocationSetup({
   }
   return (
     <div className="flex flex-col gap-5">
+      {result.error ? (
+        <ReceptionistRefreshWarning
+          resource="location setup"
+          isRetrying={result.isFetching}
+          onRetry={() => void result.refetch()}
+        />
+      ) : null}
       <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-border bg-card p-5">
         <div>
           <div className="flex flex-wrap items-center gap-2">

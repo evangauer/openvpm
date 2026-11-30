@@ -1,7 +1,9 @@
 import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { lstat, open, readFile, rename, unlink } from "node:fs/promises";
 import { join } from "node:path";
+import { isDeepStrictEqual } from "node:util";
 import { z } from "zod";
+import type { ReceptionistEvent } from "@openpims/receptionist";
 import type { OpenVpmClient } from "./openvpm.js";
 import { DiskOutbox } from "./outbox.js";
 import { acquireVolumeLock } from "./volume-lock.js";
@@ -22,6 +24,12 @@ const proofSchema = decisionSchema
   })
   .strict();
 type Proof = z.infer<typeof proofSchema>;
+type UsageDisposition = "verified_evidence_preserved" | "conservative_unverified";
+export type ReconciliationResult =
+  | { status: "reconciled"; manualDecisionRecorded: true; usage: UsageDisposition }
+  | { status: "completion_retried"; manualDecisionRecorded: false; usage: UsageDisposition }
+  | { status: "already_completed"; manualDecisionRecorded: false; usage: "unchanged" };
+
 
 async function syncDirectory(directory: string): Promise<void> {
   const file = await open(directory, "r");
@@ -107,7 +115,7 @@ export async function reconcileCall(
   directory: string,
   callId: string,
   decision: z.infer<typeof decisionSchema>,
-): Promise<{ status: "reconciled" | "already_completed" }> {
+): Promise<ReconciliationResult> {
   const confirmed = decisionSchema.parse(decision);
   // The worker must be stopped. A second process cannot alter this volume
   // during inspection, proof persistence, event delivery or settlement.
@@ -119,13 +127,12 @@ export async function reconcileCall(
       callId,
     );
     if (remote.callStatus === "ended" && !local)
-      return { status: "already_completed" };
+      return { status: "already_completed", manualDecisionRecorded: false, usage: "unchanged" };
     if (!local)
       throw new Error("Restore the original call outbox before reconciliation");
     if (
       local.terminal &&
-      local.terminal.reason !==
-        (confirmed.outcome === "transferred" ? "transferred" : "recovered")
+      (local.terminal.reason === "transferred" ? "transferred" : "terminated") !== confirmed.outcome
     )
       throw new Error("Existing terminal evidence conflicts with the decision");
     const saved = await prepareProof(directory, {
@@ -143,6 +150,13 @@ export async function reconcileCall(
     const acquired = await client.request(claim);
     const outbox = new DiskOutbox(directory);
     await outbox.initialize();
+    const audit: Extract<ReceptionistEvent, { type: "reconciliation" }> = { type: "reconciliation", ...confirmed };
+    let manualDecisionRecorded = false;
+    let usage: UsageDisposition = local.terminal?.usageVerified && local.terminal.reason !== "recovered" ? "verified_evidence_preserved" : "conservative_unverified";
+    async function verifyAudit(ownership: { callId: string; workerId: string; leaseToken: string }): Promise<void> {
+      const result = await client.request({ action: "event", ...ownership, eventId: saved.proof.eventId, event: audit });
+      if (result.status !== "recorded" && result.status !== "duplicate") throw new Error("Reconciliation audit was not persisted");
+    }
     if (acquired.status === "completed") {
       if (
         !local.terminal ||
@@ -153,6 +167,14 @@ export async function reconcileCall(
         throw new Error(
           "Remote call ended with unresolved local data; manual investigation required",
         );
+      if (local.reconciliation) {
+        if (local.reconciliation.eventId !== saved.proof.eventId || !isDeepStrictEqual(local.reconciliation.event, audit)) throw new Error("Reconciliation decision differs from durable call evidence");
+        // Completion may have committed while its acknowledgement was lost.
+        // Only an acknowledged exact audit retry establishes reconciliation;
+        // readyToSettle alone is also used by ordinary runtime completions.
+        await verifyAudit(local.terminalOwnership);
+        manualDecisionRecorded = true;
+      }
       await outbox.settle(client, local.terminalOwnership, local.terminal);
     } else {
       if (
@@ -174,15 +196,14 @@ export async function reconcileCall(
             renewal.status !== "completed"
           )
             throw new Error("Recovery lease is unavailable");
+          if (payload.action === "complete") await verifyAudit(ownership);
           return client.request(payload);
         },
       };
-      if (!local.readyToSettle)
-        await outbox.append(callId, saved.proof.eventId, {
-          type: "reconciliation",
-          outcome: confirmed.outcome,
-          evidenceReference: confirmed.evidenceReference,
-        });
+      // This durable operation reopens an ordinary ready-to-settle record for
+      // audit delivery without changing its provider or usage evidence. The
+      // stable marker prevents another append after an acknowledged flush.
+      await outbox.ensureReconciliation(callId, saved.proof.eventId, audit);
       const terminal = local.terminal ?? {
         reason:
           confirmed.outcome === "transferred"
@@ -199,10 +220,14 @@ export async function reconcileCall(
         providerTerminated: true as const,
       };
       await outbox.settle(leased, ownership, terminal);
+      manualDecisionRecorded = true;
+      usage = terminal.usageVerified && terminal.reason !== "recovered" ? "verified_evidence_preserved" : "conservative_unverified";
     }
     await unlink(saved.path);
     await syncDirectory(directory);
-    return { status: "reconciled" };
+    return manualDecisionRecorded
+      ? { status: "reconciled", manualDecisionRecorded: true, usage }
+      : { status: "completion_retried", manualDecisionRecorded: false, usage };
   } finally {
     volume.release();
   }

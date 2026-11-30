@@ -16,6 +16,7 @@ import {
 import {
   ReceptionistError,
   ReceptionistLoading,
+  ReceptionistRefreshWarning,
 } from "@/components/receptionist/feedback";
 import { trpc } from "@/lib/trpc";
 
@@ -54,7 +55,7 @@ function ReceptionistWorkspace() {
   });
   if (availability.isLoading)
     return <ReceptionistLoading>Loading receptionist…</ReceptionistLoading>;
-  if (!availability.data || availability.error)
+  if (!availability.data)
     return <ReceptionistError onRetry={() => void availability.refetch()} />;
   const state = availability.data;
   const requested =
@@ -85,6 +86,13 @@ function ReceptionistWorkspace() {
             : "Your voice provider"}
         </Badge>
       </header>
+      {availability.error ? (
+        <ReceptionistRefreshWarning
+          resource="receptionist status"
+          isRetrying={availability.isFetching}
+          onRetry={() => void availability.refetch()}
+        />
+      ) : null}
       <nav
         aria-label="Receptionist workspace"
         className="flex flex-wrap gap-1 border-b border-border"

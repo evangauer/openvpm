@@ -13,6 +13,7 @@ const recordSchema = z.object({
   terminalOwnership: z.object({ callId: z.string().uuid(), leaseToken: z.string().regex(/^[a-f0-9]{64}$/), workerId: z.string().min(1).max(100) }).optional(),
   readyToSettle: z.boolean().default(false),
   transferPending: z.boolean().default(false),
+  reconciliation: z.object({ eventId: z.string().min(1).max(200), event: receptionistEventSchema.refine((event) => event.type === "reconciliation").transform((event) => event as Extract<ReceptionistEvent, { type: "reconciliation" }>) }).optional(),
   eventCount: z.number().int().min(0).max(1000).default(0),
 });
 export type CallOutbox = z.infer<typeof recordSchema>;
@@ -105,12 +106,33 @@ export class DiskOutbox {
       const duplicate = state.pending.find((item) => item.eventId === eventId);
       if (duplicate) {
         if (JSON.stringify(duplicate.event) !== JSON.stringify(event)) throw new Error("Event identity reused");
+        // A prior rename can be visible even when directory fsync failed.
+        // Reusing it must re-establish the same durability barrier.
+        const directory = await open(this.directory, "r");
+        try { await directory.sync(); } finally { await directory.close(); }
         return;
       }
       if (state.eventCount >= 1000) throw new Error("Call event limit reached");
       state.pending.push({ eventId, event: receptionistEventSchema.parse(event) });
-      if (event.type === "transfer" && (event.state === "failed" || event.state === "unknown")) state.transferPending = false;
+      if (event.type === "transfer" && event.state === "failed") state.transferPending = false;
       state.eventCount++;
+      await this.save(state);
+    });
+  }
+  async ensureReconciliation(callId: string, eventId: string, event: Extract<ReceptionistEvent, { type: "reconciliation" }>): Promise<void> {
+    await this.locked(callId, async () => {
+      const state = await this.load(callId);
+      if (!state) throw new Error("Missing call outbox");
+      const evidence = { eventId, event };
+      if (state.reconciliation) {
+        if (JSON.stringify(state.reconciliation) !== JSON.stringify(evidence)) throw new Error("Reconciliation evidence conflicts");
+      } else {
+        if (state.eventCount >= 1000) throw new Error("Call event limit reached");
+        state.reconciliation = evidence;
+        state.pending.push(evidence);
+        state.eventCount++;
+      }
+      state.readyToSettle = false;
       await this.save(state);
     });
   }
