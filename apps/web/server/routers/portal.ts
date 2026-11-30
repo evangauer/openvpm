@@ -1,3 +1,5 @@
+import { loadOwnerShare, lastOwnerShare } from "@/lib/owner-documents/service";
+import { ownerDocumentShares } from "@openpims/db";
 import { submitOwnerRequest } from "@/lib/portal/owner-requests";
 import { ownerRequests } from "@openpims/db";
 import { bookingIntakeSubmissions } from "@openpims/db";
@@ -1021,6 +1023,28 @@ export const portalRouter = createRouter({
         expiresAt: new Date(credential.expiresAt * 1000),
       };
     }),
+
+  getDocuments: portalProcedure.input(z.object({patientId:z.string().guid().optional(),offset:z.number().int().min(0).max(100000).default(0)})).query(async({ctx,input})=>{
+    await assertPortalIpRateLimit(ctx.ip,{keyPrefix:"portal-read",...PORTAL_READ_IP_RATE_LIMIT});
+    await assertPortalReadRateLimit(ctx.portalSessionId);
+    const client=await getClientForPortalSession(ctx.db,ctx.portalClient);
+    return ctx.db.select({id:ownerDocumentShares.id,title:ownerDocumentShares.title,kind:ownerDocumentShares.kind,version:ownerDocumentShares.version,
+      patientId:patients.id,patientName:patients.name,publishedAt:ownerDocumentShares.publishedAt,publisherName:ownerDocumentShares.publisherName,
+      sourceFinalizedAt:ownerDocumentShares.sourceFinalizedAt}).from(ownerDocumentShares)
+      .innerJoin(patients,and(eq(patients.id,ownerDocumentShares.patientId),eq(patients.practiceId,client.practiceId),eq(patients.clientId,client.id),isNull(patients.deletedAt)))
+      .where(and(eq(ownerDocumentShares.practiceId,client.practiceId),eq(ownerDocumentShares.clientId,client.id),isNull(ownerDocumentShares.revokedAt),input.patientId?eq(ownerDocumentShares.patientId,input.patientId):undefined))
+      .orderBy(desc(ownerDocumentShares.publishedAt),desc(ownerDocumentShares.id)).limit(51).offset(input.offset);
+  }),
+  getDocument:portalProcedure.input(z.object({id:z.string().guid()})).query(async({ctx,input})=>{
+    await assertPortalIpRateLimit(ctx.ip,{keyPrefix:"portal-read",...PORTAL_READ_IP_RATE_LIMIT});
+    await assertPortalReadRateLimit(ctx.portalSessionId);
+    const client=await getClientForPortalSession(ctx.db,ctx.portalClient);
+    const share=await loadOwnerShare(ctx.db,client,input.id);
+    const latest=await lastOwnerShare(ctx.db,client.practiceId,share.kind==="aftercare"?{kind:"aftercare",closeoutId:share.closeoutId!}:{kind:"document",fileId:share.fileId!});
+    return {id:share.id,title:share.title,kind:share.kind,version:share.version,publishedAt:share.publishedAt,publisherName:share.publisherName,patientName:share.patientName,species:share.species,clientName:share.clientName,
+      snapshot:share.snapshot,sourceFinalizedAt:share.sourceFinalizedAt,isCurrent:latest?.id===share.id,
+      newerShareId:latest?.id!==share.id&&!latest?.revokedAt?latest?.id??null:null,downloadUrl:`/api/portal/documents/${share.id}`};
+  }),
 
   getInvoices: portalProcedure
     .input(z.object({ token: portalTokenCompatibilityInput }))

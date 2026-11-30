@@ -89,6 +89,8 @@ export default function PortalHomePage() {
         )}
       </section>
 
+      <section className="mb-8"><Link href="/portal/documents" className="block rounded-xl border p-5 hover:border-primary"><h2 className="font-semibold">Documents and aftercare</h2><p className="text-sm text-gray-500">Read the reviewed versions shared by your clinic.</p></Link></section>
+
       {/* Request Appointment */}
       <section className="mb-10">
         <Link

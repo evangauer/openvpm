@@ -1,3 +1,5 @@
+import { browserUuid } from "./browser-uuid";
+
 export interface ManagedUploadAttempt {
   file: File;
   idempotencyKey: string;
@@ -26,7 +28,7 @@ export function isRetryableUploadStatus(status: number): boolean {
 export function selectManagedUploadFile(
   current: ManagedUploadAttempt | null,
   file: File,
-  createId: () => string = () => globalThis.crypto.randomUUID(),
+  createId: () => string = browserUuid,
 ): ManagedUploadAttempt {
   if (current?.file === file) return current;
   return { file, idempotencyKey: createId() };

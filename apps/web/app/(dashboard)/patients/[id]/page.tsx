@@ -1,5 +1,7 @@
 "use client";
+import { browserUuid } from "@/lib/browser-uuid";
 
+import { OwnerFileSharing } from "@/components/owner-documents/file-sharing";
 import dynamic from "next/dynamic";
 import { Fragment, useEffect, useMemo, useState, useRef } from "react";
 import { useParams, useRouter, useSearchParams } from "next/navigation";
@@ -2988,12 +2990,12 @@ function SoapAddendumControl({
   const utils = trpc.useUtils();
   const [open, setOpen] = useState(false);
   const [content, setContent] = useState("");
-  const [operationId, setOperationId] = useState(() => crypto.randomUUID());
+  const [operationId, setOperationId] = useState(() => browserUuid());
   const addendum = trpc.records.addSoapNoteAddendum.useMutation({
     onSuccess: async () => {
       setContent("");
       setOpen(false);
-      setOperationId(crypto.randomUUID());
+      setOperationId(browserUuid());
       toast.success("Addendum added to the finalized record");
       await utils.records.listSoapNotes.invalidate({ patientId });
     },
@@ -3008,7 +3010,7 @@ function SoapAddendumControl({
         size="sm"
         className="mt-4"
         onClick={() => {
-          setOperationId(crypto.randomUUID());
+          setOperationId(browserUuid());
           setOpen(true);
         }}
       >
@@ -3057,7 +3059,7 @@ function SoapAddendumControl({
           onClick={() => {
             setOpen(false);
             setContent("");
-            setOperationId(crypto.randomUUID());
+            setOperationId(browserUuid());
           }}
         >
           Cancel
@@ -3447,6 +3449,7 @@ function DocumentsTab({
     return (
       <div className="space-y-4">
         <PatientDocumentUpload key={patientId} patientId={patientId} />
+        <OwnerFileSharing key={`sharing-${patientId}`} patientId={patientId}/>
         <EmptyState
           icon={Paperclip}
           title="No documents yet"
@@ -3469,6 +3472,7 @@ function DocumentsTab({
   return (
     <div className="space-y-4">
       <PatientDocumentUpload key={patientId} patientId={patientId} />
+      <OwnerFileSharing key={`sharing-${patientId}`} patientId={patientId}/>
       <div className="flex flex-wrap gap-2">
         {documentFilters.map((option) => (
           <button

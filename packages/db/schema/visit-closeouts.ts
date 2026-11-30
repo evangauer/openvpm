@@ -197,6 +197,7 @@ export const visitCloseouts = pgTable(
     revision: integer("revision").notNull().default(1),
   },
   (table) => ({
+    ownerShareIdentityUq: uniqueIndex("visit_closeouts_owner_share_identity_uq").on(table.practiceId,table.id,table.appointmentId),
     appointmentUq: uniqueIndex("visit_closeouts_appointment_uq").on(
       table.appointmentId,
     ),

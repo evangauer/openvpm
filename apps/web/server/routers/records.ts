@@ -4709,6 +4709,8 @@ export const recordsRouter = createRouter({
           fileName: files.fileName,
           fileUrl: files.fileUrl,
           mimeType: files.mimeType,
+          checksumSha256: files.checksumSha256,
+          objectVersionId: files.objectVersionId,
           fileSizeBytes: files.fileSizeBytes,
           category: files.category,
           appointmentId: files.appointmentId,

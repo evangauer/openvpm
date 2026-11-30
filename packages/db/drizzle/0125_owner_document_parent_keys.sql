@@ -1,0 +1,2 @@
+CREATE UNIQUE INDEX "files_owner_share_identity_uq" ON "files" USING btree ("practice_id","id","patient_id");--> statement-breakpoint
+CREATE UNIQUE INDEX "visit_closeouts_owner_share_identity_uq" ON "visit_closeouts" USING btree ("practice_id","id","appointment_id");

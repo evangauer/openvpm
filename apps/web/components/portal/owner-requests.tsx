@@ -1,4 +1,5 @@
 "use client";
+import { browserUuid } from "@/lib/browser-uuid";
 import { useState } from "react";
 import { trpc } from "@/lib/trpc";
 import { useUnsavedChangesGuard } from "@/lib/use-unsaved-changes-guard";
@@ -24,7 +25,7 @@ export function OwnerRequestAction({patientId,targetId,patientName,kind,disabled
       <button type="button" className="min-h-11 rounded-lg border px-3 font-medium text-primary disabled:opacity-60" disabled={Boolean(disabledReason) || !history.data} onClick={()=>{setOpen(true);setSuccess(false);}}>{kind === "refill" ? "Request refill" : "Request change or cancellation"}</button>
       {disabledReason && <p className="mt-1 text-gray-600">{disabledReason}</p>}
       {history.error && <button type="button" className="min-h-11 underline" onClick={()=>void history.refetch()}>Retry request status</button>}
-    </> : <form className="space-y-3 rounded-lg border p-3" onSubmit={event=>{event.preventDefault();const id=operationId ?? crypto.randomUUID();setOperationId(id);mutation.mutate({operationId:id,patientId,targetId,kind:requestKind,reason,...(requestKind === "reschedule" ? {preferredDate:date,preferredTime:time} : {})});}}>
+    </> : <form className="space-y-3 rounded-lg border p-3" onSubmit={event=>{event.preventDefault();const id=operationId ?? browserUuid();setOperationId(id);mutation.mutate({operationId:id,patientId,targetId,kind:requestKind,reason,...(requestKind === "reschedule" ? {preferredDate:date,preferredTime:time} : {})});}}>
       <p className="font-semibold">Request for {patientName}</p>
       {kind === "appointment" && <label className="block">Request type<select className="mt-1 block min-h-11 w-full rounded border p-2" value={requestKind} onChange={e=>{change();setRequestKind(e.target.value as "cancel"|"reschedule");setDate("");setTime("");}}><option value="reschedule">Change appointment time</option><option value="cancel">Cancel appointment</option></select></label>}
       {requestKind === "reschedule" && <><p>Preferred time ({timezone || "clinic local time"}); subject to clinic availability and confirmation.</p><div className="flex flex-wrap gap-3"><label>Preferred date<input required type="date" className="block min-h-11 rounded border p-2" value={date} onChange={e=>{change();setDate(e.target.value);}} /></label><label>Preferred time<input required type="time" className="block min-h-11 rounded border p-2" value={time} onChange={e=>{change();setTime(e.target.value);}} /></label></div></>}

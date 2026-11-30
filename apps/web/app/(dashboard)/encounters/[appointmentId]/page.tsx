@@ -1,5 +1,6 @@
 "use client";
 
+import { AftercareShare } from "@/components/owner-documents/aftercare-share";
 import { IntakeReview } from "@/components/booking/intake-review";
 import { browserUuid } from "@/lib/browser-uuid";
 
@@ -2101,6 +2102,8 @@ function VisitCloseout({
           )
         ) : null}
 
+        {signedClinical && appointment.patientId ? <AftercareShare appointmentId={appointmentId} patientId={appointment.patientId} canPublish={role === "admin" || role === "veterinarian"}/> : null}
+
         {signedClinical ? (
           <div className="space-y-3 rounded-md border border-border bg-muted/20 p-4">
             <div className="flex flex-wrap items-center justify-between gap-2">
@@ -2893,7 +2896,7 @@ function ClinicalCloseoutForm(props: ClinicalCloseoutFormProps) {
             className="text-sm font-medium"
             htmlFor="closeout-follow-up-notes"
           >
-            Follow-up notes{" "}
+            Owner-facing follow-up instructions{" "}
             <span className="text-muted-foreground">(optional)</span>
           </label>
           <Textarea

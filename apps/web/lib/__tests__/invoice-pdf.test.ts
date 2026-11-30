@@ -20,6 +20,13 @@ describe("invoice PDF ledger totals", () => {
     expect(output).not.toContain("($80.00) Tj");
   });
 
+  it("prints a proposal without implying invoicing, payment or balance due", () => {
+    const output = generateInvoicePdf({ ...invoice, isEstimate: true, dueDate: "December 4, 2026" }).output();
+    for (const label of ["ESTIMATE", "PROPOSAL", "Subtotal:", "Tax:", "Total:", "$100.00"]) expect(output).toContain(`(${label}) Tj`);
+    for (const label of ["INVOICE", "Paid:", "Balance Due:", "Credits / write-offs:"]) expect(output).not.toContain(`(${label}) Tj`);
+    expect(output).toContain("Valid until:");
+  });
+
   it("retains localized amounts and a fully settled balance verbatim", () => {
     const output = generateInvoicePdf({ ...invoice,
       subtotal: "1.000,00", total: "1.000,00", tax: "0,00",

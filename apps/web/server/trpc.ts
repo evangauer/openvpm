@@ -258,6 +258,7 @@ const PREVIEW_FEATURES: ReadonlySet<Feature> = new Set<Feature>([
 ]);
 
 const PREVIEW_BLOCKED_MUTATION_PREFIXES: readonly string[] = [
+  "ownerDocuments.publish",
   "messaging.",
   "apiKeys.",
   "webhooks.",

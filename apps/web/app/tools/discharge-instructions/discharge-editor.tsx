@@ -82,6 +82,7 @@ export function DischargeEditor({
       id="main-content"
       className="min-h-screen bg-surface px-4 py-6 sm:py-10 print:min-h-0 print:bg-white print:p-0"
     >
+      <style>{`@media print { @page { margin: 18mm; @top-left { content: ${JSON.stringify(practice + " / " + draft.patient)}; font-size: 9pt; } @bottom-right { content: "Page " counter(page) " of " counter(pages); font-size: 9pt; } } }`}</style>
       <div className="mx-auto max-w-2xl print:max-w-none">
         <Link
           href="/"
