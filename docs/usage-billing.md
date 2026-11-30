@@ -18,7 +18,7 @@ Cloud is $79 per location per month, or $790 per location per year.
 | Unit | Included per location, per usage period | Overage | Trial |
 | --- | --- | --- | --- |
 | AI action | 300 | $0.08 each | Stops at 100 |
-| Scribe minute | 300 | $0.02 each | Stops at 300 |
+| Scribe minute | 300 | $0.03 each | Stops at 300 |
 | Text segment | 1,000 | $0.04 each | Not available until the first paid invoice |
 
 - Allowances scale with the number of locations Stripe bills: a clinic with
@@ -158,7 +158,7 @@ prices with no free tier: the app has already removed the allowance.
 | Env var | Unit amount | Interval | Usage type | Meter |
 | --- | --- | --- | --- | --- |
 | `STRIPE_PRICE_AI_ACTION_OVERAGE` | 8 (USD cents) | month | metered | AI actions over allowance |
-| `STRIPE_PRICE_SCRIBE_MINUTE_OVERAGE` | 2 (USD cents) | month | metered | Scribe minutes over allowance |
+| `STRIPE_PRICE_SCRIBE_MINUTE_OVERAGE` | 3 (USD cents) | month | metered | Scribe minutes over allowance |
 | `STRIPE_PRICE_TEXT_SEGMENT_OVERAGE` | 4 (USD cents) | month | metered | Text segments over allowance |
 
 ```sh
@@ -216,20 +216,23 @@ and texts (`STRIPE_PRICE_AI_OVERAGE`, `STRIPE_PRICE_SMS_OVERAGE`, meters
 
 ## Cost controls
 
-- Scribe transcribes with `gemini-3.5-flash-lite` when the AI model is Gemini
+- Scribe transcribes with `gemini-3.5-flash` when the AI model is Gemini
   (override with `SCRIBE_TRANSCRIPTION_MODEL`), at the minimal thinking level.
+  The smaller Flash-Lite tier costs about a fifth as much per minute but
+  returned nothing for clear speech in about one part in ten when measured,
+  so it is not the default; see [scribe.md](scribe.md).
 - In-chart drafts, Scribe note drafts and the Agent run at a low thinking
   level. The level is always set explicitly, never left to the model default.
 - The drug-name spelling list is part of the transcription system prompt,
-  which is identical for every part of a clinic's recordings, so Gemini's
-  implicit prompt cache can serve it at the cached-input rate instead of
-  billing it in full for every 20–45 second part.
+  which is identical for every part of a clinic's recordings. No cached
+  tokens were reported when this was measured, so the cost estimate assumes
+  the list is billed in full with each 20–45 second part.
 - Token usage from every provider response is recorded with its cost
   estimate, so the operator can compare provider cost with what clinics pay.
 
 Rough provider cost per unit (used for the margin check in
 `CLOUD_USAGE_PRICING`): an AI action about $0.025, a Scribe minute about
-$0.004 including its note draft, a text segment about $0.012. Each overage
+$0.0085 including its note draft, a text segment about $0.012. Each overage
 price is at least three times its estimated cost.
 
 ## Abuse alert

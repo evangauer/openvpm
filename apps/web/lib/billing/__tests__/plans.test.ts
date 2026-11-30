@@ -207,7 +207,7 @@ describe("metered overage", () => {
     });
     expect(CLOUD_USAGE_PRICING.scribe_minute).toMatchObject({
       includedPerLocation: 300,
-      overagePriceUsd: 0.02,
+      overagePriceUsd: 0.03,
       trialCap: 300,
     });
     expect(CLOUD_USAGE_PRICING.text_segment).toMatchObject({

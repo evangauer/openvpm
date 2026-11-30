@@ -65,11 +65,25 @@ Self-hosted installations ignore that setting.
 ## Speech-to-text options
 
 **A Gemini model.** If `AI_MODEL` is a Gemini model, recording works with no more
-settings: Scribe transcribes with the cheaper `gemini-3.5-flash-lite` at the
-minimal thinking level, and drafts the note with `AI_MODEL`. Set
+settings: Scribe transcribes with `gemini-3.5-flash` at the minimal thinking
+level, and drafts the note with `AI_MODEL`. Set
 `SCRIBE_TRANSCRIPTION_MODEL` to transcribe with a different Gemini model. If
 `AI_MODEL` is a model that cannot take audio, such as Claude, set
 `SCRIBE_TRANSCRIPTION_MODEL` to a Gemini model.
+
+The model is sent the audio, the patient's name and species, and the spelling
+list. It is not sent any of the transcript so far. In testing on fictional
+visit recordings (a clinician dictating, an owner and a vet talking, and the
+same visit with background noise), a Gemini model shown the end of the earlier
+transcript often continued that text instead of transcribing the audio: it
+wrote plausible exam findings and plans that were never said, and about half
+of what was said was missing. With audio only, `gemini-3.5-flash` returned
+every part of every recording with nothing added, in every run.
+`gemini-3.5-flash-lite` costs about a fifth as much per minute but returned
+nothing for a part of clear speech in about one part in ten, at every thinking
+level, so it is not the default. Run a few recordings of your own through any
+other model before relying on it, and read each draft against what was said:
+the clinician is still the check on every note.
 
 **Your own speech server.** Set `SCRIBE_TRANSCRIPTION_URL` to the base URL of any
 server that offers the common `POST /audio/transcriptions` API, and
@@ -94,7 +108,8 @@ testing it made the server drop whole sentences after a pause, including exam
 findings. Larger models spell drug names better. Scribe also passes a spelling
 hint: the patient's name and species, the names of products in the clinic's
 inventory (so stocked drugs come out spelled the way the clinic writes them),
-and the end of the transcript so far.
+and the end of the transcript so far (speech servers are built to take that
+kind of hint; AI models are not given it).
 
 ## Limits and billing
 

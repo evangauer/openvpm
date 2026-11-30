@@ -98,7 +98,7 @@ describe("overage split", () => {
 
   it("prices overage in whole cents", () => {
     expect(overageUsd("ai_action", 49)).toBe(3.92);
-    expect(overageUsd("scribe_minute", 125)).toBe(2.5);
+    expect(overageUsd("scribe_minute", 125)).toBe(3.75);
     expect(overageUsd("text_segment", 3)).toBe(0.12);
     expect(overageUsd("ai_action", 0)).toBe(0);
   });
