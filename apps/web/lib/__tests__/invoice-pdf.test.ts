@@ -12,6 +12,34 @@ const invoice: InvoiceData = {
 };
 
 describe("invoice PDF ledger totals", () => {
+  it("paginates maximal clinic and owner identity blocks without clipping their final lines", () => {
+    const doc = generateInvoicePdf({
+      ...invoice,
+      practiceName: "W".repeat(255),
+      practiceAddress: "W".repeat(480) + " CLINIC-END",
+      clientName: "W".repeat(128) + " " + "W".repeat(128),
+      clientAddress: "W".repeat(480) + " OWNER-END",
+      patientName: "W".repeat(255),
+      items: [{ ...invoice.items[0]!, description: "TERMINAL SERVICE" }],
+    });
+    expect(doc.getNumberOfPages()).toBeGreaterThan(1);
+    const pages = (
+      doc.internal as unknown as { pages: string[][] }
+    ).pages.slice(1);
+    const all = pages.map((p) => p.join("\n")).join("\n");
+    for (const text of [
+      "CLINIC-END",
+      "OWNER-END",
+      "TERMINAL SERVICE",
+      "Balance Due:",
+    ])
+      expect(all).toContain(text);
+    for (const page of pages)
+      for (const position of page
+        .join("\n")
+        .matchAll(/(-?[\d.]+) (-?[\d.]+) Td/g))
+        expect(Number(position[2])).toBeGreaterThanOrEqual(30);
+  });
   it("normalizes embedded newlines in every page identity without losing terminal content", () => {
     const doc = generateInvoicePdf({ ...invoice, practiceName: "C\n".repeat(120), clientName: "O\n".repeat(120), patientName: "P\n".repeat(50), items: Array.from({ length: 60 }, (_, i) => ({ ...invoice.items[0]!, description: i === 59 ? "TERMINAL SERVICE" : `Service ${i}` })) });
     expect(doc.getNumberOfPages()).toBeGreaterThan(1);
