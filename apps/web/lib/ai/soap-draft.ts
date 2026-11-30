@@ -19,7 +19,7 @@ export const SOAP_DRAFT_VISIT_CONTEXT_MAX_LENGTH = 2000;
 
 export const SOAP_DRAFT_SYSTEM_PROMPT = `You draft veterinary SOAP notes for a clinician to review and edit.
 Rules:
-- Return ONLY a JSON object with the string keys "subjective", "objective", "assessment", and "plan". No markdown fences, no commentary.
+- Return ONLY a JSON object with the string keys "subjective", "objective", "assessment", and "plan". Each value is one string of plain text (use line breaks for separate findings or steps), never a nested object or list. No markdown fences, no commentary.
 - Ground every statement in the provided chart context. NEVER invent exam findings, vitals, doses, or owner reports.
 - Where information is missing, write a short prompt for the clinician instead (for example "Owner reports: [add]").
 - Keep each section short, factual, and clinical.`;
@@ -109,9 +109,49 @@ export function buildSoapDraftPrompt(context: SoapDraftContext): string {
   return prompt;
 }
 
+/** "heartRate" and "heart_rate" both read as "Heart rate". */
+function sectionLabel(key: string): string {
+  const words = key
+    .replace(/([a-z0-9])([A-Z])/g, "$1 $2")
+    .replace(/[_-]+/g, " ")
+    .trim()
+    .toLowerCase();
+  return words ? words.charAt(0).toUpperCase() + words.slice(1) : "";
+}
+
+/**
+ * A section as plain text. The model is asked for a string, but it sometimes
+ * answers with a list of steps or an object of findings ("weight", "heart
+ * rate"). That content is the note, so it is written out line by line rather
+ * than dropped. Nesting deeper than a clinician would write is cut off.
+ */
+function sectionText(value: unknown, depth = 0): string {
+  if (typeof value === "string") return value.trim();
+  if (typeof value === "number" || typeof value === "boolean") {
+    return String(value);
+  }
+  if (!value || typeof value !== "object" || depth >= 3) return "";
+  if (Array.isArray(value)) {
+    return value
+      .map((item) => sectionText(item, depth + 1))
+      .filter(Boolean)
+      .join("\n");
+  }
+  return Object.entries(value as Record<string, unknown>)
+    .map(([key, entry]) => {
+      const text = sectionText(entry, depth + 1);
+      if (!text) return "";
+      const label = sectionLabel(key);
+      if (!label) return text;
+      // A nested list or group goes under its label, one item per line.
+      return text.includes("\n") ? `${label}:\n${text}` : `${label}: ${text}`;
+    })
+    .filter(Boolean)
+    .join("\n");
+}
+
 function draftSection(value: unknown): string {
-  if (typeof value !== "string") return "";
-  return value.trim().slice(0, SOAP_SECTION_MAX_LENGTH);
+  return sectionText(value).slice(0, SOAP_SECTION_MAX_LENGTH);
 }
 
 /**
