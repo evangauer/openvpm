@@ -38,11 +38,11 @@ describe("portal booking UI", () => {
       "const selectedDurationMinutes = selectedType?.durationMinutes ?? 30"
     );
     expect(source).toContain(
-      "const timeBounds = portalBookingTimeBounds(selectedDurationMinutes)"
+      "policy.data.hours"
     );
-    expect(source).toContain("const hasValidBookingWindow = Boolean(timeBounds.maxTime)");
+    expect(source).toContain("timeBounds.maxTime >= timeBounds.minTime");
     expect(source).toContain(
-      "const hasValidPreferredTime = isPortalBookingStartWithinBounds("
+      "const hasValidPreferredTime = hasValidBookingWindow"
     );
     expect(source).toContain(
       "durationMinutes: selectedDurationMinutes,\n      typeId: typeId || undefined,\n      locationId: locationId || undefined"

@@ -1,5 +1,6 @@
 "use client";
 
+import { IntakeReview } from "@/components/booking/intake-review";
 import { browserUuid } from "@/lib/browser-uuid";
 
 import { ReconciliationReasonActions } from "@/components/records/reconciliation-reason-actions";
@@ -887,6 +888,8 @@ export default function EncounterWorkspacePage() {
               )}
             </CardContent>
           </Card>
+
+          {appointment.patientId ? <IntakeReview appointmentId={appointmentId} patientId={appointment.patientId} canReview={role === "admin" || role === "veterinarian"} /> : null}
 
           {isAmbulatoryWorkspace && appointment.patientId ? (
             <AmbulatorySoapCard

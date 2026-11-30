@@ -2,6 +2,7 @@
 
 import { useEffect, useState, useMemo, useRef } from "react";
 import Link from "next/link";
+import { OwnerRequestsPanel } from "@/components/inbox/owner-requests-panel";
 import { useSession } from "next-auth/react";
 import {
   Mail,
@@ -176,6 +177,7 @@ function canMutateInboxRole(role?: string | null): boolean {
 
 export default function InboxPage() {
   const { data: session } = useSession();
+  const [inboxView,setInboxView] = useState<"messages"|"requests">("messages");
   const [filter, setFilter] = useState<FilterTab>("all");
   const [selectedClientId, setSelectedClientId] = useState<string | null>(null);
   const [selectedClientName, setSelectedClientName] = useState<string>("");
@@ -571,7 +573,7 @@ export default function InboxPage() {
           <h2 className="font-heading text-xl font-semibold">Inbox</h2>
           <p className="text-sm text-muted-foreground">Client communications</p>
         </div>
-        {canMutateInbox ? (
+        {canMutateInbox && inboxView === "messages" ? (
           <Button onClick={handleNewMessage} className="gap-2">
             <Plus className="h-4 w-4" />
             New Message
@@ -579,6 +581,8 @@ export default function InboxPage() {
         ) : null}
       </div>
 
+      <div className="mb-3 flex gap-2" role="tablist" aria-label="Inbox view"><button role="tab" aria-selected={inboxView === "messages"} className="min-h-11 rounded border px-4" onClick={()=>setInboxView("messages")}>Messages</button><button role="tab" aria-selected={inboxView === "requests"} className="min-h-11 rounded border px-4" onClick={()=>setInboxView("requests")}>Owner requests</button></div>
+      {inboxView === "requests" ? <OwnerRequestsPanel role={session?.user?.role} timezone={inboxTimeZone} /> : <>
       {showSmsStatusError ? (
         <div className="mb-4 rounded-xl border border-destructive/30 bg-destructive/5 p-4 shadow-sm">
           <div className="flex gap-3">
@@ -1274,6 +1278,7 @@ export default function InboxPage() {
           )}
         </div>
       </div>
+      </>}
     </div>
   );
 }

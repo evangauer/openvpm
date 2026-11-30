@@ -60,6 +60,7 @@ export const prescriptions = pgTable(
     instructions: text("instructions"),
   },
   (table) => ({
+    requestIdentityUq: uniqueIndex("prescriptions_request_identity_uq").on(table.practiceId, table.id, table.patientId),
     patientStatusIdx: index("prescriptions_patient_status_idx").on(
       table.patientId,
       table.status

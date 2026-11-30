@@ -39,13 +39,16 @@ export function isPortalUpcomingAppointment(
 export function splitPortalAppointments<T extends PortalAppointmentListItem>(
   appointments: readonly T[],
   now = new Date()
-): { upcoming: T[]; past: T[] } {
+): { upcoming: T[]; past: T[]; cancelled: T[] } {
   const upcoming: T[] = [];
   const past: T[] = [];
+  const cancelled: T[] = [];
 
   for (const appointment of appointments) {
     if (isPortalUpcomingAppointment(appointment, now)) {
       upcoming.push(appointment);
+    } else if (appointment.status === "cancelled" && startTimeMs(appointment) >= now.getTime()) {
+      cancelled.push(appointment);
     } else {
       past.push(appointment);
     }
@@ -54,5 +57,6 @@ export function splitPortalAppointments<T extends PortalAppointmentListItem>(
   upcoming.sort((a, b) => startTimeMs(a) - startTimeMs(b));
   past.sort((a, b) => startTimeMs(b) - startTimeMs(a));
 
-  return { upcoming, past };
+  cancelled.sort((a,b)=>startTimeMs(a)-startTimeMs(b));
+  return { upcoming, past, cancelled };
 }

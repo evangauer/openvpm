@@ -11,6 +11,8 @@ import {
   PORTAL_BOOKING_REASON_MAX_LENGTH,
   portalBookingTimeBounds,
 } from "@/lib/portal/booking";
+import { PrevisitIntakeFields } from "@/components/booking/previsit-intake-fields";
+import { type PrevisitIntake } from "@/lib/booking/previsit-intake";
 import { formatPortalDateInput } from "@/lib/portal/date";
 
 export default function BookAppointmentPage() {
@@ -24,6 +26,8 @@ export default function BookAppointmentPage() {
   const reasonFieldId = `${formId}-reason`;
 
   const client = trpc.portal.getClient.useQuery({});
+  const policy = trpc.portal.getBookingPolicy.useQuery({});
+  const [intake, setIntake] = useState<PrevisitIntake>({});
   const types = trpc.portal.getAppointmentTypes.useQuery({});
   const request = trpc.portal.requestAppointment.useMutation();
 
@@ -43,12 +47,13 @@ export default function BookAppointmentPage() {
   const appointmentTypes = verifiedAppointmentTypes ?? [];
   const selectedType = verifiedAppointmentTypes?.find((t) => t.id === typeId);
   const selectedDurationMinutes = selectedType?.durationMinutes ?? 30;
-  const timeBounds = portalBookingTimeBounds(selectedDurationMinutes);
-  const hasValidBookingWindow = Boolean(timeBounds.maxTime);
-  const hasValidPreferredTime = isPortalBookingStartWithinBounds(
-    preferredTime,
-    selectedDurationMinutes
-  );
+  const configuredHours = preferredDate && policy.data
+    ? policy.data.hours[new Date(`${preferredDate}T12:00:00Z`).getUTCDay()]
+    : null;
+  const closeMinutes = configuredHours ? Number(configuredHours.close.slice(0, 2)) * 60 + Number(configuredHours.close.slice(3)) - selectedDurationMinutes : -1;
+  const timeBounds = { minTime: configuredHours?.open ?? "00:00", maxTime: closeMinutes >= 0 ? `${String(Math.floor(closeMinutes / 60)).padStart(2, "0")}:${String(closeMinutes % 60).padStart(2, "0")}` : null };
+  const hasValidBookingWindow = Boolean(timeBounds.maxTime && timeBounds.maxTime >= timeBounds.minTime);
+  const hasValidPreferredTime = hasValidBookingWindow && preferredTime >= timeBounds.minTime && preferredTime <= timeBounds.maxTime!;
   const hasValidAppointmentType = Boolean(typeId && selectedType);
   const hasValidReason = isPortalBookingReasonValid(reason);
   const showTimeBoundsError =
@@ -111,7 +116,9 @@ export default function BookAppointmentPage() {
     );
   }
 
-  if (types.isLoading) {
+  if (policy.error) return <EmptyState icon={AlertCircle} title="Could not load appointment request policy" description={policy.error.message} action={{ label: "Retry", onClick: () => { void policy.refetch(); void types.refetch(); } }} />;
+
+  if (types.isLoading || policy.isLoading) {
     return (
       <div className="flex items-center justify-center py-20">
         <div className="h-8 w-8 animate-spin rounded-full border-4 border-primary border-t-transparent" />
@@ -158,6 +165,7 @@ export default function BookAppointmentPage() {
       preferredDate,
       preferredTime,
       reason: reason.trim(),
+      intake,
     });
   }
 
@@ -292,7 +300,13 @@ export default function BookAppointmentPage() {
             <select
               id={patientFieldId}
               value={patientId}
-              onChange={(e) => setPatientId(e.target.value)}
+              onChange={(e) => {
+                if (e.target.value === patientId) return;
+                if ((reason.trim() || Object.values(intake).some((answer) => answer?.trim())) && !window.confirm("Switch pets and clear the visit reason and health answers? These details belong to the selected pet.")) return;
+                setPatientId(e.target.value);
+                setIntake({});
+                setReason("");
+              }}
               required
               className="w-full rounded-lg border border-gray-300 px-3 py-2 text-sm focus:border-primary focus:outline-none focus:ring-1 focus:ring-primary"
             >
@@ -388,6 +402,9 @@ export default function BookAppointmentPage() {
               </p>
             </div>
           </div>
+
+          <PrevisitIntakeFields enabledFieldKeys={policy.data?.intakeFieldKeys ?? []}
+            requiredFieldKeys={policy.data?.requiredIntakeFieldKeys} value={intake} onChange={setIntake} disabled={request.isPending} />
 
           {preferredDate && slots.isLoading && (
             <p className="text-xs text-gray-500">Checking suggested times…</p>

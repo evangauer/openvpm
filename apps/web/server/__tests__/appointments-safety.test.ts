@@ -666,7 +666,7 @@ describe("appointments target safety", () => {
     ).rejects.toMatchObject({
       code: "PRECONDITION_FAILED",
       message:
-        "Contact the client and record phone or email confirmation before confirming this appointment.",
+        "Contact the client and record phone, email or portal confirmation before confirming this appointment.",
     });
     expect(insertValues).not.toHaveBeenCalled();
     expect(updateSet).not.toHaveBeenCalled();

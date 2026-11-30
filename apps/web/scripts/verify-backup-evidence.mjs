@@ -7,7 +7,8 @@ import { pathToFileURL } from "node:url";
 
 const MAX_CATALOG_BYTES = 1_000_000;
 const MAX_BACKUP_BYTES = 50_000_000;
-const SUPPORTED_EXPORT_FORMAT_VERSION = 9;
+const SUPPORTED_EXPORT_FORMAT_VERSIONS = [9, 10];
+const OWNER_EVIDENCE_SECTIONS = ["bookingIntakeSubmissions", "ownerRequests"];
 const PRACTICE_EXPORT_SECTIONS = [
   "locations",
   "locationMessaging",
@@ -73,6 +74,7 @@ const PRACTICE_EXPORT_SECTIONS = [
   "treatmentPlanItems",
   "prescriptions",
   "prescriptionEvents",
+  ...OWNER_EVIDENCE_SECTIONS,
   "externalPrescriptions",
   "externalPrescriptionFills",
   "legacyFinancialDocuments",
@@ -135,13 +137,13 @@ function parseJson(body, label) {
   }
 }
 
-function validateCanonicalCounts(value, label) {
+function validateCanonicalCounts(value, label, version) {
   if (!value || typeof value !== "object" || Array.isArray(value)) {
     throw new Error(`${label} must be an object`);
   }
   value = {
     ...Object.fromEntries(
-      ADDITIVE_REPORT_SECTIONS.map((section) => [section, 0]),
+      [...ADDITIVE_REPORT_SECTIONS,...(version === 9 ? OWNER_EVIDENCE_SECTIONS : [])].map((section) => [section, 0]),
     ),
     ...value,
   };
@@ -231,12 +233,12 @@ export function verifyBackupEvidence(input) {
   if (catalog.fileSizeBytes > MAX_BACKUP_BYTES) {
     throw new Error("cataloged backup exceeds the supported 50 MB restore cap");
   }
-  if (catalog.exportFormatVersion !== SUPPORTED_EXPORT_FORMAT_VERSION) {
+  if (!SUPPORTED_EXPORT_FORMAT_VERSIONS.includes(catalog.exportFormatVersion)) {
     throw new Error(
-      `exportFormatVersion must be ${SUPPORTED_EXPORT_FORMAT_VERSION}`,
+      `exportFormatVersion must be ${SUPPORTED_EXPORT_FORMAT_VERSIONS.join(" or ")}`,
     );
   }
-  const counts = validateCanonicalCounts(catalog.counts, "catalog counts");
+  const counts = validateCanonicalCounts(catalog.counts, "catalog counts", catalog.exportFormatVersion);
   const objectVersionId = requiredExactVersionId(
     catalog.objectVersionId,
     "objectVersionId",
@@ -285,18 +287,18 @@ export function verifyBackupEvidence(input) {
   if (backup.formatVersion !== catalog.exportFormatVersion) {
     throw new Error("backup object formatVersion does not match the catalog");
   }
-  if (backup.formatVersion !== SUPPORTED_EXPORT_FORMAT_VERSION) {
+  if (!SUPPORTED_EXPORT_FORMAT_VERSIONS.includes(backup.formatVersion)) {
     throw new Error(
-      `backup object formatVersion must be ${SUPPORTED_EXPORT_FORMAT_VERSION}`,
+      `backup object formatVersion must be ${SUPPORTED_EXPORT_FORMAT_VERSIONS.join(" or ")}`,
     );
   }
-  const backupCounts = validateCanonicalCounts(backup.counts, "backup counts");
+  const backupCounts = validateCanonicalCounts(backup.counts, "backup counts", backup.formatVersion);
   if (!countsMatch(counts, backupCounts)) {
     throw new Error("backup object counts do not match the catalog");
   }
   for (const section of PRACTICE_EXPORT_SECTIONS) {
     if (
-      ADDITIVE_REPORT_SECTIONS.includes(section) &&
+      (ADDITIVE_REPORT_SECTIONS.includes(section) || (backup.formatVersion === 9 && OWNER_EVIDENCE_SECTIONS.includes(section))) &&
       backup[section] === undefined &&
       backupCounts[section] === 0
     )

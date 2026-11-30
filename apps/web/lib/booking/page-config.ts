@@ -185,6 +185,7 @@ const configReadSchema = z.object({
    * Values are deduplicated into stable catalog order.
    */
   intakeFieldKeys: intakeFieldKeysReadSchema,
+  requiredIntakeFieldKeys: intakeFieldKeysReadSchema,
   /** Hex accent for the public page, e.g. "#0d9488". */
   accentColor: z
     .string()
@@ -219,12 +220,13 @@ const configWriteSchema = z
       .default(BOOKING_WINDOW_DEFAULT_DAYS),
     welcomeText: z.string().trim().max(BOOKING_WELCOME_MAX_LENGTH).default(""),
     intakeFieldKeys: intakeFieldKeysWriteSchema,
+    requiredIntakeFieldKeys: z.array(previsitIntakeFieldKeyInput).optional(),
     accentColor: z
       .string()
       .regex(/^#[0-9a-fA-F]{6}$/)
       .default("#0d9488"),
   })
-  .strict();
+  .strict().refine((config) => (config.requiredIntakeFieldKeys ?? []).every((key) => config.intakeFieldKeys.includes(key)), { message: "Required intake fields must also be enabled." });
 
 export type BookingPageConfig = z.infer<typeof configWriteSchema>;
 
@@ -237,13 +239,14 @@ export const DEFAULT_BOOKING_PAGE_CONFIG: BookingPageConfig = {
   bookingWindowDays: BOOKING_WINDOW_DEFAULT_DAYS,
   welcomeText: "",
   intakeFieldKeys: DEFAULT_PREVISIT_INTAKE_FIELD_KEYS,
+  requiredIntakeFieldKeys: [],
   accentColor: "#0d9488",
 };
 
 /** Tolerant parse: unknown/invalid fields fall back to defaults, never throws. */
 export function parseBookingPageConfig(raw: unknown): BookingPageConfig {
   const result = configReadSchema.safeParse(raw ?? {});
-  if (result.success) return result.data;
+  if (result.success) return { ...result.data, requiredIntakeFieldKeys: result.data.requiredIntakeFieldKeys.filter((key) => result.data.intakeFieldKeys.includes(key)) };
   return { ...DEFAULT_BOOKING_PAGE_CONFIG };
 }
 

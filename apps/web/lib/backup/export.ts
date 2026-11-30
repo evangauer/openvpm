@@ -1,3 +1,5 @@
+import { validateOwnerEvidence } from "./owner-evidence";
+import { bookingIntakeSubmissions, ownerRequests } from "@openpims/db";
 import {
   eq,
   and,
@@ -244,6 +246,8 @@ export const PRACTICE_EXPORT_SECTIONS = [
   "treatmentPlanItems",
   "prescriptions",
   "prescriptionEvents",
+  "bookingIntakeSubmissions",
+  "ownerRequests",
   "externalPrescriptions",
   "externalPrescriptionFills",
   "legacyFinancialDocuments",
@@ -285,6 +289,8 @@ const PRACTICE_EXPORT_OPTIONAL_RESTORE_SECTIONS = [
   // Backward compatibility for backups created before the immutable
   // prescription lifecycle ledger was introduced.
   "prescriptionEvents",
+  "bookingIntakeSubmissions",
+  "ownerRequests",
   "dispenseChargeQueue",
   // Backward compatibility for backups created before durable patient lineage.
   "patientMergeEvents",
@@ -333,7 +339,7 @@ export type PracticeExport = {
   counts: Record<PracticeExportSection, number>;
 } & Record<PracticeExportSection, unknown[]>;
 
-export const PRACTICE_EXPORT_FORMAT_VERSION = 9;
+export const PRACTICE_EXPORT_FORMAT_VERSION = 10;
 export const PRACTICE_RECOVERY_HOLD_REASON =
   "Practice data restore pending owner reconciliation";
 export const LEGACY_SIGNED_CONSENT_RECOVERY_MESSAGE =
@@ -473,6 +479,15 @@ function optionalRef(
 }
 
 const RESTORE_REFERENCE_RULES: RestoreReferenceRule[] = [
+  requiredRef("bookingIntakeSubmissions","clientId","clients"),
+  requiredRef("bookingIntakeSubmissions","patientId","patients"),
+  requiredRef("bookingIntakeSubmissions","appointmentId","appointments"),
+  optionalRef("bookingIntakeSubmissions","reviewedBy","users"),
+  requiredRef("ownerRequests","clientId","clients"),
+  requiredRef("ownerRequests","patientId","patients"),
+  optionalRef("ownerRequests","appointmentId","appointments"),
+  optionalRef("ownerRequests","prescriptionId","prescriptions"),
+  optionalRef("ownerRequests","decidedBy","users"),
   requiredRef("locationMessaging", "locationId", "locations"),
   optionalRef("smsSuppressions", "locationId", "locations"),
   optionalRef("smsConsentEvents", "clientId", "clients"),
@@ -1054,7 +1069,7 @@ export function validatePracticeExportRestore(data: unknown): {
       `backup format v${exportRecord.formatVersion} is newer than this release supports.`,
     );
   }
-  if (exportRecord.formatVersion === PRACTICE_EXPORT_FORMAT_VERSION) {
+  if (typeof exportRecord.formatVersion === "number" && exportRecord.formatVersion >= 9) {
     if (!isRecord(exportRecord.practice)) {
       pushError(
         `practice recovery metadata is required in backup format v${PRACTICE_EXPORT_FORMAT_VERSION}.`,
@@ -1087,7 +1102,7 @@ export function validatePracticeExportRestore(data: unknown): {
       const countKeys = Object.keys(exportRecord.counts);
       const missingCountKeys = PRACTICE_EXPORT_SECTIONS.filter(
         (section) =>
-          !Object.prototype.hasOwnProperty.call(exportRecord.counts, section) && !(section === "offlineFieldBatches" && predatesOfflineField),
+          !Object.prototype.hasOwnProperty.call(exportRecord.counts, section) && !(section === "offlineFieldBatches" && predatesOfflineField) && !(exportRecord.formatVersion === 9 && (section === "ownerRequests" || section === "bookingIntakeSubmissions")),
       );
       const unknownCountKeys = countKeys.filter(
         (key) => !PRACTICE_EXPORT_SECTIONS.includes(key as never),
@@ -1104,6 +1119,7 @@ export function validatePracticeExportRestore(data: unknown): {
       }
       for (const section of PRACTICE_EXPORT_SECTIONS) {
         if (section === "offlineFieldBatches" && predatesOfflineField) continue;
+        if (exportRecord.formatVersion === 9 && (section === "ownerRequests" || section === "bookingIntakeSubmissions") && !Object.prototype.hasOwnProperty.call(exportRecord.counts,section)) continue;
         const count = exportRecord.counts[section];
         if (!Number.isSafeInteger(count) || (count as number) < 0) {
           pushError(
@@ -1117,6 +1133,7 @@ export function validatePracticeExportRestore(data: unknown): {
   }
 
   validateRestoreRows(data, pushError);
+  for (const error of validateOwnerEvidence(exportRecord)) pushError(error);
 
   const signedEvidenceIds = new Set<string>();
   const filesById = new Map(
@@ -3065,6 +3082,8 @@ export async function exportPracticeData(
   };
 
   const [
+    bookingIntakeRows,
+    ownerRequestRows,
     allLocationRows,
     locationMessagingRows,
     smsSuppressionRows,
@@ -3139,6 +3158,8 @@ export async function exportPracticeData(
     allConsentFormRows,
     signedConsentEvidenceRows,
   ] = await Promise.all([
+    allPracticeRows(db, bookingIntakeSubmissions, practiceId),
+    allPracticeRows(db, ownerRequests, practiceId),
     allPracticeRows(db, locations, practiceId),
     activeRows(db, locationMessaging, practiceId),
     activeRows(db, smsSuppressions, practiceId),
@@ -3246,7 +3267,7 @@ export async function exportPracticeData(
           .where(inArray(smsDeliveryEvents.id, deliveryEventIds));
 
   const referencedPrescriptionIds = new Set(
-    prescriptionEventRows.map((event) => event.prescriptionId),
+    [...prescriptionEventRows.map((event) => event.prescriptionId),...ownerRequestRows.map(row=>row.prescriptionId)],
   );
   const prescriptionRows = allPrescriptionRows.filter(
     (prescription) =>
@@ -3286,6 +3307,8 @@ export async function exportPracticeData(
   );
   const referencedAppointmentIds = new Set(
     [
+      ...bookingIntakeRows.map(row=>row.appointmentId),
+      ...ownerRequestRows.map(row=>row.appointmentId),
       ...prescriptionRows.map((prescription) => prescription.appointmentId),
       ...clinicalCorrectionRows.map((correction) => correction.appointmentId),
       ...soapNoteRows.map((note) => note.appointmentId),
@@ -3305,6 +3328,8 @@ export async function exportPracticeData(
   );
   const referencedPatientIds = new Set(
     [
+      ...bookingIntakeRows.map(row=>row.patientId),
+      ...ownerRequestRows.map(row=>row.patientId),
       ...prescriptionEventRows.map((event) => event.patientId),
       ...prescriptionRows.map((prescription) => prescription.patientId),
       ...clinicalCorrectionRows.map((correction) => correction.patientId),
@@ -3353,6 +3378,8 @@ export async function exportPracticeData(
   const userRows = allUserRows;
   const referencedClientIds = new Set(
     [
+      ...bookingIntakeRows.map(row=>row.clientId),
+      ...ownerRequestRows.map(row=>row.clientId),
       ...patientRows.map((patient) => patient.clientId),
       ...appointmentRows.map((appointment) => appointment.clientId),
       ...patientMergeRows.map((event) => event.clientId),
@@ -3613,6 +3640,8 @@ export async function exportPracticeData(
     visitTreatmentPlanResponseLines: visitTreatmentPlanResponseLineRows,
     prescriptions: prescriptionRows,
     prescriptionEvents: prescriptionEventRows,
+    bookingIntakeSubmissions: bookingIntakeRows,
+    ownerRequests: ownerRequestRows,
     externalPrescriptions: externalPrescriptionRows,
     externalPrescriptionFills: externalPrescriptionFillRows,
     legacyFinancialDocuments: legacyFinancialDocumentRows,
@@ -4091,6 +4120,14 @@ async function restorePracticeDataRows(
     prescriptionEventRows,
     { practiceId },
   );
+  // Historical terminal evidence is restored only by the database owner while
+  // recovery hold is set. Ordinary app-role writes retain one-way transitions.
+  const hasOwnerEvidence = rowsFor(data,"bookingIntakeSubmissions").length > 0 || rowsFor(data,"ownerRequests").length > 0;
+  if (hasOwnerEvidence) await db.execute(sql`select set_config('app.owner_evidence_restore_practice', ${practiceId}, true)`);
+  for (const [section,table] of [["bookingIntakeSubmissions",bookingIntakeSubmissions],["ownerRequests",ownerRequests]] as const) {
+    restored[section] = await restoreRows(db,table,section,rowsFor(data,section),{practiceId,requireAllRows:true});
+  }
+  if (hasOwnerEvidence) await db.execute(sql`select set_config('app.owner_evidence_restore_practice', '', true)`);
   await restorePracticeRows("externalPrescriptions", externalPrescriptions);
   await restorePracticeRows(
     "externalPrescriptionFills",
@@ -4369,6 +4406,9 @@ export async function restorePracticeData(
       "This backup contains sealed signed-consent evidence and must be restored through the explicit database-owner recovery workflow.",
     );
   }
+
+  const terminalOwnerEvidence = rowsFor(data,"bookingIntakeSubmissions").some(row=>row.reviewedAt != null) || rowsFor(data,"ownerRequests").some(row=>row.state !== "pending");
+  if (terminalOwnerEvidence && options.allowOwnerLegalEvidenceRestore !== true) throw new Error("This backup contains reviewed owner evidence and must be restored through the explicit database-owner recovery workflow.");
 
   const commitRecoveryHold = async (holdDb: Database) => {
     const holdSetAt = new Date();

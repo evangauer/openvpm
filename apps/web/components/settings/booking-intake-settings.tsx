@@ -8,12 +8,16 @@ import {
 export type BookingIntakeSettingsProps = {
   selectedFieldKeys: readonly PrevisitIntakeFieldKey[];
   onChange: (selectedFieldKeys: PrevisitIntakeFieldKey[]) => void;
+  requiredFieldKeys?: readonly PrevisitIntakeFieldKey[];
+  onRequiredChange?: (keys: PrevisitIntakeFieldKey[]) => void;
   disabled?: boolean;
 };
 
 /** Controlled field picker for the clinic's public appointment request. */
 export function BookingIntakeSettings({
   selectedFieldKeys,
+  requiredFieldKeys = [],
+  onRequiredChange,
   onChange,
   disabled = false,
 }: BookingIntakeSettingsProps) {
@@ -29,6 +33,7 @@ export function BookingIntakeSettings({
           : [],
     );
     onChange(nextFieldKeys);
+    onRequiredChange?.(requiredFieldKeys.filter((key) => nextFieldKeys.includes(key)));
   }
 
   return (
@@ -73,13 +78,16 @@ export function BookingIntakeSettings({
                 </span>
                 <span className="block text-gray-500">{field.placeholder}</span>
               </label>
+              {onRequiredChange && selectedFieldKeySet.has(field.key) ? <label className="ml-auto flex shrink-0 items-center gap-2 text-sm">
+                <input type="checkbox" checked={requiredFieldKeys.includes(field.key)} onChange={(event) => onRequiredChange(event.target.checked ? [...requiredFieldKeys, field.key] : requiredFieldKeys.filter((key) => key !== field.key))} />Required
+              </label> : null}
             </div>
           );
         })}
       </fieldset>
 
       <p className="text-sm text-gray-500">
-        All fields are optional. Leave every field unchecked to hide this
+        Fields are optional unless marked required. Leave every field unchecked to hide this
         section from the public request form.
       </p>
     </section>

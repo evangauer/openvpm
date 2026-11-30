@@ -7,10 +7,12 @@ import { toast } from "sonner";
 import { trpc } from "@/lib/trpc";
 import { EmptyState } from "@/components/common/empty-state";
 import { formatPortalDateTime } from "@/lib/portal/date";
+import { useUnsavedChangesGuard } from "@/lib/use-unsaved-changes-guard";
 import { COMMUNICATION_CONTENT_MAX_LENGTH } from "@/lib/communications/policy";
 
 export default function PortalMessagesPage() {
   const [content, setContent] = useState("");
+  useUnsavedChangesGuard(content.length > 0, "Discard your unsent message and leave this conversation?");
   const utils = trpc.useUtils();
 
   const { data, isLoading, error } = trpc.portal.getMessages.useQuery(
@@ -36,18 +38,11 @@ export default function PortalMessagesPage() {
   const messages = useMemo(() => {
     return [...(data?.items ?? [])].reverse();
   }, [data?.items]);
-  const unreadClinicMessageIds = useMemo(() => {
-    const ids = (data?.items ?? [])
-      .filter(
-        (message) =>
-          message.direction === "outbound" &&
-          !message.readAt &&
-          message.status !== "read"
-      )
-      .map((message) => message.id);
-    return ids.length > 0 ? ids.join(",") : "";
-  }, [data?.items]);
-  const markedReadSignature = useRef<string | null>(null);
+  const conversationRef = useRef<HTMLDivElement>(null);
+  const initiallyScrolled = useRef(false);
+  const acknowledged = useRef(new Set<string>());
+  const [readRetry, setReadRetry] = useState(0);
+  const readAttempts = useRef(0);
   const trimmedContent = content.trim();
   const canSend =
     trimmedContent.length > 0 &&
@@ -55,17 +50,44 @@ export default function PortalMessagesPage() {
     !sendMessage.isPending;
 
   useEffect(() => {
-    if (
-      !unreadClinicMessageIds ||
-      markMessagesRead.isPending ||
-      markedReadSignature.current === unreadClinicMessageIds
-    ) {
-      return;
+    const root = conversationRef.current;
+    if (!root || messages.length === 0) return;
+    if (!initiallyScrolled.current) {
+      const firstUnread = root.querySelector<HTMLElement>('[data-unread="true"]');
+      if (firstUnread) root.scrollTop = firstUnread.offsetTop;
+      else root.scrollTop = root.scrollHeight;
+      initiallyScrolled.current = true;
     }
-
-    markedReadSignature.current = unreadClinicMessageIds;
-    markMessagesRead.mutate({});
-  }, [markMessagesRead, unreadClinicMessageIds]);
+    // A fetched message is not necessarily visible in the conversation.
+    let retryTimer: ReturnType<typeof setTimeout> | undefined;
+    const observer = new IntersectionObserver((entries) => {
+      if (document.visibilityState !== "visible") return;
+      const messageIds = entries.filter((entry) => entry.isIntersecting)
+        .map((entry) => (entry.target as HTMLElement).dataset.messageId!)
+        .filter((id) => !acknowledged.current.has(id));
+      if (messageIds.length === 0) return;
+      messageIds.forEach((id) => acknowledged.current.add(id));
+      markMessagesRead.mutate({ messageIds }, {
+        onSuccess: () => { readAttempts.current = 0; },
+        onError: () => {
+          messageIds.forEach((id) => acknowledged.current.delete(id));
+          if (readAttempts.current < 3) {
+            readAttempts.current += 1;
+            retryTimer = setTimeout(() => setReadRetry((value) => value + 1), 1000 * 2 ** readAttempts.current);
+          }
+        },
+      });
+    }, { root: null, threshold: 0.1 });
+    const observe = () => {
+      observer.disconnect();
+      if (document.visibilityState === "visible") {
+        root.querySelectorAll('[data-unread="true"]').forEach((el) => observer.observe(el));
+      }
+    };
+    observe();
+    document.addEventListener("visibilitychange", observe);
+    return () => { clearTimeout(retryTimer); observer.disconnect(); document.removeEventListener("visibilitychange", observe); };
+  }, [messages, markMessagesRead.mutate, readRetry]);
 
   function handleSend() {
     if (!canSend) return;
@@ -113,7 +135,10 @@ export default function PortalMessagesPage() {
       </div>
 
       <div className="rounded-xl border border-gray-200 bg-white">
-        <div className="max-h-[520px] min-h-[280px] space-y-4 overflow-y-auto p-4">
+        <div className="flex justify-end border-b p-2"><button type="button" className="min-h-11 px-3 text-sm text-primary" onClick={() => {
+          const root = conversationRef.current; if (root) root.scrollTop = root.scrollHeight;
+        }}>Latest messages</button></div>
+        <div ref={conversationRef} className="relative max-h-[50dvh] min-h-[220px] space-y-4 overflow-y-auto p-4">
           {messages.length === 0 ? (
             <EmptyState
               className="border-0 py-10"
@@ -127,6 +152,8 @@ export default function PortalMessagesPage() {
               return (
                 <div
                   key={message.id}
+                  data-message-id={message.id}
+                  data-unread={!isClientMessage && !message.readAt && message.status !== "read"}
                   className={`flex ${isClientMessage ? "justify-end" : "justify-start"}`}
                 >
                   <div

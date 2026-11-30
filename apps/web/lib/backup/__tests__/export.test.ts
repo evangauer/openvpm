@@ -448,7 +448,7 @@ describe("sealed signed-consent backup v9", () => {
   it("validates signed evidence, exact referenced form/file, and canonical counts", () => {
     const backup = signedConsentBackup();
 
-    expect(PRACTICE_EXPORT_FORMAT_VERSION).toBe(9);
+    expect(PRACTICE_EXPORT_FORMAT_VERSION).toBe(10);
     expect(practiceBackupContainsSealedConsentEvidence(backup)).toBe(true);
     expect(validatePracticeExportRestore(backup)).toEqual({
       valid: true,

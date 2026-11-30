@@ -39,6 +39,11 @@ describe("portal appointment list helpers", () => {
     ).toBe(false);
   });
 
+  it("groups future cancellations separately without calling them past visits", () => {
+    const cancelled={startTime:"2026-07-02T15:00:00Z",status:"cancelled"};
+    expect(splitPortalAppointments([cancelled],now)).toEqual({upcoming:[],past:[],cancelled:[cancelled]});
+  });
+
   it("splits and sorts upcoming appointments soonest first and history newest first", () => {
     const split = splitPortalAppointments(
       [

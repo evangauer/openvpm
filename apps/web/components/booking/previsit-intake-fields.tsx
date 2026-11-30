@@ -11,6 +11,7 @@ import { cn } from "@/lib/utils";
 
 export interface PrevisitIntakeFieldsProps {
   enabledFieldKeys: readonly PrevisitIntakeFieldKey[];
+  requiredFieldKeys?: readonly PrevisitIntakeFieldKey[];
   value: PrevisitIntake;
   onChange: Dispatch<SetStateAction<PrevisitIntake>>;
   disabled?: boolean;
@@ -20,6 +21,7 @@ export interface PrevisitIntakeFieldsProps {
 /** Controlled, client-facing pre-visit context fields. */
 export function PrevisitIntakeFields({
   enabledFieldKeys,
+  requiredFieldKeys = [],
   value,
   onChange,
   disabled = false,
@@ -36,7 +38,7 @@ export function PrevisitIntakeFields({
   const descriptionId = `${idPrefix}-description`;
 
   return (
-    <details
+    <details open={requiredFieldKeys.length > 0 ? true : undefined}
       className={cn(
         "rounded-xl border border-gray-200 bg-gray-50 p-4",
         className,
@@ -44,7 +46,7 @@ export function PrevisitIntakeFields({
     >
       <summary className="cursor-pointer text-sm font-semibold text-gray-900">
         Visit location and health details
-        <span className="ml-1 font-normal text-gray-500">(optional)</span>
+        <span className="ml-1 font-normal text-gray-500">{requiredFieldKeys.length ? "(includes required questions)" : "(optional)"}</span>
       </summary>
       <p id={descriptionId} className="mt-2 text-xs leading-5 text-gray-500">
         Share where the visit should happen and anything that would help the
@@ -61,7 +63,7 @@ export function PrevisitIntakeFields({
                 htmlFor={fieldId}
                 className="mb-1.5 block text-sm font-medium text-gray-700"
               >
-                {field.label}
+                {field.label}{requiredFieldKeys.includes(field.key) ? " (required)" : ""}
               </label>
               <textarea
                 id={fieldId}
@@ -75,6 +77,7 @@ export function PrevisitIntakeFields({
                   }));
                 }}
                 disabled={disabled}
+                required={requiredFieldKeys.includes(field.key)}
                 rows={2}
                 maxLength={PREVISIT_INTAKE_FIELD_MAX_LENGTH}
                 placeholder={field.placeholder}

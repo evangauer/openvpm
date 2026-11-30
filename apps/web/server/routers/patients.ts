@@ -1,3 +1,4 @@
+import { bookingIntakeSubmissions, ownerRequests } from "@openpims/db";
 import { z } from "zod";
 import {
   eq,
@@ -268,6 +269,8 @@ function mergeIdentitySnapshot(patient: MergePatientIdentity) {
 }
 
 type MergeBlockerCounts = {
+  bookingIntake: number;
+  ownerRequests: number;
   differentClient: number;
   sourceHasIncomingAliases: number;
   sourceWasPreviouslyMerged: number;
@@ -423,6 +426,7 @@ function mergeReasons(counts: MergeBlockerCounts): string[] {
   }
 
   const immutableTotal =
+    counts.bookingIntake + counts.ownerRequests +
     counts.weights +
     counts.allergies +
     counts.soapNotes +
@@ -497,6 +501,8 @@ async function analyzePatientMerge(
 
   const [row] = await db
     .select({
+      ownerRequests: sql<number>`(select count(*)::int from ${ownerRequests} where ${ownerRequests.practiceId} = ${practiceId} and ${ownerRequests.patientId} = ${mergeId})`,
+      bookingIntake: sql<number>`(select count(*)::int from ${bookingIntakeSubmissions} where ${bookingIntakeSubmissions.practiceId} = ${practiceId} and ${bookingIntakeSubmissions.patientId} = ${mergeId})`,
       sourceHasIncomingAliases: sql<number>`(
         select count(*)::int from ${patientMergeEvents}
         where ${patientMergeEvents.practiceId} = ${practiceId}
@@ -622,6 +628,8 @@ async function analyzePatientMerge(
     });
   }
   const blockerCounts: MergeBlockerCounts = {
+    bookingIntake: countValue(row.bookingIntake),
+    ownerRequests: countValue(row.ownerRequests),
     differentClient: keepPatient.clientId === mergePatient.clientId ? 0 : 1,
     sourceHasIncomingAliases: countValue(row.sourceHasIncomingAliases),
     sourceWasPreviouslyMerged: countValue(row.sourceWasPreviouslyMerged),

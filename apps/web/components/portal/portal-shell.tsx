@@ -83,7 +83,7 @@ export function PortalShell({ children }: { children: ReactNode }) {
               type="button"
               onClick={signOut}
               disabled={signingOut}
-              className="shrink-0 text-sm font-medium text-gray-500 hover:text-gray-800 disabled:opacity-60"
+              className="min-h-11 shrink-0 px-1 text-sm font-medium text-gray-500 hover:text-gray-800 disabled:opacity-60"
             >
               {signingOut ? "Signing out…" : "Sign out"}
             </button>

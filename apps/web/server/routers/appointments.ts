@@ -1,3 +1,4 @@
+import { lockOwnerRequest, acceptOwnerRequest, assertOwnerRequestReplay } from "@/lib/portal/owner-requests";
 import { z } from "zod";
 import {
   eq,
@@ -17,6 +18,7 @@ import { createRouter, protectedProcedure, requireRole } from "../trpc";
 import type { Database } from "@openpims/db/client";
 import {
   appointments,
+  bookingIntakeSubmissions,
   appointmentTypes,
   patients,
   clients,
@@ -99,7 +101,7 @@ const appointmentNotesInput = z
   .optional()
   .transform((value) => value || undefined);
 const appointmentStatusInput = z.enum(appointmentStatusValues);
-const confirmationContactMethodInput = z.enum(["phone", "email"]);
+const confirmationContactMethodInput = z.enum(["phone", "email", "portal"]);
 const appointmentRangeInput = z
   .string()
   .refine(
@@ -154,6 +156,8 @@ const createAppointmentInput = z
 const rescheduleAppointmentInput = z
   .object({
     id: z.string().guid(),
+    ownerRequestId: z.string().guid().optional(),
+    ownerDecisionNote: z.string().trim().min(5).max(2000).optional(),
     startTime: appointmentDateTimeInput,
     endTime: appointmentDateTimeInput,
     doctorId: z.string().guid().nullable().optional(),
@@ -532,6 +536,27 @@ async function fetchOverlapping(
 }
 
 export const appointmentsRouter = createRouter({
+  getIntake: protectedProcedure.input(z.object({ appointmentId: z.string().uuid(), patientId: z.string().uuid() })).query(async ({ ctx, input }) => {
+    const [row] = await ctx.db.select({ submission: bookingIntakeSubmissions, reviewerName: users.name, patientName: patients.name, startTime: appointments.startTime, reason: bookingIntakeSubmissions.ownerReason })
+      .from(bookingIntakeSubmissions)
+      .innerJoin(appointments, and(eq(appointments.id, bookingIntakeSubmissions.appointmentId), eq(appointments.practiceId, ctx.practiceId), eq(appointments.patientId, input.patientId), isNull(appointments.deletedAt)))
+      .innerJoin(patients, and(eq(patients.id, bookingIntakeSubmissions.patientId), eq(patients.practiceId, ctx.practiceId), isNull(patients.deletedAt)))
+      .leftJoin(users, and(eq(users.id, bookingIntakeSubmissions.reviewedBy), eq(users.practiceId, ctx.practiceId)))
+      .where(and(eq(bookingIntakeSubmissions.practiceId, ctx.practiceId), eq(bookingIntakeSubmissions.appointmentId, input.appointmentId), eq(bookingIntakeSubmissions.patientId, input.patientId))).limit(1);
+    return row ?? null;
+  }),
+  reviewIntake: protectedProcedure.use(requireRole("admin", "veterinarian"))
+    .input(z.object({ appointmentId: z.string().uuid(), patientId: z.string().uuid(), submissionId: z.string().uuid() }))
+    .mutation(async ({ ctx, input }) => {
+      const [appointment] = await ctx.db.select({ id: appointments.id }).from(appointments)
+        .where(and(eq(appointments.id, input.appointmentId), eq(appointments.patientId, input.patientId), eq(appointments.practiceId, ctx.practiceId), isNull(appointments.deletedAt))).limit(1);
+      if (!appointment) throw new TRPCError({ code: "NOT_FOUND", message: "Visit not found." });
+      const [reviewed] = await ctx.db.update(bookingIntakeSubmissions).set({ reviewedAt: new Date(), reviewedBy: ctx.user.id })
+        .where(and(eq(bookingIntakeSubmissions.id, input.submissionId), eq(bookingIntakeSubmissions.practiceId, ctx.practiceId), eq(bookingIntakeSubmissions.appointmentId, input.appointmentId), eq(bookingIntakeSubmissions.patientId, input.patientId), isNull(bookingIntakeSubmissions.reviewedAt))).returning();
+      if (!reviewed) throw new TRPCError({ code: "CONFLICT", message: "Intake was already reviewed or is unavailable. Reload the visit." });
+      return reviewed;
+    }),
+
   list: protectedProcedure
     .input(listAppointmentsInput)
     .query(async ({ ctx, input }) => {
@@ -1042,11 +1067,14 @@ export const appointmentsRouter = createRouter({
       z.object({
         id: z.string().guid(),
         status: appointmentStatusInput,
+        ownerRequestId: z.string().guid().optional(),
+    ownerDecisionNote: z.string().trim().min(5).max(2000).optional(),
         confirmationContactMethod: confirmationContactMethodInput.optional(),
       }),
     )
     .mutation(async ({ ctx, input }) => {
-      const { current, appt } = await ctx.db.transaction(async (tx) => {
+      if (input.ownerRequestId && input.status !== "cancelled") throw new TRPCError({code:"BAD_REQUEST",message:"This owner request can only approve a cancellation."});
+      const { current, appt, replayed } = await ctx.db.transaction(async (tx) => {
         await takeAppointmentSchedulingLock(
           tx as unknown as Database,
           ctx.practiceId,
@@ -1112,6 +1140,13 @@ export const appointmentsRouter = createRouter({
             code: "NOT_FOUND",
             message: "Appointment not found",
           });
+        }
+        const decisionNote = input.ownerDecisionNote || "Clinic approved the cancellation request.";
+        const request = input.ownerRequestId ? await lockOwnerRequest(tx,ctx.practiceId,input.ownerRequestId,{...current,kind:"cancel"}) : null;
+        if (request?.state === "accepted") {
+          assertOwnerRequestReplay(request,{status:"cancelled",note:decisionNote});
+          const [appt] = await tx.select().from(appointments).where(and(eq(appointments.id,current.id),eq(appointments.practiceId,ctx.practiceId)));
+          return {current,appt:appt!,replayed:true};
         }
         if (input.status === "checked_out") {
           throw new TRPCError({
@@ -1190,7 +1225,7 @@ export const appointmentsRouter = createRouter({
         let confirmationRecord:
           | {
               clientId: string;
-              channel: "phone" | "email";
+              channel: "phone" | "email" | "portal";
               content: string;
               dedupeKey: string;
             }
@@ -1200,7 +1235,7 @@ export const appointmentsRouter = createRouter({
             throw new TRPCError({
               code: "PRECONDITION_FAILED",
               message:
-                "Contact the client and record phone or email confirmation before confirming this appointment.",
+                "Contact the client and record phone, email or portal confirmation before confirming this appointment.",
             });
           }
           if (!current.clientId) {
@@ -1236,7 +1271,7 @@ export const appointmentsRouter = createRouter({
             input.confirmationContactMethod === "phone"
               ? client.phone?.trim()
               : client.email?.trim();
-          if (!contactAddress) {
+          if (input.confirmationContactMethod !== "portal" && !contactAddress) {
             throw new TRPCError({
               code: "PRECONDITION_FAILED",
               message:
@@ -1332,9 +1367,10 @@ export const appointmentsRouter = createRouter({
               ),
             );
         }
-        return { current, appt };
+        if (request) await acceptOwnerRequest(tx,request,ctx.user.id,decisionNote,{decisionInput:{status:"cancelled",note:decisionNote},targetUpdatedAt:appt.updatedAt.toISOString()});
+        return { current, appt, replayed:false };
       });
-      if (appt.status === "checked_in") {
+      if (!replayed && appt.status === "checked_in") {
         await dispatchAppointmentWebhookAfterCommit(
           ctx,
           ctx.practiceId,
@@ -1356,7 +1392,7 @@ export const appointmentsRouter = createRouter({
           },
         );
       }
-      if (appt.status === "cancelled") {
+      if (!replayed && appt.status === "cancelled") {
         await dispatchAppointmentWebhookAfterCommit(
           ctx,
           ctx.practiceId,
@@ -1717,7 +1753,8 @@ export const appointmentsRouter = createRouter({
   reschedule: protectedProcedure
     .use(requireRole("admin", "veterinarian", "front_desk"))
     .input(rescheduleAppointmentInput)
-    .mutation(async ({ ctx, input }) => {
+    .mutation(async ({ ctx, input }) => ctx.db.transaction(async tx => {
+      const txCtx = {...ctx,db:tx as unknown as Database};
       const startTime = new Date(input.startTime);
       const endTime = new Date(input.endTime);
       if (endTime <= startTime) {
@@ -1727,10 +1764,11 @@ export const appointmentsRouter = createRouter({
         });
       }
 
-      await takeAppointmentSchedulingLock(ctx.db, ctx.practiceId);
-      const [current] = await ctx.db
+      await takeAppointmentSchedulingLock(txCtx.db, ctx.practiceId);
+      const [current] = await tx
         .select({
           id: appointments.id,
+          updatedAt: appointments.updatedAt,
           status: appointments.status,
           startTime: appointments.startTime,
           endTime: appointments.endTime,
@@ -1759,12 +1797,20 @@ export const appointmentsRouter = createRouter({
             isNull(appointments.deletedAt),
           ),
         )
-        .limit(1);
+        .for("update",{of:appointments});
       if (!current) {
         throw new TRPCError({
           code: "NOT_FOUND",
           message: "Appointment not found",
         });
+      }
+      const decisionNote = input.ownerDecisionNote || "Clinic approved the appointment change.";
+      const decisionInput = {note:decisionNote,startTime:input.startTime,endTime:input.endTime,doctorId:input.doctorId === undefined ? "__unchanged__" : input.doctorId,roomId:input.roomId === undefined ? "__unchanged__" : input.roomId,locationId:input.locationId === undefined ? "__unchanged__" : input.locationId};
+      const request = input.ownerRequestId ? await lockOwnerRequest(tx,ctx.practiceId,input.ownerRequestId,{...current,kind:"reschedule"}) : null;
+      if (request?.state === "accepted") {
+        assertOwnerRequestReplay(request,decisionInput);
+        const [updated] = await tx.select().from(appointments).where(and(eq(appointments.id,current.id),eq(appointments.practiceId,ctx.practiceId)));
+        return {...updated!,confirmationRequired:request.result?.confirmationRequired ?? false};
       }
       if (current.status !== "scheduled" && current.status !== "confirmed") {
         throw new TRPCError({
@@ -1778,7 +1824,7 @@ export const appointmentsRouter = createRouter({
       const doctorId =
         input.doctorId === undefined ? current.doctorId : input.doctorId;
       const roomId = input.roomId === undefined ? current.roomId : input.roomId;
-      const locationId = await appointmentLocationOrThrow(ctx, {
+      const locationId = await appointmentLocationOrThrow(txCtx, {
         locationId:
           input.locationId === undefined
             ? current.locationId
@@ -1793,7 +1839,7 @@ export const appointmentsRouter = createRouter({
         input.locationId !== undefined && current.locationId !== locationId;
       const confirmationRequired =
         current.status === "confirmed" && (timeChanged || locationChanged);
-      await assertAppointmentTargets(ctx, {
+      await assertAppointmentTargets(txCtx, {
         doctorId: input.doctorId,
         roomId: input.roomId,
       });
@@ -1810,7 +1856,7 @@ export const appointmentsRouter = createRouter({
       }
 
       const existing = await fetchOverlapping(
-        ctx.db,
+        txCtx.db,
         ctx.practiceId,
         startTime,
         endTime,
@@ -1830,7 +1876,7 @@ export const appointmentsRouter = createRouter({
       const message = conflictMessage(result);
       if (message) throw new TRPCError({ code: "CONFLICT", message });
 
-      const [updated] = await ctx.db
+      const [updated] = await tx
         .update(appointments)
         .set({
           startTime,
@@ -1857,6 +1903,7 @@ export const appointmentsRouter = createRouter({
             "Appointment changed while rescheduling. Refresh and try again.",
         });
       }
+      if (request) await acceptOwnerRequest(tx,request,ctx.user.id,decisionNote,{decisionInput,confirmationRequired,targetUpdatedAt:updated.updatedAt.toISOString()});
       await dispatchAppointmentWebhookAfterCommit(
         ctx,
         ctx.practiceId,
@@ -1879,7 +1926,7 @@ export const appointmentsRouter = createRouter({
         },
       );
       return { ...updated, confirmationRequired };
-    }),
+    })),
 
   /** Open slots on a given date for a doctor and/or room. */
   availableSlots: protectedProcedure

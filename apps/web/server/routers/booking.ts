@@ -1,3 +1,6 @@
+import { bookingIntakeSubmissions } from "@openpims/db";
+import { bookingIntakeAnswers } from "@/lib/booking/request-policy";
+import { validateBookingIntake, assertBookingType, assertBookingSlot } from "@/lib/booking/request-policy";
 import { z } from "zod";
 import { eq, and, isNull, sql, not, inArray, lt, gt, asc } from "drizzle-orm";
 import { TRPCError } from "@trpc/server";
@@ -355,6 +358,7 @@ export const bookingRouter = createRouter({
         leadTimeMinutes: config.leadTimeMinutes,
         bookingWindowDays: config.bookingWindowDays,
         intakeFieldKeys: config.intakeFieldKeys,
+        requiredIntakeFieldKeys: config.requiredIntakeFieldKeys ?? [],
         types,
         locations: bookingLocations,
       };
@@ -505,8 +509,13 @@ export const bookingRouter = createRouter({
         ...BOOK_SLUG_RATE_LIMIT,
       });
 
+      const initialPage = await getLivePage(ctx.db, input.slug);
+      await takeAppointmentSchedulingLock(ctx.db, initialPage.practice.id);
+      await ctx.db.select({ bookingPolicyLock: bookingPages.id }).from(bookingPages).where(eq(bookingPages.id, initialPage.page.id)).for("share");
       const { practice, config } = await getLivePage(ctx.db, input.slug);
       assertBookingBillingAccess(practice);
+      assertBookingType(config, input.typeId);
+      validateBookingIntake(config, input.reason, input.intake);
 
       const enabledIntake = input.intake
         ? filterPrevisitIntakeByFieldKeys(input.intake, config.intakeFieldKeys)
@@ -543,8 +552,6 @@ export const bookingRouter = createRouter({
       // Public and portal requests for one practice share a transaction lock,
       // so neither path can pass the conflict check concurrently. Take it
       // before the type row lock to keep request lock ordering consistent.
-      await takeAppointmentSchedulingLock(ctx.db, practice.id);
-
       const location = await resolveAppointmentLocation(ctx.db, {
         practiceId: practice.id,
         locationId: input.locationId,
@@ -612,6 +619,7 @@ export const bookingRouter = createRouter({
         practice.timezone,
       );
       const slotEnd = new Date(slotStart.getTime() + durationMinutes * 60_000);
+      assertBookingSlot(config, input.date, practice.timezone, { startTime: slotStart, endTime: slotEnd });
 
       if (slotStart < window.dayStart || slotEnd > window.dayEnd) {
         throw new TRPCError({
@@ -761,6 +769,11 @@ export const bookingRouter = createRouter({
           notes: appointmentNote,
         })
         .returning();
+      await ctx.db.insert(bookingIntakeSubmissions).values({
+        ownerReason: input.reason.trim(),
+        practiceId: practice.id, clientId: clientId, patientId: patientId, appointmentId: appt!.id,
+        channel: "public", answers: bookingIntakeAnswers(config, input.intake),
+      });
       await recordActivationAfterAppointmentCreated(
         ctx.db,
         practice.id,

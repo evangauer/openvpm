@@ -79,7 +79,7 @@ export default function PortalHomePage() {
                       {pet.breed || pet.species}
                     </p>
                     <p className="text-xs text-gray-400 mt-1">
-                      {calculatePortalAge(pet.dob)}
+                      {pet.dob ? calculatePortalAge(pet.dob) : "Birth date not recorded"}
                     </p>
                   </div>
                 </div>

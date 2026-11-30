@@ -101,7 +101,7 @@ type AppointmentStatus =
   | "no_show"
   | "cancelled";
 
-type ConfirmationContactMethod = "phone" | "email";
+type ConfirmationContactMethod = "phone" | "email" | "portal";
 
 type RecurrenceFrequency = "weekly" | "monthly" | "annual";
 
@@ -1646,6 +1646,12 @@ function AppointmentDetailPopover({
                       </span>
                     ) : null}
                   </span>
+                </label>
+                <label className="flex items-start gap-2 rounded-md border border-border p-2.5 text-sm has-[:checked]:border-teal-500">
+                  <input type="radio" name={`${dialogTitleId}-confirmation-method`} value="portal"
+                    checked={confirmationContactMethod === "portal"}
+                    onChange={() => setConfirmationContactMethod("portal")} className="mt-0.5 h-4 w-4" />
+                  <span>Portal<span className="block text-xs text-muted-foreground">Staff records agreement received in the owner conversation.</span></span>
                 </label>
               </div>
             </fieldset>
