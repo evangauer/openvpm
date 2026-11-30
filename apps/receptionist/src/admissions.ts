@@ -48,6 +48,10 @@ export class AdmissionJournal {
       if (existing) {
         const expected = { action: "admit", ...call, workerId: this.workerId, admissionToken: existing.admissionToken };
         if (!isDeepStrictEqual(existing, expected)) throw new Error("Admission identity mismatch");
+        // Visibility does not establish durability: a previous rename may
+        // have succeeded while its directory sync failed. Retry the barrier
+        // before this proof can authorize any remote admission request.
+        await this.syncDirectory();
         return { request: existing, reused: true };
       }
       const parsed = internalRequestSchema.parse({ action: "admit", ...call, workerId: this.workerId, admissionToken: randomBytes(32).toString("hex") });

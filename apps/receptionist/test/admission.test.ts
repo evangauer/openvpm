@@ -141,6 +141,41 @@ describe("admission ownership and shutdown", () => {
     expect(f.provider.hangup).not.toHaveBeenCalled();
   });
 
+  it("requires a successful directory sync before reusing a proof left visible by a failed sync", async () => {
+    // Inject only the durability barrier failure, leaving the real file write
+    // and rename intact. Exercise admission dispatch, not just the helper.
+    const prototype = AdmissionJournal.prototype as unknown as { syncDirectory(): Promise<void> };
+    const realSync = prototype.syncDirectory;
+    let syncAttempts = 0;
+    let durable = false;
+    const sync = vi.spyOn(prototype, "syncDirectory").mockImplementation(async function (this: typeof prototype) {
+      if (++syncAttempts <= 2) throw new Error("Synthetic directory sync failure");
+      await realSync.call(this);
+      durable = true;
+    });
+    cleanup.push(async () => { sync.mockRestore(); });
+    let syncsAtDispatch = 0;
+    const request = vi.fn(async (_request: InternalRequest): Promise<InternalResponse> => {
+      expect(durable).toBe(true);
+      syncsAtDispatch = syncAttempts;
+      return { status: "duplicate" };
+    });
+    const f = await fixture({ request });
+    await expect(f.supervisor.receive(call)).rejects.toThrow("Call unavailable");
+    const journal = new AdmissionJournal(f.directory, f.supervisor.workerId);
+    const [visibleProof] = await journal.pending();
+    expect(visibleProof).toBeDefined();
+    await expect(f.supervisor.receive(call)).rejects.toThrow("Call unavailable");
+    expect(syncAttempts).toBe(2);
+    expect(request).not.toHaveBeenCalled();
+    expect(f.provider.connect).not.toHaveBeenCalled();
+    expect(f.provider.hangup).not.toHaveBeenCalled();
+    expect(await f.supervisor.receive(call)).toBe("duplicate");
+    expect(syncsAtDispatch).toBe(3);
+    expect(request).toHaveBeenCalledExactlyOnceWith(visibleProof);
+    expect(await journal.pending()).toEqual([]);
+  });
+
   it("keeps a pending transferred outcome safe when reconciling a retained journal", async () => {
     const client: OpenVpmClient = { request: vi.fn(async (request: InternalRequest): Promise<InternalResponse> => request.action === "admit"
       ? { status: "admission_recovery", callId, leaseToken: request.admissionToken, startedAt: new Date().toISOString(), maxCallSeconds: 60 }
