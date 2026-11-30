@@ -20,11 +20,15 @@ describe("saved build progress", () => {
   it("parses what was saved and rejects anything else", () => {
     const saved = {
       state,
-      scene: "visit",
+      scene: "story",
       savedAt: "2026-11-05T18:00:00.000Z",
       disclosureVersion: "build-v2",
     };
     expect(parseBuildProgress(saved)).toEqual(saved);
+    // A build saved in the earlier walkthrough resumes at the matching scene.
+    expect(parseBuildProgress({ ...saved, scene: "visit" })).toEqual(saved);
+    const { currentSystem: _asked, ...unasked } = state;
+    expect(parseBuildProgress({ ...saved, state: unasked })?.state).toEqual(unasked);
     expect(parseBuildProgress({ ...saved, scene: "nowhere" })).toBeNull();
     expect(parseBuildProgress({ ...saved, disclosureVersion: "demo-v2" })).toBeNull();
     expect(parseBuildProgress({ ...saved, state: { ...state, brandColor: "green" } })).toBeNull();

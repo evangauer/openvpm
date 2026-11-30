@@ -9,12 +9,13 @@ import {
   CLOUD_LOCATION_UNIT_PRICE_MONTHLY_USD,
   TRIAL_DAYS,
 } from "@/lib/billing/plans";
+import { clinicLookupEnabled } from "@/lib/build/clinic-lookup";
 import { newSubscriptionBillingAccount } from "@/lib/billing/stripe-accounts";
 
 export const metadata: Metadata = {
   title: "Build your clinic - OpenVPM",
   description:
-    "See OpenVPM with your clinic's name, colors, and services before you start your free trial.",
+    "See a day at your clinic on OpenVPM, in your name and colors, before you start your free trial.",
 };
 
 // Reads hosted billing configuration at request time, like registration.
@@ -39,6 +40,7 @@ export default function StartPage() {
         annualPriceUsd={
           annualAvailable ? CLOUD_LOCATION_UNIT_PRICE_ANNUAL_USD : null
         }
+        clinicLookup={clinicLookupEnabled()}
       />
     </Suspense>
   );

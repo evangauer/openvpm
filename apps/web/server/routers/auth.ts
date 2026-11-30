@@ -385,7 +385,7 @@ export const authRouter = createRouter({
         practiceSettings.buildFlow = {
           version: 1,
           practiceType: input.build.practiceType,
-          currentSystem: input.build.currentSystem,
+          currentSystem: input.build.currentSystem ?? null,
           serviceCount: input.build.services.length,
           completedAt: registeredAt,
         };

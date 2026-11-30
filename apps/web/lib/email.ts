@@ -1340,7 +1340,7 @@ export async function sendBuildFollowupEmail(data: {
     clinicName: data.state.clinicName.trim() || "Your clinic",
     brandColor: data.state.brandColor,
     currentSystem:
-      system === "paper" || system === "other"
+      !system || system === "paper" || system === "other"
         ? null
         : BUILD_SYSTEM_LABELS[system],
     senderName: sender.name,

@@ -3,7 +3,11 @@ import { z } from "zod";
 import { db } from "@openpims/db/client";
 import { withSystem } from "@/lib/tenant-db";
 import { insertFunnelEvent } from "@/lib/funnel-events-server";
-import { BUILD_SCENES, BUILD_SYSTEMS } from "@/lib/build/catalog";
+import {
+  BUILD_SCENES,
+  BUILD_STORY_CHAPTERS,
+  BUILD_SYSTEMS,
+} from "@/lib/build/catalog";
 import { rateLimit, rateLimitResponseHeaders } from "@/lib/rate-limit";
 import { clientIpFromRequest } from "@/lib/request-ip";
 import {
@@ -30,6 +34,7 @@ const ALLOWED_PROP_KEYS = new Set([
   "goal",
   "step",
   "scene",
+  "chapter",
   "system",
   "ms",
   "services",
@@ -74,6 +79,9 @@ const ALLOWED_ONBOARDING_STEPS = new Set([
   "first_action",
 ]);
 const ALLOWED_BUILD_SCENES: ReadonlySet<string> = new Set(BUILD_SCENES);
+const ALLOWED_BUILD_CHAPTERS: ReadonlySet<string> = new Set(
+  BUILD_STORY_CHAPTERS,
+);
 const ALLOWED_BUILD_SYSTEMS: ReadonlySet<string> = new Set(BUILD_SYSTEMS);
 /** Time on a scene, capped so one idle tab can't skew the averages. */
 const BUILD_SCENE_MS_MAX = 60 * 60 * 1000;
@@ -111,6 +119,7 @@ const eventSchema = z
       "first_action_selected",
       "build_scene_viewed",
       "build_scene_completed",
+      "build_chapter_viewed",
       "build_gate_submitted",
     ]),
     source: z
@@ -179,6 +188,9 @@ function cleanProps(
       }
       if (key === "scene") {
         return typeof value === "string" && ALLOWED_BUILD_SCENES.has(value);
+      }
+      if (key === "chapter") {
+        return typeof value === "string" && ALLOWED_BUILD_CHAPTERS.has(value);
       }
       if (key === "system") {
         return typeof value === "string" && ALLOWED_BUILD_SYSTEMS.has(value);
