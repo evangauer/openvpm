@@ -37,7 +37,35 @@ export const BUILD_SYSTEM_LABELS: Record<BuildSystem, string> = {
 };
 
 /** Scenes in order. Ids are tracked, so treat them as a stable contract. */
-export const BUILD_SCENES = [
+export const BUILD_SCENES = ["welcome", "brand", "story", "gate"] as const;
+export type BuildScene = (typeof BUILD_SCENES)[number];
+
+export const BUILD_SCENE_LABELS: Record<BuildScene, string> = {
+  welcome: "Welcome",
+  brand: "Make it yours",
+  story: "A day at your clinic",
+  gate: "Start",
+};
+
+/** The clinic day the story scene plays. Ids are tracked like scene ids. */
+export const BUILD_STORY_CHAPTERS = ["book", "remind", "visit", "paid"] as const;
+export type BuildStoryChapter = (typeof BUILD_STORY_CHAPTERS)[number];
+
+/**
+ * Scene ids from the earlier nine-step walkthrough. Saved progress, resume
+ * links, and browsers that still hold an older draft use them, so each maps
+ * to the scene that covers the same ground now.
+ */
+const BUILD_LEGACY_SCENES: Record<string, BuildScene> = {
+  practice: "welcome",
+  services: "brand",
+  book: "story",
+  remind: "story",
+  visit: "story",
+  paid: "story",
+  records: "story",
+};
+const BUILD_LEGACY_SCENE_ORDER = [
   "practice",
   "brand",
   "services",
@@ -48,19 +76,20 @@ export const BUILD_SCENES = [
   "records",
   "gate",
 ] as const;
-export type BuildScene = (typeof BUILD_SCENES)[number];
 
-export const BUILD_SCENE_LABELS: Record<BuildScene, string> = {
-  practice: "Your practice",
-  brand: "Your brand",
-  services: "Services",
-  book: "Booking",
-  remind: "Reminders",
-  visit: "The visit",
-  paid: "Payments",
-  records: "Your records",
-  gate: "Start",
-};
+/**
+ * The current scene for a stored value: a scene id, an id from the earlier
+ * walkthrough, or the numeric position older browser drafts kept.
+ */
+export function buildSceneFor(value: unknown): BuildScene | null {
+  const id =
+    typeof value === "number" && Number.isInteger(value)
+      ? BUILD_LEGACY_SCENE_ORDER[value]
+      : value;
+  if (typeof id !== "string") return null;
+  if ((BUILD_SCENES as readonly string[]).includes(id)) return id as BuildScene;
+  return Object.hasOwn(BUILD_LEGACY_SCENES, id) ? BUILD_LEGACY_SCENES[id]! : null;
+}
 
 export interface BuildService {
   name: string;
@@ -261,7 +290,8 @@ export const BUILD_SERVICE_PRICE_MAX = 100_000;
 export const buildDraftSchema = z
   .object({
     practiceType: z.enum(BUILD_PRACTICE_TYPES),
-    currentSystem: z.enum(BUILD_SYSTEMS),
+    /** Asked during setup now, so only earlier drafts carry it. */
+    currentSystem: z.enum(BUILD_SYSTEMS).optional(),
     brandColor: z.string().regex(/^#[0-9a-fA-F]{6}$/),
     services: z
       .array(
@@ -277,11 +307,14 @@ export const buildDraftSchema = z
   .strict();
 export type BuildDraft = z.infer<typeof buildDraftSchema>;
 
-/** The guided-setup goal implied by where the clinic is coming from. */
+/**
+ * The guided-setup goal implied by where the clinic is coming from. A clinic
+ * that has not said starts with a visit and can choose to import in setup.
+ */
 export function buildFirstGoal(
-  system: BuildSystem,
+  system: BuildSystem | undefined,
 ): "import_records" | "run_visit" {
-  return system === "paper" || system === "other"
+  return !system || system === "paper" || system === "other"
     ? "run_visit"
     : "import_records";
 }
@@ -315,7 +348,7 @@ export const BUILD_SAVE_DISCLOSURE_TEXT =
 export const buildSavedStateSchema = z
   .object({
     practiceType: z.enum(BUILD_PRACTICE_TYPES),
-    currentSystem: z.enum(BUILD_SYSTEMS),
+    currentSystem: z.enum(BUILD_SYSTEMS).optional(),
     clinicName: z.string().trim().max(120),
     brandColor: z.string().regex(/^#[0-9a-fA-F]{6}$/),
     services: z

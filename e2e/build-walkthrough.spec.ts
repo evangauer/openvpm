@@ -23,7 +23,7 @@ test.describe("Hosted build walkthrough regressions", () => {
     await annual.click();
     await expect(annual).toHaveAttribute("aria-checked", "true");
     await page.getByRole("button", { name: "Back", exact: true }).click();
-    await page.getByRole("button", { name: "See my clinic", exact: true }).click();
+    await page.getByRole("button", { name: "Start my free trial", exact: true }).click();
     await expect(annual).toHaveAttribute("aria-checked", "true");
     await page.reload();
     await expect(annual).toHaveAttribute("aria-checked", "true");

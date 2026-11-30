@@ -33,6 +33,7 @@ export const FUNNEL_EVENTS = {
   firstActionSelected: "first_action_selected",
   buildSceneViewed: "build_scene_viewed",
   buildSceneCompleted: "build_scene_completed",
+  buildChapterViewed: "build_chapter_viewed",
   buildGateSubmitted: "build_gate_submitted",
 } as const;
 

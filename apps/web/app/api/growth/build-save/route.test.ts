@@ -18,7 +18,7 @@ const { POST } = await import("./route");
 const body = {
   email: " Dr.Ray@HarborView.test ",
   anonymousId: "11111111-1111-4111-8111-111111111111",
-  scene: "services",
+  scene: "brand",
   disclosureVersion: "build-v2",
   state: {
     practiceType: "companion",
@@ -51,12 +51,20 @@ describe("POST /api/growth/build-save", () => {
       expect.objectContaining({
         email: "dr.ray@harborview.test",
         anonymousId: body.anonymousId,
-        scene: "services",
+        scene: "brand",
         state: body.state,
       }),
     );
     expect(mocks.rateLimit).toHaveBeenCalledWith(
       expect.objectContaining({ key: "build-save:email:dr.ray@harborview.test" }),
+    );
+  });
+
+  it("files a save from a tab on the earlier walkthrough under the matching scene", async () => {
+    expect((await POST(post({ ...body, scene: "remind" }))).status).toBe(200);
+    expect(mocks.saveBuildProgress).toHaveBeenCalledWith(
+      {},
+      expect.objectContaining({ scene: "story" }),
     );
   });
 

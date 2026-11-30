@@ -1,6 +1,14 @@
 "use client";
 
-import { useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import {
+  createContext,
+  useContext,
+  useLayoutEffect,
+  useRef,
+  useState,
+  type ReactNode,
+  type RefObject,
+} from "react";
 import { AnimatePresence, motion } from "motion/react";
 import {
   BarChart3,
@@ -12,6 +20,7 @@ import {
   LayoutDashboard,
   Lock,
   MessageSquare,
+  MousePointer2,
   PawPrint,
   Receipt,
   Signal,
@@ -35,14 +44,56 @@ const MODULE_ICONS: Record<string, LucideIcon> = {
 };
 
 /**
- * Every scene draws on the same fixed canvas, scaled to fit its column, so
- * windows, phones, and cards keep the same size from scene to scene.
+ * Every scene draws on the same fixed canvas, scaled to fill its column, so
+ * windows, phones, and cards keep their proportions from scene to scene and
+ * grow with the screen.
  */
 export const CANVAS_WIDTH = 640;
 const DEVICE_HEIGHT = 340;
-const FOOTER_HEIGHT = 64;
-const CANVAS_GAP = 16;
-const CANVAS_HEIGHT = DEVICE_HEIGHT + CANVAS_GAP + FOOTER_HEIGHT;
+const LABEL_HEIGHT = 32;
+const CANVAS_HEIGHT = LABEL_HEIGHT + DEVICE_HEIGHT;
+/** The frame around the canvas: its padding on each side. */
+const STAGE_PADDING = 20;
+const STAGE_PADDING_NARROW = 12;
+
+/**
+ * The room a scene's picture has to draw in. The walkthrough measures the
+ * picture's column; a null height means the column grows with its content
+ * (phones), so only the width limits the picture.
+ */
+export interface StageRoom {
+  width: number;
+  height: number | null;
+  /** How far the canvas may grow past its drawn size. */
+  maxScale: number;
+}
+
+const StageRoomContext = createContext<StageRoom | null>(null);
+export const StageRoomProvider = StageRoomContext.Provider;
+
+/** Measures an element for `StageRoomProvider`. */
+export function useStageRoom<T extends HTMLElement>(): [
+  RefObject<T | null>,
+  { width: number; height: number },
+] {
+  const ref = useRef<T>(null);
+  const [size, setSize] = useState({ width: 0, height: 0 });
+  useLayoutEffect(() => {
+    const node = ref.current;
+    if (!node) return;
+    const measure = () =>
+      setSize((prev) =>
+        prev.width === node.clientWidth && prev.height === node.clientHeight
+          ? prev
+          : { width: node.clientWidth, height: node.clientHeight },
+      );
+    measure();
+    const observer = new ResizeObserver(measure);
+    observer.observe(node);
+    return () => observer.disconnect();
+  }, []);
+  return [ref, size];
+}
 
 /** Widths that fit a window and a phone side by side on the canvas. */
 export const WINDOW_WIDTH = 424;
@@ -98,80 +149,216 @@ export function ClinicMark({
   );
 }
 
-function ScaledCanvas({ children }: { children: ReactNode }) {
-  const outer = useRef<HTMLDivElement>(null);
-  const [scale, setScale] = useState(1);
+/**
+ * Someone using the product in a scene: a staff member's mouse or a client's
+ * finger, labeled with who it is.
+ */
+export interface StagePointerSpec {
+  id: string;
+  /** Who is clicking, shown beside the pointer. */
+  who: string;
+  kind: "mouse" | "touch";
+  /** The `data-point` it rests on; null while it is out of the picture. */
+  at: string | null;
+  /** How many times it has clicked so far. */
+  clicks: number;
+}
+
+const POINTER_TRAVEL = { duration: 0.45, ease: [0.22, 1, 0.36, 1] as const };
+
+function StagePointer({
+  canvas,
+  spec,
+}: {
+  canvas: RefObject<HTMLDivElement | null>;
+  spec: StagePointerSpec;
+}) {
+  const [spot, setSpot] = useState<{ x: number; y: number } | null>(null);
   useLayoutEffect(() => {
-    const node = outer.current;
-    if (!node) return;
-    const measure = () =>
-      setScale(Math.min(1, node.clientWidth / CANVAS_WIDTH) || 1);
-    measure();
-    const observer = new ResizeObserver(measure);
-    observer.observe(node);
-    return () => observer.disconnect();
-  }, []);
+    const root = canvas.current;
+    const target = spec.at
+      ? root?.querySelector<HTMLElement>(`[data-point="${spec.at}"]`)
+      : null;
+    if (!root || !target) {
+      setSpot(null);
+      return;
+    }
+    // Both boxes are measured scaled; the pointer is placed on the unscaled
+    // canvas, resting toward a control's lower right so its label stays readable.
+    const frame = root.getBoundingClientRect();
+    const box = target.getBoundingClientRect();
+    const scale = frame.width / CANVAS_WIDTH || 1;
+    // Small targets are covered either way; aim for their middle.
+    const [fx, fy] =
+      box.width / scale < 40
+        ? [0.5, 0.5]
+        : spec.kind === "mouse"
+          ? [0.62, 0.6]
+          : [0.8, 0.62];
+    setSpot({
+      x: (box.left - frame.left + box.width * fx) / scale,
+      y: (box.top - frame.top + box.height * fy) / scale,
+    });
+  }, [canvas, spec.at, spec.kind]);
+
+  const mouse = spec.kind === "mouse";
+  const color = mouse ? "var(--b)" : "#0f172a";
   return (
-    <div
-      ref={outer}
-      className="relative w-full"
-      style={{ height: CANVAS_HEIGHT * scale }}
-    >
-      <div
-        className="absolute left-1/2 top-0 origin-top"
-        style={{
-          width: CANVAS_WIDTH,
-          height: CANVAS_HEIGHT,
-          transform: `translateX(-50%) scale(${scale})`,
-        }}
-      >
-        {children}
-      </div>
-    </div>
+    <AnimatePresence>
+      {spot ? (
+        <motion.div
+          key={spec.id}
+          className="pointer-events-none absolute left-0 top-0 z-20"
+          initial={{ x: spot.x + 26, y: spot.y + 34, opacity: 0 }}
+          animate={{ x: spot.x, y: spot.y, opacity: 1 }}
+          exit={{ opacity: 0, transition: { duration: 0.2 } }}
+          transition={POINTER_TRAVEL}
+          aria-hidden="true"
+        >
+          {spec.clicks > 0 ? (
+            <motion.span
+              key={spec.clicks}
+              className="absolute -left-3 -top-3 h-6 w-6 rounded-full border-2"
+              style={{ borderColor: color }}
+              initial={{ scale: 0.3, opacity: 0.7 }}
+              animate={{ scale: 1.5, opacity: 0 }}
+              transition={{ duration: 0.5, ease: "easeOut" }}
+            />
+          ) : null}
+          <motion.span
+            key={`press-${spec.clicks}`}
+            className="absolute left-0 top-0 block"
+            style={{ originX: 0, originY: 0 }}
+            initial={false}
+            animate={spec.clicks > 0 ? { scale: [1, 0.78, 1] } : undefined}
+            transition={{ duration: 0.28, ease: "easeOut" }}
+          >
+            {mouse ? (
+              <MousePointer2
+                className="h-[18px] w-[18px] -translate-x-[3px] -translate-y-[3px] drop-shadow-[0_1px_2px_rgba(15,23,42,0.35)]"
+                fill={color}
+                stroke="white"
+                strokeWidth={1.5}
+              />
+            ) : (
+              <span className="block h-[18px] w-[18px] -translate-x-1/2 -translate-y-1/2 rounded-full border-2 border-white bg-slate-900/35 shadow-[0_1px_4px_rgba(15,23,42,0.35)]" />
+            )}
+          </motion.span>
+          <span
+            className={cn(
+              "absolute whitespace-nowrap rounded-md rounded-tl-[3px] px-1.5 py-[2px] text-[9.5px] font-semibold leading-[14px] text-white shadow-[0_1px_3px_rgba(15,23,42,0.25)]",
+              mouse ? "left-3 top-3.5" : "left-2.5 top-2.5",
+            )}
+            style={{ background: color }}
+          >
+            {spec.who}
+          </span>
+        </motion.div>
+      ) : null}
+    </AnimatePresence>
   );
 }
 
 /**
- * A scene's picture: a label row (the time of day in the story), the product
- * on a fixed canvas, and a footer row for the scene's payoff.
+ * A scene's picture: a label row (the time of day in the story) and the
+ * product on a fixed canvas. The whole picture scales as one, as large as its
+ * column allows.
  */
 export function Stage({
   label,
   icon: Icon,
-  footer,
+  pointers,
   children,
 }: {
   label: string;
   icon?: LucideIcon;
-  footer?: ReactNode;
+  /** Who is using the product in this picture, and where. */
+  pointers?: StagePointerSpec[];
   children: ReactNode;
 }) {
+  const room = useContext(StageRoomContext);
+  const self = useRef<HTMLDivElement>(null);
+  const canvas = useRef<HTMLDivElement>(null);
+  const [selfWidth, setSelfWidth] = useState(0);
+  // Outside the walkthrough's measured column, fit the picture's own width.
+  useLayoutEffect(() => {
+    const node = self.current;
+    if (room || !node?.parentElement) return;
+    const parent = node.parentElement;
+    const measure = () => setSelfWidth(parent.clientWidth);
+    measure();
+    const observer = new ResizeObserver(measure);
+    observer.observe(parent);
+    return () => observer.disconnect();
+  }, [room]);
+
+  const canvasHeight = CANVAS_HEIGHT;
+  const width = room?.width ?? selfWidth;
+  const padding =
+    width > 0 && width < 520 ? STAGE_PADDING_NARROW : STAGE_PADDING;
+  // The frame's border takes a pixel on each side.
+  const byWidth = width > 0 ? (width - padding * 2 - 2) / CANVAS_WIDTH : 1;
+  const byHeight =
+    room?.height != null && room.height > 0
+      ? (room.height - padding * 2 - 2) / canvasHeight
+      : Infinity;
+  const scale = Math.max(
+    0.3,
+    Math.min(byWidth, byHeight, room?.maxScale ?? 1),
+  );
+
   return (
-    <div className="rounded-2xl border border-slate-200 bg-slate-50 p-4 sm:p-5">
-      <div className="mb-3 flex h-5 items-center gap-1.5 text-xs font-medium text-slate-500">
-        {Icon ? <Icon className="h-3.5 w-3.5" aria-hidden="true" /> : null}
-        <AnimatePresence mode="wait" initial={false}>
-          <motion.span
-            key={label}
-            initial={{ opacity: 0 }}
-            animate={{ opacity: 1 }}
-            exit={{ opacity: 0 }}
-          >
-            {label}
-          </motion.span>
-        </AnimatePresence>
-      </div>
-      <ScaledCanvas>
+    <div
+      ref={self}
+      className="mx-auto rounded-2xl border border-slate-200 bg-slate-50"
+      style={{
+        padding,
+        width: CANVAS_WIDTH * scale + padding * 2 + 2,
+        maxWidth: "100%",
+      }}
+    >
+      <div
+        className="relative"
+        style={{ width: CANVAS_WIDTH * scale, height: canvasHeight * scale }}
+      >
         <div
-          className="flex items-stretch justify-center gap-6"
-          style={{ height: DEVICE_HEIGHT }}
+          ref={canvas}
+          className="absolute left-0 top-0 origin-top-left"
+          style={{
+            width: CANVAS_WIDTH,
+            height: canvasHeight,
+            transform: `scale(${scale})`,
+          }}
         >
-          {children}
+          <div
+            className="flex items-start gap-1.5 text-xs font-medium text-slate-500"
+            style={{ height: LABEL_HEIGHT }}
+          >
+            {Icon ? (
+              <Icon className="mt-px h-3.5 w-3.5" aria-hidden="true" />
+            ) : null}
+            <AnimatePresence mode="wait" initial={false}>
+              <motion.span
+                key={label}
+                initial={{ opacity: 0 }}
+                animate={{ opacity: 1 }}
+                exit={{ opacity: 0 }}
+              >
+                {label}
+              </motion.span>
+            </AnimatePresence>
+          </div>
+          <div
+            className="flex items-stretch justify-center gap-6"
+            style={{ height: DEVICE_HEIGHT }}
+          >
+            {children}
+          </div>
+          {pointers?.map((spec) => (
+            <StagePointer key={spec.id} canvas={canvas} spec={spec} />
+          ))}
         </div>
-        <div style={{ height: FOOTER_HEIGHT, marginTop: CANVAS_GAP }}>
-          {footer}
-        </div>
-      </ScaledCanvas>
+      </div>
     </div>
   );
 }
@@ -183,64 +370,6 @@ export interface StoryWin {
   client: string;
   /** What the vet and team get. */
   you: string;
-}
-
-/** The payoff of a story scene: one win for the client, one for the clinic. */
-export function WinCards({ win, show }: { win: StoryWin; show: boolean }) {
-  const cards = [
-    { who: win.clientLabel, text: win.client },
-    { who: "For you", text: win.you },
-  ];
-  return (
-    <div className="grid h-full grid-cols-2 gap-3" aria-live="polite">
-      {cards.map((card, i) => (
-        <motion.div
-          key={card.who}
-          initial={false}
-          animate={show ? { opacity: 1, y: 0 } : { opacity: 0, y: 8 }}
-          transition={{ duration: 0.35, ease: "easeOut", delay: show ? i * 0.12 : 0 }}
-          className="flex h-full items-center gap-3 rounded-xl border border-slate-200 bg-white px-3.5"
-        >
-          <span
-            className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full text-white transition-colors duration-500"
-            style={{ background: "var(--b)" }}
-            aria-hidden="true"
-          >
-            <Check className="h-3.5 w-3.5" strokeWidth={3} />
-          </span>
-          <span className="min-w-0 text-[12.5px] leading-[17px] text-slate-700">
-            <span className="block text-[11px] font-medium text-slate-500">
-              {card.who}
-            </span>
-            {card.text}
-          </span>
-        </motion.div>
-      ))}
-    </div>
-  );
-}
-
-/** A quiet footer row for the setup scenes: what this choice carries into. */
-export function Caption({ children }: { children: ReactNode }) {
-  return (
-    <div className="flex h-full items-center justify-center gap-5 text-[12.5px] text-slate-600">
-      {children}
-    </div>
-  );
-}
-
-export function CaptionItem({ children }: { children: ReactNode }) {
-  return (
-    <span className="inline-flex items-center gap-1.5">
-      <Check
-        className="h-3.5 w-3.5 transition-colors duration-500"
-        style={{ color: "var(--b)" }}
-        strokeWidth={2.5}
-        aria-hidden="true"
-      />
-      {children}
-    </span>
-  );
 }
 
 function WindowBar({ url }: { url?: string }) {
