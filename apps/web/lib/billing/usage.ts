@@ -83,6 +83,8 @@ export interface RecordedUsageEvent {
   trial: boolean;
   locations: number;
   overageQuantity: number;
+  /** False until the subscription carries the overage prices (nothing is charged). */
+  overageBilled: boolean;
   /** Delivery to Stripe and ops waits while a clinic is under recovery hold. */
   recoveryHold: boolean;
 }
@@ -129,12 +131,26 @@ const PRACTICE_USAGE_COLUMNS = {
   usagePeriodEnd: practices.usagePeriodEnd,
   billedLocationQuantity: practices.billedLocationQuantity,
   recoveryHold: practices.recoveryHold,
+  usageMetersAttachedAt: practices.usageMetersAttachedAt,
 };
 
 export type PracticeUsageRow = PracticeUsageState & {
   id: string;
   recoveryHold: boolean;
+  /** When the subscription first carried every overage price; null = never. */
+  usageMetersAttachedAt: Date | null;
 };
+
+/**
+ * Overage is only billed once the clinic's subscription carries the overage
+ * prices. Until then usage above the allowance is recorded but never charged,
+ * so clinics must not be told it will be.
+ */
+export function overageBilledFor(practice: {
+  usageMetersAttachedAt?: Date | null;
+}): boolean {
+  return Boolean(practice.usageMetersAttachedAt);
+}
 
 export async function loadPracticeUsageState(
   tx: Database,
@@ -253,6 +269,7 @@ async function insertUsageEvent(
     trial: allowance?.trial ?? false,
     locations: allowance?.locations ?? 1,
     overageQuantity,
+    overageBilled: overageBilledFor(practice),
     recoveryHold: practice.recoveryHold,
   };
 }
@@ -277,7 +294,9 @@ async function deliverUsageFollowUps(event: RecordedUsageEvent): Promise<void> {
     await meterUsageRecord(event.id);
   }
   const level = usageWarningCrossed(event.usedBefore, event.usedAfter, event.limit);
-  if (level) {
+  // A trial limit is a real stop, so it always warns. An allowance only warns
+  // once passing it costs the clinic something.
+  if (level && (event.trial || event.overageBilled)) {
     await sendUsageWarnings({
       practiceId: event.practiceId,
       unit: event.unit,
@@ -577,6 +596,12 @@ export interface UnitUsageSummary {
 export interface PracticeUsageSummary {
   period: UsagePeriod;
   trial: boolean;
+  /**
+   * False while the subscription does not carry the overage prices: usage
+   * above the allowance is not charged, so units report no overage, no
+   * projection and no warning.
+   */
+  overageBilled: boolean;
   units: UnitUsageSummary[];
 }
 
@@ -606,6 +631,7 @@ export async function practiceUsageSummary(
     )
     .groupBy(usageRecords.unit);
   const usedByUnit = new Map(rows.map((row) => [row.unit, Number(row.total ?? 0)]));
+  const overageBilled = overageBilledFor(practice);
 
   let trial = false;
   const units = USAGE_UNIT_ORDER.map((unit): UnitUsageSummary => {
@@ -616,7 +642,8 @@ export async function practiceUsageSummary(
     });
     trial ||= allowance?.trial ?? false;
     const limit = allowance?.limit ?? null;
-    const billsOverage = allowance !== null && !allowance.trial;
+    const isTrial = allowance?.trial ?? false;
+    const billsOverage = allowance !== null && !isTrial && overageBilled;
     const accrued = billsOverage ? overageUnits(used, limit!) : 0;
     const projected = billsOverage
       ? projectedOverageUnits(used, limit!, period, now)
@@ -634,8 +661,11 @@ export async function practiceUsageSummary(
       overageUsd: overageUsd(unit, accrued),
       projectedOverageUnits: projected,
       projectedOverageUsd: overageUsd(unit, projected),
-      warning: limit === null ? 0 : usageWarningLevel(used, limit),
+      warning:
+        limit === null || !(isTrial || overageBilled)
+          ? 0
+          : usageWarningLevel(used, limit),
     };
   });
-  return { period, trial, units };
+  return { period, trial, overageBilled, units };
 }
