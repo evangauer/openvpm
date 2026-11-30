@@ -64,6 +64,7 @@ Object.assign(env, {
 const admin = postgres(adminUrl, { max: 1 });
 let created = false;
 let child;
+let productionServer;
 let proxy;
 let control;
 let cleanupPromise;
@@ -117,7 +118,24 @@ try {
     execFileSync("pnpm", ["--filter", "@openpims/web", "build"], {
       cwd: root, env, stdio: "pipe", timeout: 240_000, maxBuffer: 16 * 1024 * 1024,
     });
-    const standalone = path.join(root, "apps/web/.next/standalone/apps/web");
+    // Next can infer a tracing root above this checkout when a developer has
+    // another lockfile in an ancestor directory. Use the actual build layout
+    // instead of assuming standalone/apps/web (which only holds in CI).
+    const buildDirectory = path.join(root, "apps/web/.next");
+    const { relativeAppDir } = JSON.parse(await readFile(
+      path.join(buildDirectory, "required-server-files.json"), "utf8",
+    ));
+    const standaloneRoot = path.join(buildDirectory, "standalone");
+    if (typeof relativeAppDir !== "string" || path.isAbsolute(relativeAppDir)) {
+      throw new Error("Invalid standalone application path in build manifest.");
+    }
+    const standalone = path.resolve(standaloneRoot, relativeAppDir);
+    const relative = path.relative(standaloneRoot, standalone);
+    if (relative === ".." || relative.startsWith(`..${path.sep}`)) {
+      throw new Error("Standalone application path escapes the build directory.");
+    }
+    productionServer = path.join(standalone, "server.js");
+    await access(productionServer);
     await cp(path.join(root, "apps/web/public"), path.join(standalone, "public"), { recursive: true });
     await cp(path.join(root, "apps/web/.next/static"), path.join(standalone, ".next/static"), { recursive: true });
     env.HOSTNAME = "127.0.0.1";
@@ -219,7 +237,7 @@ try {
     });
   }
   const serverArguments = production
-    ? [path.join(root, "apps/web/.next/standalone/apps/web/server.js")]
+    ? [productionServer]
     : [webRequire.resolve("next/dist/bin/next"), "dev", "--hostname", "127.0.0.1", "--port", "3458"];
   child = spawn(process.execPath, serverArguments, {
     cwd: path.join(root, "apps/web"), env, stdio: "inherit",
