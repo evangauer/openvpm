@@ -83,11 +83,67 @@ describe("parseSoapDraft", () => {
     });
   });
 
-  it("fills missing or non-string sections with empty strings", () => {
-    const draft = parseSoapDraft('{"subjective":"S","plan":42}');
+  it("fills missing or empty sections with empty strings", () => {
+    const draft = parseSoapDraft('{"subjective":"S","plan":null,"assessment":{}}');
     expect(draft).toEqual({
       subjective: "S",
       objective: "",
+      assessment: "",
+      plan: "",
+    });
+  });
+
+  it("keeps exam findings the model returned as an object", () => {
+    const draft = parseSoapDraft(
+      JSON.stringify({
+        subjective: "Drinking more, two accidents in the house.",
+        objective: {
+          weight: "31.4 kg, down from 32.6",
+          heartRate: 96,
+          respiratory_rate: "22",
+          eyes: "Early cataract formation in both eyes",
+          labs: { bloodGlucose: 384, urine: ["3+ glucose", "No ketones"] },
+          temperature: null,
+        },
+        assessment: "Diabetes, not well controlled",
+        plan: "Increase insulin.",
+      }),
+    );
+    expect(draft?.objective).toBe(
+      [
+        "Weight: 31.4 kg, down from 32.6",
+        "Heart rate: 96",
+        "Respiratory rate: 22",
+        "Eyes: Early cataract formation in both eyes",
+        "Labs:",
+        "Blood glucose: 384",
+        "Urine:",
+        "3+ glucose",
+        "No ketones",
+      ].join("\n"),
+    );
+  });
+
+  it("keeps a plan the model returned as a list of steps", () => {
+    const draft = parseSoapDraft(
+      JSON.stringify({
+        subjective: "S",
+        plan: [
+          "Increase Vetsulin to 10 units twice daily",
+          { recheck: "Glucose curve in 10 days" },
+          "",
+        ],
+      }),
+    );
+    expect(draft?.plan).toBe(
+      "Increase Vetsulin to 10 units twice daily\nRecheck: Glucose curve in 10 days",
+    );
+  });
+
+  it("counts a note whose only content is structured as usable", () => {
+    expect(parseSoapDraft('{"objective":{"weight":"4 kg"}}')).toEqual({
+      subjective: "",
+      objective: "Weight: 4 kg",
       assessment: "",
       plan: "",
     });
