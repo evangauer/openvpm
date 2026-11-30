@@ -17,6 +17,7 @@ import {
 } from "./tools";
 import { randomUUID } from "node:crypto";
 import { recordUsageEvent } from "@/lib/billing/usage";
+import { agentReplyText } from "@/lib/agent/reply";
 import { modelUsageFromSdk } from "@/lib/ai/model-usage";
 import { readHostedAiAccess } from "@/lib/billing/ai-access";
 import { assertUsageAvailable } from "@/lib/billing/usage-limits";
@@ -508,7 +509,7 @@ export async function runAgent(opts: {
   );
 
   return {
-    text: result.text.trim(),
+    text: agentReplyText(result.text, result.finishReason),
     toolCalls,
     iterations: result.steps.length,
     stopReason: result.finishReason ?? null,

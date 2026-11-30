@@ -23,6 +23,7 @@ import { AGENT_INSTRUCTION_MAX_LENGTH } from "@/lib/agent/policy";
 import { billingEnforced } from "@/lib/billing/plans";
 import { readHostedAiAccess } from "@/lib/billing/ai-access";
 import { UsageCapReachedError } from "@/lib/billing/usage-limits";
+import { AGENT_RUN_FAILED_MESSAGE } from "@/lib/agent/reply";
 
 export { AGENT_INSTRUCTION_MAX_LENGTH } from "@/lib/agent/policy";
 
@@ -140,9 +141,12 @@ export const agentRouter = createRouter({
         if (e instanceof AgentPracticeNotFoundError) {
           throw practiceNotFound();
         }
+        // The provider's own error text (project names, billing links) is
+        // for the logs. The clinic gets a plain message.
+        console.error("[agent] run failed", e);
         throw new TRPCError({
           code: "INTERNAL_SERVER_ERROR",
-          message: e instanceof Error ? e.message : "Agent run failed",
+          message: AGENT_RUN_FAILED_MESSAGE,
         });
       }
     }),
