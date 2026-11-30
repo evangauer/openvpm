@@ -52,6 +52,7 @@ class FakeClient implements OpenVpmClient {
 class FakeProvider implements VoiceProvider {
   sent: Record<string, unknown>[] = [];
   connections = 0;
+  closures = 0;
   hangups: string[] = [];
   transfers: Array<[string, string]> = [];
   transferResult: "connected" | "failed" | "unknown" = "failed";
@@ -59,7 +60,7 @@ class FakeProvider implements VoiceProvider {
   handlers?: { event: (event: ProviderEvent) => void; closed: () => void; failed: () => void };
   async connect(_id: string, handlers: NonNullable<FakeProvider["handlers"]>): Promise<VoiceConnection> {
     this.connections++; this.handlers = handlers;
-    return { send: (event) => this.sent.push(event), close: () => handlers.closed() };
+    return { send: (event) => this.sent.push(event), close: () => { this.closures++; handlers.closed(); } };
   }
   async hangup(id: string): Promise<boolean> { this.hangups.push(id); return this.terminated; }
   async transfer(id: string, number: string): Promise<"connected" | "failed" | "unknown"> { this.transfers.push([id, number]); return this.transferResult; }
@@ -330,6 +331,98 @@ describe("synthetic telephone flow", () => {
     expect(f.provider.hangups).toHaveLength(1);
     expect(f.client.requests.some((item) => item.action === "event" && item.event.type === "transfer" && item.event.state === outcome)).toBe(true);
     expect(f.client.requests.some((item) => item.action === "complete" && item.reason === "failed")).toBe(true);
+  });
+
+  it.each(["failed", "unknown", "connected"] as const)("keeps call control safe when a %s transfer outcome cannot be written", async (outcome) => {
+    const f = await fixture(); await f.supervisor.receive(call);
+    const session = f.supervisor.sessions.get(call.providerCallId)!;
+    let resolveTransfer!: (value: typeof outcome) => void;
+    let transferStarted!: () => void;
+    const started = new Promise<void>((resolve) => { transferStarted = resolve; });
+    vi.spyOn(f.provider, "transfer").mockImplementation(() => {
+      transferStarted();
+      return new Promise((resolve) => { resolveTransfer = resolve; });
+    });
+    const append = f.outbox.append.bind(f.outbox);
+    vi.spyOn(f.outbox, "append").mockImplementation((id, eventId, event) => {
+      if (event.type === "transfer" && event.state === outcome) throw new Error("Synthetic disk full");
+      return append(id, eventId, event);
+    });
+    f.provider.emit({ type: "response.function_call_arguments.done", call_id: "disk_failure_transfer", name: "transfer_to_staff", arguments: "{}" });
+    await started;
+    const stopping = session.stop("duration_limit");
+    resolveTransfer(outcome); await stopping;
+    expect(f.provider.hangups).toHaveLength(outcome === "connected" ? 0 : 1);
+    expect(f.provider.closures).toBe(1);
+    expect(f.client.requests.some((item) => item.action === "complete")).toBe(false);
+    expect(await f.outbox.pendingCount()).toBe(1);
+    expect((await f.outbox.terminalFor(callId))?.reason).toBe(outcome === "connected" ? "transferred" : "duration_limit");
+  });
+
+  it("retries a transfer outcome write after termination before settling", async () => {
+    const f = await fixture(); await f.supervisor.receive(call);
+    const session = f.supervisor.sessions.get(call.providerCallId)!;
+    let resolveTransfer!: (value: "failed") => void;
+    let transferStarted!: () => void;
+    const started = new Promise<void>((resolve) => { transferStarted = resolve; });
+    vi.spyOn(f.provider, "transfer").mockImplementation(() => {
+      transferStarted();
+      return new Promise((resolve) => { resolveTransfer = resolve; });
+    });
+    const append = f.outbox.append.bind(f.outbox);
+    let failed = false;
+    vi.spyOn(f.outbox, "append").mockImplementation((id, eventId, event) => {
+      if (!failed && event.type === "transfer" && event.state === "failed") { failed = true; throw new Error("Synthetic write failure"); }
+      return append(id, eventId, event);
+    });
+    f.provider.emit({ type: "response.function_call_arguments.done", call_id: "retry_outcome_write", name: "transfer_to_staff", arguments: "{}" });
+    await started;
+    const stopping = session.stop("duration_limit");
+    resolveTransfer("failed"); await stopping;
+    expect(f.provider.hangups).toHaveLength(1);
+    expect(f.provider.closures).toBe(1);
+    expect(f.client.requests.some((item) => item.action === "event" && item.event.type === "transfer" && item.event.state === "failed")).toBe(true);
+    expect(f.client.requests.some((item) => item.action === "complete" && item.reason === "duration_limit")).toBe(true);
+    expect(await f.outbox.pendingCount()).toBe(0);
+  });
+
+  it("preserves an answered handoff despite a transient terminal write failure", async () => {
+    const f = await fixture(); f.provider.transferResult = "connected";
+    await f.supervisor.receive(call); const session = f.supervisor.sessions.get(call.providerCallId)!;
+    vi.spyOn(f.outbox, "recordTerminal").mockRejectedValueOnce(new Error("Synthetic terminal write failure"));
+    f.provider.emit({ type: "response.function_call_arguments.done", call_id: "terminal_write_failure", name: "transfer_to_staff", arguments: "{}" });
+    await session.drain(); await session.stop("failed");
+    expect(f.provider.hangups).toHaveLength(0);
+    expect(f.provider.closures).toBe(1);
+    expect(f.client.requests.some((item) => item.action === "complete" && item.reason === "transferred")).toBe(true);
+  });
+
+  it("holds recovery when a transfer answered but terminal evidence could not reach disk", async () => {
+    const f = await fixture(); f.provider.transferResult = "connected";
+    await f.supervisor.receive(call); const session = f.supervisor.sessions.get(call.providerCallId)!;
+    vi.spyOn(f.outbox, "recordTerminal").mockRejectedValue(new Error("Synthetic persistent disk failure"));
+    f.provider.emit({ type: "response.function_call_arguments.done", call_id: "uncertain_disk_transfer", name: "transfer_to_staff", arguments: "{}" });
+    await session.drain(); await session.stop("failed");
+    expect(await f.outbox.hasPendingTransfer(callId)).toBe(true);
+    expect(await f.outbox.terminalFor(callId)).toBeUndefined();
+    const disk = new DiskOutbox(f.directory); await disk.initialize();
+    f.client.recovery = [{ callId, providerCallId: call.providerCallId, leaseToken: "b".repeat(64), startedAt: admission().startedAt, maxCallSeconds: 60 }];
+    const restarted = new CallSupervisor(f.client, f.provider, disk, f.report);
+    await restarted.recover();
+    expect(f.provider.hangups).toHaveLength(0);
+    expect(f.client.requests.some((item) => item.action === "complete")).toBe(false);
+    expect(await disk.pendingCount()).toBe(1);
+    expect(f.report).toHaveBeenCalledWith("transfer_outcome_unconfirmed");
+  });
+
+  it("closes the control socket even if hangup throws, without claiming settlement", async () => {
+    const f = await fixture(); await f.supervisor.receive(call);
+    const session = f.supervisor.sessions.get(call.providerCallId)!;
+    vi.spyOn(f.provider, "hangup").mockRejectedValue(new Error("Synthetic provider failure"));
+    await session.stop("duration_limit");
+    expect(f.provider.closures).toBe(1);
+    expect(f.client.requests.some((item) => item.action === "complete")).toBe(false);
+    expect(await f.outbox.pendingCount()).toBe(1);
   });
 
   it("recovers transferred-call delivery without hanging up the staff leg, with a stable worker identity", async () => {

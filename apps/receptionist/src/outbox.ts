@@ -12,6 +12,7 @@ const recordSchema = z.object({
   terminal: z.object({ reason: terminalReasonSchema, durationSeconds: z.number().int().min(0).max(86400), usageVerified: z.boolean(), providerTerminated: z.literal(true) }).optional(),
   terminalOwnership: z.object({ callId: z.string().uuid(), leaseToken: z.string().regex(/^[a-f0-9]{64}$/), workerId: z.string().min(1).max(100) }).optional(),
   readyToSettle: z.boolean().default(false),
+  transferPending: z.boolean().default(false),
   eventCount: z.number().int().min(0).max(1000).default(0),
 });
 export type CallOutbox = z.infer<typeof recordSchema>;
@@ -85,7 +86,7 @@ export class DiskOutbox {
         if (existing.providerCallId !== providerCallId) throw new Error("Outbox identity mismatch");
         return;
       }
-      await this.save({ callId, providerCallId, startedAt, pending: [], readyToSettle: false, eventCount: 0 });
+      await this.save({ callId, providerCallId, startedAt, pending: [], readyToSettle: false, transferPending: false, eventCount: 0 });
     });
   }
   async append(callId: string, eventId: string, event: ReceptionistEvent): Promise<void> {
@@ -99,6 +100,7 @@ export class DiskOutbox {
       }
       if (state.eventCount >= 1000) throw new Error("Call event limit reached");
       state.pending.push({ eventId, event: receptionistEventSchema.parse(event) });
+      if (event.type === "transfer" && (event.state === "failed" || event.state === "unknown")) state.transferPending = false;
       state.eventCount++;
       await this.save(state);
     });
@@ -152,9 +154,21 @@ export class DiskOutbox {
       if (!state) throw new Error("Missing call outbox");
       state.terminal = state.terminal ?? terminal;
       state.terminalOwnership = ownership;
+      state.transferPending = false;
       await this.save(state);
     });
   }
+  async beginTransfer(callId: string): Promise<void> {
+    await this.locked(callId, async () => {
+      const state = await this.load(callId);
+      if (!state || state.readyToSettle || state.terminal) throw new Error("Call cannot transfer");
+      // Persist before REFER. A crash or full disk after the provider answers
+      // must not turn absent terminal evidence into permission to hang up staff.
+      state.transferPending = true;
+      await this.save(state);
+    });
+  }
+  async hasPendingTransfer(callId: string): Promise<boolean> { return (await this.load(callId))?.transferPending ?? false; }
   async terminalFor(callId: string): Promise<CallOutbox["terminal"]> { return (await this.load(callId))?.terminal; }
   async pendingCount(): Promise<number> { return (await readdir(this.directory)).filter((name) => /^[a-f0-9]{64}\.json$/.test(name)).length; }
 

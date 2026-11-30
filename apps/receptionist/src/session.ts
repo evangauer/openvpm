@@ -34,6 +34,7 @@ export class CallSession {
   private heartbeatRunning = false;
   private transferPending = false;
   private activeTransfer: Promise<void> | null = null;
+  private pendingTransferOutcome: { eventId: string; event: ReceptionistEvent } | null = null;
   private closedDuringTransfer = false;
   private confirmedTransfer = false;
 
@@ -189,6 +190,8 @@ export class CallSession {
       await this.record(`${eventId}:requested`, { type: "transfer", state: "requested" });
       this.pendingTools.add(toolCallId);
       this.effect(async () => {
+        await this.outbox.beginTransfer(this.ownership.callId);
+        if (this.stopping) return;
         this.activeTransfer = this.transfer(toolCallId, eventId);
         try { await this.activeTransfer; }
         finally { this.activeTransfer = null; this.pendingTools.delete(toolCallId); }
@@ -217,19 +220,27 @@ export class CallSession {
       // this bounded operation before deciding whether hangup is appropriate.
       if (result === "connected") {
         this.confirmedTransfer = true;
-        await this.outbox.recordTerminal(this.ownership, this.terminal("transferred"));
-        await this.record(`${eventId}:connected`, { type: "transfer", state: "connected" });
+        this.pendingTransferOutcome = { eventId: `${eventId}:connected`, event: { type: "transfer", state: "connected" } };
+        await this.persistTransferOutcome();
         this.toolResults.set(toolCallId, { transferred: true });
         void this.stop("transferred", true);
         return;
       }
-      await this.record(`${eventId}:${result}`, { type: "transfer", state: result, detail: result === "failed" ? "Staff could not be reached." : "Transfer outcome could not be confirmed." });
+      this.pendingTransferOutcome = { eventId: `${eventId}:${result}`, event: { type: "transfer", state: result, detail: result === "failed" ? "Staff could not be reached." : "Transfer outcome could not be confirmed." } };
+      await this.persistTransferOutcome();
       if (result === "unknown") { void this.stop("failed"); return; }
       const output = { transferred: false, error: "Staff could not be reached. The caller is still with you; offer to save a message." };
       this.toolResults.set(toolCallId, output);
       if (this.closedDuringTransfer) void this.stop("completed");
       else this.writeToolOutput(toolCallId, output);
     } finally { this.transferPending = false; }
+  }
+
+  private async persistTransferOutcome(): Promise<void> {
+    if (!this.pendingTransferOutcome) return;
+    if (this.confirmedTransfer) await this.outbox.recordTerminal(this.ownership, this.terminal("transferred"));
+    await this.record(this.pendingTransferOutcome.eventId, this.pendingTransferOutcome.event);
+    this.pendingTransferOutcome = null;
   }
 
   async heartbeat(): Promise<void> {
@@ -259,15 +270,27 @@ export class CallSession {
       // Ingestion contains only local writes, so an API outage cannot leave
       // already-received messages behind an HTTP retry or pending REFER.
       await this.queue;
-      await this.activeTransfer;
+      // The provider outcome is recorded in memory before disk writes begin.
+      // A full disk must not skip hangup of a failed transfer, nor cause a
+      // confirmed answered staff leg to be hung up. Retry persistence only
+      // after deciding call control from the actual provider outcome.
+      try { await this.activeTransfer; }
+      catch { this.report("transfer_outcome_persistence_pending"); }
       if (this.confirmedTransfer) { reason = "transferred"; transferred = true; }
       const terminated = transferred || await this.provider.hangup(this.providerCallId);
-      this.connection?.close();
+      this.closeConnection();
       const terminal = this.terminal(reason);
       if (terminated) await this.outbox.recordTerminal(this.ownership, terminal);
+      await this.persistTransferOutcome();
       if (!terminated) { this.report("call_termination_unconfirmed"); return; }
       await this.outbox.settle(this.client, this.ownership, terminal);
     } catch { this.report("call_settlement_pending"); }
-    finally { this.finished(this); }
+    finally { this.closeConnection(); this.finished(this); }
+  }
+
+  private closeConnection(): void {
+    const connection = this.connection;
+    this.connection = null;
+    connection?.close();
   }
 }
