@@ -22,6 +22,8 @@ export interface UsageCardData {
   periodStart: string;
   periodEnd: string;
   trial: boolean;
+  /** False until usage above the allowance is charged; overage is then left out. */
+  overageBilled: boolean;
   units: UsageCardUnit[];
 }
 
@@ -40,7 +42,13 @@ function formatUsd(value: number): string {
   }).format(value);
 }
 
-function UnitMeter({ unit }: { unit: UsageCardUnit }) {
+function UnitMeter({
+  unit,
+  overageBilled,
+}: {
+  unit: UsageCardUnit;
+  overageBilled: boolean;
+}) {
   const limit = unit.limit ?? 0;
   const percent = limit > 0 ? Math.min(100, Math.round((unit.used / limit) * 100)) : 0;
   const unavailable = unit.trial && limit === 0;
@@ -96,7 +104,7 @@ function UnitMeter({ unit }: { unit: UsageCardUnit }) {
                 ? "Used up. More are available when your paid plan starts."
                 : "Trials have no overage charges; this stops at the limit."}
             </p>
-          ) : (
+          ) : !overageBilled ? null : (
             <dl className="mt-2 space-y-0.5 text-xs text-muted-foreground">
               <div className="flex justify-between gap-2">
                 <dt>Overage so far</dt>
@@ -122,8 +130,8 @@ function UnitMeter({ unit }: { unit: UsageCardUnit }) {
 
 /**
  * Settings → Plan & Billing: each usage meter for the current usage period,
- * with the allowance (or trial limit), what has been used, and the overage
- * accrued and projected at the current pace.
+ * with the allowance (or trial limit), what has been used, and, once overage
+ * is charged, the overage accrued and projected at the current pace.
  */
 export function UsageCard({ usage }: { usage: UsageCardData }) {
   const metered = usage.units.filter((unit) => unit.limit !== null);
@@ -141,14 +149,16 @@ export function UsageCard({ usage }: { usage: UsageCardData }) {
       </div>
       <div className="mt-3 grid gap-3 sm:grid-cols-3">
         {metered.map((unit) => (
-          <UnitMeter key={unit.unit} unit={unit} />
+          <UnitMeter key={unit.unit} unit={unit} overageBilled={usage.overageBilled} />
         ))}
       </div>
       {!usage.trial ? (
         <p className="mt-3 text-xs text-muted-foreground">
-          {projected > 0
-            ? `At the current pace, about ${formatUsd(projected)} of overage will be added to your next invoice.`
-            : "No overage expected this period at the current pace."}{" "}
+          {!usage.overageBilled
+            ? ""
+            : projected > 0
+              ? `At the current pace, about ${formatUsd(projected)} of overage will be added to your next invoice. `
+              : "No overage expected this period at the current pace. "}
           Usage resets at the start of each period.
         </p>
       ) : null}

@@ -1,6 +1,5 @@
 "use client";
 
-import Link from "next/link";
 import { useEffect, useRef, useState } from "react";
 
 export function NewsletterConfirmation() {
@@ -50,7 +49,7 @@ export function NewsletterConfirmation() {
       {state === "confirmed" ? <>
         <p role="status" className="text-muted-foreground">Your subscription is confirmed. Existing email preferences still apply, and you can unsubscribe from any email.</p>
         <a className="inline-flex rounded-md bg-primary px-4 py-3 font-medium text-primary-foreground" href="https://demo.openvpm.com/login">Explore the demo</a>
-        <p><Link className="text-sm underline underline-offset-4" href="/clinic-fit">Check your clinic's fit</Link></p>
+        <p><a className="text-sm underline underline-offset-4" href="https://openvpm.com/clinic-fit">See what's ready today</a></p>
       </> : <>
         <p className="text-muted-foreground">Confirm for three short getting-started notes, then occasional product updates. Unsubscribe anytime.</p>
         {!ready ? <p role="status">Loading your link…</p> : !token ? <p role="alert">Open the confirmation link from your email. If it has expired, request a new one from the <a className="underline" href="https://openvpm.com/updates">Updates page</a>.</p> :

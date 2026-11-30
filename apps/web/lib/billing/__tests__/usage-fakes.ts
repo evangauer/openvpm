@@ -59,7 +59,10 @@ export function createFakeTx() {
 
 export const PRACTICE_ID = "00000000-0000-4000-8000-0000000000aa";
 
-/** An active monthly Cloud practice, period Nov 3 – Dec 3 2026. */
+/**
+ * An active monthly Cloud practice, period Nov 3 – Dec 3 2026, whose
+ * subscription already carries the overage prices.
+ */
 export function activePractice(overrides: Record<string, unknown> = {}) {
   return {
     id: PRACTICE_ID,
@@ -73,6 +76,7 @@ export function activePractice(overrides: Record<string, unknown> = {}) {
     usagePeriodEnd: new Date("2026-12-03T15:00:00Z"),
     billedLocationQuantity: 1,
     recoveryHold: false,
+    usageMetersAttachedAt: new Date("2026-11-01T00:00:00Z"),
     ...overrides,
   };
 }

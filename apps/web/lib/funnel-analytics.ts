@@ -154,45 +154,31 @@ export function buildCloudSignupUrl(opts: CloudSignupUrlOptions = {}): string {
   }
 }
 
+/** The readiness guide ("What's ready today") is a page on the public website. */
+export const CLINIC_FIT_WEBSITE_URL = "https://openvpm.com/clinic-fit";
+
 /**
- * Carry the validated marketing journey through the public clinic-fit page.
- * Only registration attribution fields are read, so contact data, redirect
- * targets, and arbitrary query parameters cannot reach the signup URL.
+ * Forward an old link to this app's /clinic-fit to the guide on the website.
+ * Only validated attribution fields travel with it, so contact data, redirect
+ * targets, and arbitrary query parameters never reach the destination.
  */
-export function buildClinicFitSignupUrl(
+export function buildClinicFitWebsiteUrl(
   searchParams: SearchParamsReader,
 ): string {
-  const params = new URLSearchParams({ intent: "cloud" });
-  for (const [name, value] of clinicFitAttributionParams(searchParams)) {
-    params.set(name, value);
-  }
-  return `/register?${params.toString()}`;
-}
+  const url = new URL(CLINIC_FIT_WEBSITE_URL);
 
-/** Preserve the same safe journey fields when clinic-fit opens the demo. */
-export function buildClinicFitDemoUrl(
-  searchParams: SearchParamsReader,
-): string {
-  const params = clinicFitAttributionParams(searchParams);
-  return `https://demo.openvpm.com/login?${params.toString()}`;
-}
-
-function clinicFitAttributionParams(
-  searchParams: SearchParamsReader,
-): URLSearchParams {
-  const params = new URLSearchParams({
-    source: cleanParam(searchParams.get("source")) ?? "clinic_fit",
-  });
+  const source = cleanParam(searchParams.get("source"));
+  if (source) url.searchParams.set("source", source);
 
   for (const name of REGISTRATION_UTM_PARAMS) {
     const value = cleanParam(searchParams.get(name));
-    if (value) params.set(name, value);
+    if (value) url.searchParams.set(name, value);
   }
 
   const funnelId = cleanFunnelId(searchParams.get("funnel_id"));
-  if (funnelId) params.set("funnel_id", funnelId);
+  if (funnelId) url.searchParams.set("funnel_id", funnelId);
 
-  return params;
+  return url.toString();
 }
 
 export const DEMO_UTM_PARAMS = [

@@ -1,8 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { acquisitionFromSearchParams } from "@/lib/acquisition";
 import {
-  buildClinicFitDemoUrl,
-  buildClinicFitSignupUrl,
+  buildClinicFitWebsiteUrl,
   buildCloudSignupUrl,
   buildDemoLoginSignupUrl,
   demoAttributionFromSearchParams,
@@ -67,38 +66,38 @@ describe("buildCloudSignupUrl", () => {
   });
 });
 
-describe("buildClinicFitSignupUrl", () => {
-  it("preserves validated attribution across clinic fit and registration", () => {
-    const url = buildClinicFitSignupUrl(
-      new URLSearchParams({
-        source: "homepage_pricing",
-        funnel_id: "123E4567-E89B-42D3-A456-426614174000",
-        utm_source: "google",
-        utm_medium: "cpc",
-        utm_campaign: "clinic_launch-2026",
-      }),
+describe("buildClinicFitWebsiteUrl", () => {
+  it("forwards validated attribution to the guide on the website", () => {
+    const url = new URL(
+      buildClinicFitWebsiteUrl(
+        new URLSearchParams({
+          source: "homepage_pricing",
+          funnel_id: "123E4567-E89B-42D3-A456-426614174000",
+          utm_source: "google",
+          utm_medium: "cpc",
+          utm_campaign: "clinic_launch-2026",
+        }),
+      ),
     );
-    const params = new URL(url, "https://app.openvpm.com").searchParams;
 
-    expect(url.startsWith("/register?")).toBe(true);
-    expect(Object.fromEntries(params)).toEqual({
-      intent: "cloud",
+    expect(`${url.origin}${url.pathname}`).toBe(
+      "https://openvpm.com/clinic-fit",
+    );
+    expect(Object.fromEntries(url.searchParams)).toEqual({
       source: "homepage_pricing",
       utm_source: "google",
       utm_medium: "cpc",
       utm_campaign: "clinic_launch-2026",
       funnel_id: "123e4567-e89b-42d3-a456-426614174000",
     });
-    expect(acquisitionFromSearchParams(params)).toEqual({
-      source: "homepage_pricing",
-      medium: "cpc",
-      campaign: "clinic_launch-2026",
-      funnelId: "123e4567-e89b-42d3-a456-426614174000",
-    });
   });
 
-  it("uses clinic fit as the source fallback and rejects unsafe input", () => {
-    const url = buildClinicFitSignupUrl(
+  it("adds nothing when there is no attribution and rejects unsafe input", () => {
+    expect(buildClinicFitWebsiteUrl(new URLSearchParams())).toBe(
+      "https://openvpm.com/clinic-fit",
+    );
+
+    const url = buildClinicFitWebsiteUrl(
       new URLSearchParams({
         source: "doctor@example.com",
         funnel_id: "not-a-uuid",
@@ -109,38 +108,8 @@ describe("buildClinicFitSignupUrl", () => {
         redirect: "/dashboard",
       }),
     );
-    const params = new URL(url, "https://app.openvpm.com").searchParams;
 
-    expect(Object.fromEntries(params)).toEqual({
-      intent: "cloud",
-      source: "clinic_fit",
-    });
-    expect(url).not.toContain("doctor");
-    expect(url).not.toContain("attacker");
-    expect(url).not.toContain("patient-name");
-  });
-
-  it("preserves the same safe attribution when clinic fit opens the demo", () => {
-    const url = new URL(
-      buildClinicFitDemoUrl(
-        new URLSearchParams({
-          source: "homepage_pricing",
-          funnel_id: "123E4567-E89B-42D3-A456-426614174000",
-          utm_campaign: "clinic_launch-2026",
-          email: "doctor@example.com",
-          next: "https://attacker.example",
-        }),
-      ),
-    );
-
-    expect(`${url.origin}${url.pathname}`).toBe(
-      "https://demo.openvpm.com/login",
-    );
-    expect(Object.fromEntries(url.searchParams)).toEqual({
-      source: "homepage_pricing",
-      utm_campaign: "clinic_launch-2026",
-      funnel_id: "123e4567-e89b-42d3-a456-426614174000",
-    });
+    expect(url).toBe("https://openvpm.com/clinic-fit");
   });
 });
 

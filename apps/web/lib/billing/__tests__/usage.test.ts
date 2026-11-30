@@ -310,6 +310,49 @@ describe("usage warnings", () => {
     });
     expect(mocks.sendUsageWarnings).toHaveBeenCalledTimes(1);
   });
+
+  it("stays quiet about an allowance while overage is not charged yet", async () => {
+    // The subscription does not carry the overage prices: nothing is billed
+    // above the allowance, so no one is told an invoice will grow.
+    const notCharged = activePractice({ usageMetersAttachedAt: null });
+    queueEvent(239, notCharged);
+    const eighty = await recordUsageEvent(null, {
+      practiceId: PRACTICE_ID,
+      feature: "agent",
+      sourceKey: "agent:quiet-eighty",
+      occurredAt: NOW,
+    });
+    queueEvent(299, notCharged);
+    await recordUsageEvent(null, {
+      practiceId: PRACTICE_ID,
+      feature: "agent",
+      sourceKey: "agent:quiet-hundred",
+      occurredAt: NOW,
+    });
+
+    expect(eighty).toMatchObject({ usedAfter: 240, overageBilled: false });
+    expect(mocks.sendUsageWarnings).not.toHaveBeenCalled();
+  });
+
+  it("still warns about a trial limit, which stops usage either way", async () => {
+    queueEvent(
+      79,
+      activePractice({
+        billingStatus: "trialing",
+        trialEndsAt: new Date("2026-11-25T05:00:00Z"),
+        usageMetersAttachedAt: null,
+      }),
+    );
+    await recordUsageEvent(null, {
+      practiceId: PRACTICE_ID,
+      feature: "agent",
+      sourceKey: "agent:trial-eighty",
+      occurredAt: NOW,
+    });
+    expect(mocks.sendUsageWarnings).toHaveBeenCalledWith(
+      expect.objectContaining({ level: 80, trial: true, limit: 100 }),
+    );
+  });
 });
 
 describe("abuse alert", () => {
@@ -366,6 +409,48 @@ describe("practiceUsageSummary", () => {
       used: 0,
       limit: 600,
       overageUsd: 0,
+    });
+    expect(summary!.overageBilled).toBe(true);
+  });
+
+  it("reports usage without overage or warnings while overage is not charged", async () => {
+    fake.selectResults.push(
+      [activePractice({ billedLocationQuantity: 2, usageMetersAttachedAt: null })],
+      [{ unit: "ai_action", total: 650 }],
+    );
+    const summary = await practiceUsageSummary(fake.tx as never, PRACTICE_ID, {
+      now: NOW,
+    });
+    expect(summary!.overageBilled).toBe(false);
+    expect(summary!.units.find((unit) => unit.unit === "ai_action")).toMatchObject({
+      used: 650,
+      limit: 600,
+      overageUnits: 0,
+      overageUsd: 0,
+      projectedOverageUnits: 0,
+      projectedOverageUsd: 0,
+      warning: 0,
+    });
+  });
+
+  it("keeps trial warnings whether or not overage is charged", async () => {
+    fake.selectResults.push(
+      [
+        activePractice({
+          billingStatus: "trialing",
+          trialEndsAt: new Date("2026-11-25T05:00:00Z"),
+          usageMetersAttachedAt: null,
+        }),
+      ],
+      [{ unit: "ai_action", total: 100 }],
+    );
+    const summary = await practiceUsageSummary(fake.tx as never, PRACTICE_ID, {
+      now: NOW,
+    });
+    expect(summary!.units.find((unit) => unit.unit === "ai_action")).toMatchObject({
+      trial: true,
+      limit: 100,
+      warning: 100,
     });
   });
 });

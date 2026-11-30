@@ -626,10 +626,29 @@ integration("Scribe in a visit", () => {
       expect(rows).toHaveLength(2);
       expect(rows.reduce((sum, row) => sum + row.overage, 0)).toBe(3);
 
-      const summary = await withTenant(fixture.db, practice!.id, (tx) =>
-        practiceUsageSummary(tx, practice!.id),
-      );
-      expect(summary?.units.find((unit) => unit.unit === "scribe_minute")).toMatchObject({
+      const scribeSummary = async () => {
+        const summary = await withTenant(fixture.db, practice!.id, (tx) =>
+          practiceUsageSummary(tx, practice!.id),
+        );
+        return summary?.units.find((unit) => unit.unit === "scribe_minute");
+      };
+
+      // The subscription does not carry the overage prices yet, so nothing
+      // above the allowance is charged and the clinic is shown no overage.
+      expect(await scribeSummary()).toMatchObject({
+        used: 603,
+        limit: 600,
+        overageUnits: 0,
+        overageUsd: 0,
+        warning: 0,
+      });
+
+      // Once it does, the same usage reads as overage.
+      await db
+        .update(schema.practices)
+        .set({ usageMetersAttachedAt: new Date(now - 60 * 60_000) })
+        .where(eq(schema.practices.id, practice!.id));
+      expect(await scribeSummary()).toMatchObject({
         used: 603,
         limit: 600,
         overageUnits: 3,

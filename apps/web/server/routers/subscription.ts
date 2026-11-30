@@ -22,6 +22,7 @@ import {
   TRIAL_DAYS,
   USAGE_UNIT_ORDER,
   hasHostedFullAccess,
+  overageBillingConfigured,
 } from "@/lib/billing/plans";
 import { hasPreviewAccess, isPreviewPractice } from "@/lib/billing/preview";
 import { BILLING_CADENCES, CLOUD_BILLING_OPTIONS } from "@/lib/billing/catalog";
@@ -182,11 +183,13 @@ export const subscriptionRouter = createRouter({
             periodStart: usageSummary.period.start.toISOString(),
             periodEnd: usageSummary.period.end.toISOString(),
             trial: usageSummary.trial,
+            overageBilled: usageSummary.overageBilled,
             units: usageSummary.units,
           }
         : null,
       plans: PLAN_ORDER.map((t) => {
         const p = PLANS[t];
+        const overagePriced = overageBillingConfigured(billingAccount);
         return {
           tier: p.tier,
           name: p.name,
@@ -202,7 +205,10 @@ export const subscriptionRouter = createRouter({
                 label: p.usage![unit].label,
                 noun: p.usage![unit].noun,
                 includedPerLocation: p.usage![unit].includedPerLocation,
-                overagePriceUsd: p.usage![unit].overagePriceUsd,
+                // No overage price is quoted until Stripe can charge it.
+                overagePriceUsd: overagePriced
+                  ? p.usage![unit].overagePriceUsd
+                  : null,
               }))
             : null,
           selfServe: p.selfServe,
