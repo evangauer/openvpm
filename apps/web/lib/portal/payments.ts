@@ -7,10 +7,12 @@ export interface PortalPaymentBanner {
   message: string;
 }
 
-const paymentSuccessMessage =
-  "Payment received. Your invoice list will update once the payment is processed.";
-const selectedInvoicePaymentSuccessMessage =
-  "Payment received for the selected invoice. The balance will update once processing finishes.";
+// Checkout's return URL does not prove capture: the webhook may still be
+// processing, or may cancel the authorization after the invoice changes.
+const checkoutReturnMessage =
+  "You returned from checkout. Confirmed payments and current balances are shown below. Processing may take a moment.";
+const selectedInvoiceCheckoutReturnMessage =
+  "You returned from checkout. Review the selected invoice below for confirmed payments and its current balance. Processing may take a moment.";
 
 export function buildPortalPaymentReturnUrl(input: {
   origin: string;
@@ -41,16 +43,16 @@ export function portalPaymentBanner(
 ): PortalPaymentBanner | null {
   if (status === "success") {
     return {
-      kind: "success",
+      kind: "info",
       message: invoiceId
-        ? selectedInvoicePaymentSuccessMessage
-        : paymentSuccessMessage,
+        ? selectedInvoiceCheckoutReturnMessage
+        : checkoutReturnMessage,
     };
   }
   if (status === "cancelled") {
     return {
       kind: "info",
-      message: "Payment was canceled. No charge was made.",
+      message: "Checkout was canceled. Review your current invoice balance below before trying again.",
     };
   }
   return null;
