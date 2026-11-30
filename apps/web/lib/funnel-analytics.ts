@@ -5,6 +5,7 @@
  * the Monday conversion digest. Keep values short, snake_case, and free of PHI.
  */
 
+import { workspaceToolNextPath } from "@/lib/auth-redirect";
 import { ACQUISITION_VALUE_MAX_LENGTH } from "@/lib/acquisition";
 
 export const FUNNEL_EVENTS = {
@@ -116,6 +117,7 @@ export type CloudSignupUrlOptions = {
   /** Absolute app origin (e.g. https://app.openvpm.com). Empty → relative /register. */
   appOrigin?: string | null;
   tool?: FunnelToolId | string | null;
+  next?: string | null;
   source?: string;
   medium?: string;
   campaign?: string;
@@ -129,6 +131,8 @@ export type CloudSignupUrlOptions = {
 export function buildCloudSignupUrl(opts: CloudSignupUrlOptions = {}): string {
   const params = new URLSearchParams();
   params.set("intent", "cloud");
+  const next = workspaceToolNextPath(opts.next);
+  if (next) params.set("next", next);
   const source = cleanParam(opts.source) ?? "demo";
   const medium = cleanParam(opts.medium) ?? "product";
   const campaign =
@@ -231,10 +235,11 @@ export function demoAttributionFromSearchParams(
 /** The demo's own "Start my clinic" link, keeping the visitor's attribution. */
 export function buildDemoLoginSignupUrl(
   attribution: DemoAttribution,
-  options: { appOrigin?: string | null; visitorId?: string | null } = {},
+  options: { appOrigin?: string | null; visitorId?: string | null; next?: string | null } = {},
 ): string {
   return buildCloudSignupUrl({
     appOrigin: options.appOrigin,
+    next: options.next,
     source: attribution.source ?? "demo",
     medium: attribution.utm_medium ?? "product",
     campaign: attribution.utm_campaign ?? "demo_login",

@@ -67,6 +67,8 @@ export interface BuildServiceChoice {
 }
 
 export interface BuildState {
+  /** Validated record-free tool to return to after signup. */
+  next?: string;
   practiceType: BuildPracticeType;
   currentSystem: BuildSystem;
   clinicName: string;

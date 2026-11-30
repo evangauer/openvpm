@@ -27,6 +27,15 @@ describe("funnelToolFromPath", () => {
 });
 
 describe("buildCloudSignupUrl", () => {
+  it("preserves a tool while dropping demo patient and capability context", () => {
+    for (const build of [
+      (next: string) => buildCloudSignupUrl({ next }),
+      (next: string) => buildDemoLoginSignupUrl({}, { next }),
+    ]) {
+      expect(new URL(build("/scribe?patientId=private#draft"), "https://app.test").searchParams.get("next")).toBe("/scribe");
+      expect(new URL(build("/portal/secret"), "https://app.test").searchParams.has("next")).toBe(false);
+    }
+  });
   it("builds a relative register URL with acquisition params", () => {
     const url = buildCloudSignupUrl({ tool: "ask_ai" });
     expect(url.startsWith("/register?")).toBe(true);

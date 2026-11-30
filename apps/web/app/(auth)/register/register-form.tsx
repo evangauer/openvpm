@@ -49,7 +49,7 @@ import {
   CLINIC_REGION_OPTIONS,
   type ClinicRegionCode,
 } from "@/lib/locale/clinic-regions";
-import { safeAuthNextPath } from "@/lib/auth-redirect";
+import { workspaceToolNextPath } from "@/lib/auth-redirect";
 import { ClinicIntentBuilder } from "@/components/onboarding/clinic-intent-builder";
 import { FirstDayRecommendations } from "@/components/onboarding/first-day-recommendations";
 import {
@@ -150,7 +150,7 @@ function RegisterPageInner({
   const router = useRouter();
   const searchParams = useSearchParams();
   const cloudIntent = searchParams.get("intent") === "cloud";
-  const nextPath = safeAuthNextPath(searchParams.get("next"), "/");
+  const nextPath = workspaceToolNextPath(searchParams.get("next")) ?? "/";
   const acquisition = acquisitionFromSearchParams(searchParams);
   const [stage, setStage] = useState<RegistrationStage>("profile");
   const [profileRestored, setProfileRestored] = useState(false);
@@ -372,6 +372,7 @@ function RegisterPageInner({
       country: country as ClinicRegionCode,
       onboardingDraft: { clinicModel, firstGoal },
       acquisition: registrationAcquisition,
+      next: nextPath,
     });
   }
 
@@ -794,7 +795,7 @@ function RegisterPageInner({
                 Hosted workspaces are not available in your country yet. You can
                 still{" "}
                 <a
-                  href="https://demo.openvpm.com"
+                  href={`https://demo.openvpm.com/login?next=${encodeURIComponent(nextPath)}`}
                   className="font-medium text-primary underline underline-offset-2"
                 >
                   explore the immediate demo

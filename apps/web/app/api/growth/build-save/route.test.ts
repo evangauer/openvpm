@@ -43,6 +43,10 @@ beforeEach(() => {
 afterEach(() => vi.clearAllMocks());
 
 describe("POST /api/growth/build-save", () => {
+  it("persists only a safe tool destination for the resume link", async () => {
+    expect((await POST(post({ ...body, state: { ...body.state, next: "/settings?tab=booking&token=secret" } }))).status).toBe(200);
+    expect(mocks.saveBuildProgress).toHaveBeenCalledWith({}, expect.objectContaining({ state: { ...body.state, next: "/settings?tab=booking" } }));
+  });
   it("saves the build under the normalized email", async () => {
     const response = await POST(post(body));
     expect(response.status).toBe(200);

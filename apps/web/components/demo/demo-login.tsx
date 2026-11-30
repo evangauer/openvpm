@@ -325,6 +325,7 @@ export function DemoLogin() {
               <a
                 href={buildDemoLoginSignupUrl(attribution, {
                   appOrigin: cloudSignupAppOrigin(),
+                  next: nextPath,
                   visitorId,
                 })}
                 onClick={() =>

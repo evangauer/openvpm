@@ -695,6 +695,31 @@ describe("auth router input validation", () => {
     );
   });
 
+  it.each([
+    ["/scribe?patientId=other-workspace", "/scribe"],
+    ["/tools/discharge-instructions", "/tools/discharge-instructions"],
+    ["/portal/secret", null],
+    ["/patients/other-workspace", null],
+    ["//evil.example", null],
+  ])("keeps only a workspace tool through actual checkout arguments: %s", async (next, expected) => {
+    vi.stubEnv("STRIPE_PRICE_CLOUD_LOCATION", "price_location");
+    mocks.billingEnforced.mockReturnValue(true);
+    const { db, insertValues } = createRegistrationDb();
+    await callerWithDb(db).register({ email: "owner@example.com", password: "password123", practiceName: "Fictional Tool Clinic", country: "US", next: next! });
+    const calls = mocks.createSubscriptionCheckoutSession.mock.calls as unknown as Array<[{ successUrl: string; cancelUrl: string }]>;
+    const args = calls[0]![0];
+    for (const [value, state] of [[args.successUrl, "success"], [args.cancelUrl, "cancelled"]]) {
+      const url = new URL(value!);
+      expect(url.origin).toBe("http://localhost:3000");
+      expect(url.pathname).toBe("/login");
+      expect(url.searchParams.get("checkout")).toBe(state);
+      expect(url.searchParams.get("next")).toBe(expected);
+      expect(value).not.toContain("other-workspace");
+    }
+    expect(insertValues.mock.calls[0]?.[0]).not.toHaveProperty("billingStatus");
+    expect(insertValues.mock.calls[0]?.[0]).not.toHaveProperty("trialEndsAt");
+  });
+
   it("grants a card-free trial at signup without any Stripe checkout", async () => {
     vi.stubEnv("STRIPE_PRICE_CLOUD_LOCATION", "price_location");
     mocks.billingEnforced.mockReturnValue(true);
