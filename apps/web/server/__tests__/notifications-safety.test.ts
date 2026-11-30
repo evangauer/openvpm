@@ -132,9 +132,14 @@ function createDb(opts?: {
         Object.assign(Promise.resolve(result), {
           // The claim fence (select ... for update) isn't one of the queued
           // reads: hand the queued result back and answer from fenceResults.
-          for: vi.fn(async () => {
+          for: vi.fn(async (lock: string) => {
             selectResults.unshift(result);
-            return fenceResults.shift() ?? [{ id: COMMUNICATION_ID }];
+            if (lock === "share") return [{ id: APPOINTMENT_ID }];
+            return fenceResults.shift() ?? [{
+              id: COMMUNICATION_ID, clientId: CLIENT_ID,
+              dedupeKey: `reminder:appointment:${APPOINTMENT_ID}:2026-07-02T16:00:00.000Z`,
+              subject: "Appointment Reminder",
+            }];
           }),
         }),
       ),

@@ -1,10 +1,11 @@
 import { randomUUID } from "node:crypto";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { eq, inArray } from "drizzle-orm";
 import { db } from "@openpims/db/client";
 import {
   appointments,
   clients,
+  communications,
   emailSuppressions,
   locations,
   patients,
@@ -13,6 +14,8 @@ import {
 import {
   appointmentReminderDispatchEligible,
   currentAppointmentReminderEmailRecipient,
+  claimAppointmentReminderCommunication,
+  lockAppointmentReminderClaimForSend,
 } from "@/lib/messaging/appointment-reminder";
 
 const describeWithPostgres = process.env.REMINDER_POLICY_DB_INTEGRATION
@@ -225,7 +228,33 @@ describeWithPostgres("appointment reminder dispatch eligibility SQL", () => {
             startTime: in48Hours,
           }),
         ).resolves.toBe(false);
+
+        // The sweep and claim already succeeded. A cancellation committed
+        // before the final provider transaction must still prevent the send.
+        vi.useFakeTimers({ toFake: ["Date"] });
+        vi.setSystemTime(now);
+        const claim = await claimAppointmentReminderCommunication(tx, {
+          practiceId: enabledPracticeId, appointmentId: soonAppointmentId,
+          clientId: enabledClientId, startTime: in12Hours,
+          channel: "sms", patientName: "Miso", source: "automated",
+        });
+        expect(claim).not.toBeNull();
+        const maySend = () => lockAppointmentReminderClaimForSend(tx, {
+          practiceId: enabledPracticeId, claim: claim!, channel: "sms",
+        });
+        await expect(maySend()).resolves.toBe(true);
+        await tx.update(appointments).set({ status: "cancelled" }).where(eq(appointments.id, soonAppointmentId));
+        await expect(maySend()).resolves.toBe(false);
+        await tx.update(appointments).set({ status: "confirmed", startTime: in48Hours, endTime: new Date(in48Hours.getTime() + 30 * 60_000) }).where(eq(appointments.id, soonAppointmentId));
+        await expect(maySend()).resolves.toBe(false);
+        await tx.update(appointments).set({ startTime: in12Hours }).where(eq(appointments.id, soonAppointmentId));
+        await tx.update(practices).set({ appointmentRemindersEnabled: false }).where(eq(practices.id, enabledPracticeId));
+        await expect(maySend()).resolves.toBe(false);
+        await tx.update(practices).set({ appointmentRemindersEnabled: true }).where(eq(practices.id, enabledPracticeId));
+        await expect(maySend()).resolves.toBe(true);
       } finally {
+        vi.useRealTimers();
+        await tx.delete(communications).where(eq(communications.practiceId, enabledPracticeId));
         await tx
           .delete(emailSuppressions)
           .where(eq(emailSuppressions.practiceId, enabledPracticeId));

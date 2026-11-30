@@ -593,14 +593,25 @@ type ReminderFixture = {
   appDb: Database;
   practiceId: string;
   clientId: string;
+  patientId: string;
+  locationId: string;
 };
 type Appointment = { id: string; startTime: Date };
 
 function newAppointment(hour: number): Appointment {
-  return { id: randomUUID(), startTime: new Date(Date.UTC(2030, 0, 3, hour)) };
+  const startTime = new Date(Date.now() + 24 * 60 * 60_000);
+  startTime.setUTCHours(hour, 0, 0, 0);
+  return { id: randomUUID(), startTime };
 }
 
-function claimAll(f: ReminderFixture, appointment: Appointment, claimers: Claimer[]) {
+async function claimAll(f: ReminderFixture, appointment: Appointment, claimers: Claimer[]) {
+  await f.ownerDb.insert(schema.appointments).values({
+    id: appointment.id, practiceId: f.practiceId, clientId: f.clientId,
+    patientId: f.patientId, locationId: f.locationId,
+    startTime: appointment.startTime,
+    endTime: new Date(appointment.startTime.getTime() + 30 * 60_000),
+    status: "confirmed",
+  }).onConflictDoNothing();
   return concurrentClaims(f.appDb, {
     practiceId: f.practiceId,
     clientId: f.clientId,
@@ -703,6 +714,35 @@ const acceptedEmail = (id: string) => () =>
     status: 200,
     headers: { "content-type": "application/json" },
   });
+
+/** A committed cancellation after claiming must stop both provider paths. */
+async function cancelledClaimNeverSends(f: ReminderFixture, databaseUrl: string) {
+  const emailAppointment = newAppointment(12);
+  const emailClaim = (await claimOnce(f, emailAppointment, { channel: "email", source: "automated" }))!;
+  await f.ownerDb.update(schema.appointments).set({ status: "cancelled" }).where(eq(schema.appointments.id, emailAppointment.id));
+  const emailProvider = vi.fn(async () => ({ success: true, outcome: "accepted" as const, id: "should-not-send" }));
+  await expect(fencedSend(f, emailClaim, emailProvider, emailAppointment)).resolves.toEqual({ status: "superseded" });
+  expect(emailProvider).not.toHaveBeenCalled();
+
+  const smsAppointment = newAppointment(13);
+  const smsClaim = (await claimOnce(f, smsAppointment, { channel: "sms", source: "automated" }))!;
+  await f.ownerDb.update(schema.appointments).set({ status: "cancelled" }).where(eq(schema.appointments.id, smsAppointment.id));
+  vi.stubEnv("NEXT_PUBLIC_DEMO_MODE", "true");
+  vi.stubEnv("HOSTED_BILLING_ENABLED", "false");
+  vi.spyOn(console, "log").mockImplementation(() => undefined);
+  await withLiveDatabase(databaseUrl, async () => {
+    const { sendAppointmentReminderSms } = await import("@/lib/sms");
+    await expect(sendAppointmentReminderSms({
+      to: "+15555550123", patientName: "Miso", appointmentDate: "Synthetic future appointment",
+      appointmentTime: "1:00 PM", practiceName: "Synthetic Reminder Clinic",
+      practiceId: f.practiceId, clientId: f.clientId, communicationId: smsClaim.id,
+      sourceId: appointmentReminderDedupeKey(smsAppointment),
+      idempotencyKey: appointmentReminderSmsIdempotencyKey(smsAppointment), reminderClaimToken: smsClaim.claimToken,
+    })).resolves.toMatchObject({ success: false, outcome: "definite_failure", error: expect.stringContaining("no longer eligible") });
+    expect(await attemptOutcomes(f, smsClaim.id)).toEqual(["definite_failure"]);
+  });
+  return "committed cancellation after claim: email provider not called; SMS dispatch rejected before provider acceptance";
+}
 const rateLimited = () =>
   new Response(
     JSON.stringify({
@@ -1066,7 +1106,7 @@ async function stalledSmsClaimantNeverSends(f: ReminderFixture, databaseUrl: str
     await expect(send(stalled)).resolves.toMatchObject({
       success: false,
       outcome: "definite_failure",
-      error: expect.stringContaining("Another send took over"),
+      error: expect.stringContaining("superseded"),
     });
     expect(await attemptOutcomes(f, stalled.id)).toEqual(["definite_failure"]);
     // The reclaimer shares the key, so it replays that blocked attempt; its
@@ -1203,7 +1243,7 @@ integration("appointment reminder claim under PostgreSQL concurrency", () => {
 
         const [practice] = await ownerDb
           .insert(schema.practices)
-          .values({ name: "Synthetic Reminder Clinic" })
+          .values({ name: "Synthetic Reminder Clinic", appointmentRemindersEnabled: true, appointmentReminderLeadHours: 72 })
           .returning();
         const [client] = await ownerDb
           .insert(schema.clients)
@@ -1215,6 +1255,12 @@ integration("appointment reminder claim under PostgreSQL concurrency", () => {
           .returning();
         const practiceId = practice!.id;
         const clientId = client!.id;
+        const [location] = await ownerDb.insert(schema.locations).values({
+          practiceId, name: "Synthetic reminder location", isPrimary: true,
+        }).returning();
+        const [patient] = await ownerDb.insert(schema.patients).values({
+          practiceId, clientId, name: "Miso", species: "feline",
+        }).returning();
 
         const results: string[] = [];
         for (const scenario of SCENARIOS) {
@@ -1344,7 +1390,7 @@ integration("appointment reminder claim under PostgreSQL concurrency", () => {
         results.push(
           await unknownEmailLifecycle(ownerDb, appDb, practiceId, clientId),
         );
-        const fixture: ReminderFixture = { ownerDb, appDb, practiceId, clientId };
+        const fixture: ReminderFixture = { ownerDb, appDb, practiceId, clientId, patientId: patient!.id, locationId: location!.id };
         results.push(await redispatchFailuresNeverAdvanceTheAttempt(fixture));
         results.push(await rateLimitedEmailRetriesUnderOneKey(fixture));
         results.push(await commitFailureAfterAcceptanceIsUnknown(fixture));
@@ -1356,6 +1402,7 @@ integration("appointment reminder claim under PostgreSQL concurrency", () => {
         results.push(
           await reconciledSmsFailureIsRetryableOnce(fixture, databaseUrl.toString()),
         );
+        results.push(await cancelledClaimNeverSends(fixture, databaseUrl.toString()));
         console.log(results.join("\n"));
       } finally {
         await app?.end({ timeout: 5 });

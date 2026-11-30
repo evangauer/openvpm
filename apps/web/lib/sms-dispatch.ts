@@ -1081,7 +1081,7 @@ async function dispatchWinner(
         const rejected: SendMessageResult = {
           status: "definite_failure",
           error:
-            "Another send took over this reminder before dispatch; this one was stopped.",
+            "This reminder was superseded or the appointment is no longer eligible; this send was stopped.",
         };
         await appendProviderResult(
           tx as unknown as Database,

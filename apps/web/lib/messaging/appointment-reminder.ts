@@ -624,8 +624,10 @@ export async function claimAppointmentReminderCommunication(
  * immediately before the call: locks the reminder row and confirms this claim
  * still owns it (pending, no outcome, same claim token, expected channel). A
  * claimant that stalled while another sender reclaimed or advanced the row
- * gets false and must not send. The lock is held through the provider call,
- * so no other claimer can take the row over mid-send.
+ * gets false and must not send. Recheck and lock the appointment too: a valid
+ * claim cannot authorize a reminder after cancellation or rescheduling.
+ * Locks are held through the provider call, so a cancellation that commits
+ * first prevents sending; an already-started provider call drains first.
  */
 export async function lockAppointmentReminderClaimForSend(
   db: Pick<Database, "select">,
@@ -636,7 +638,12 @@ export async function lockAppointmentReminderClaimForSend(
   },
 ): Promise<boolean> {
   const [row] = await db
-    .select({ id: communications.id })
+    .select({
+      id: communications.id,
+      clientId: communications.clientId,
+      dedupeKey: communications.dedupeKey,
+      subject: communications.subject,
+    })
     .from(communications)
     .where(
       and(
@@ -651,7 +658,63 @@ export async function lockAppointmentReminderClaimForSend(
     )
     .limit(1)
     .for("update");
-  return Boolean(row);
+  if (!row?.clientId) return false;
+  const identity =
+    /^reminder:appointment:([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}):(.+)$/i.exec(
+      row.dedupeKey ?? "",
+    );
+  if (!identity) return false;
+  const startTime = new Date(identity[2]!);
+  if (!Number.isFinite(startTime.getTime())) return false;
+  const automated = row.subject === AUTOMATED_APPOINTMENT_REMINDER_SUBJECT;
+  const now = new Date();
+  const [appointment] = await db
+    .select({ id: appointments.id })
+    .from(appointments)
+    .innerJoin(
+      practices,
+      and(eq(practices.id, appointments.practiceId), isNull(practices.deletedAt)),
+    )
+    .innerJoin(
+      clients,
+      and(
+        eq(clients.id, appointments.clientId),
+        eq(clients.practiceId, appointments.practiceId),
+        isNull(clients.deletedAt),
+      ),
+    )
+    .innerJoin(
+      patients,
+      and(
+        eq(patients.id, appointments.patientId),
+        eq(patients.practiceId, appointments.practiceId),
+        eq(patients.clientId, appointments.clientId),
+        isNull(patients.deletedAt),
+      ),
+    )
+    .where(
+      and(
+        eq(appointments.id, identity[1]!),
+        eq(appointments.practiceId, options.practiceId),
+        eq(appointments.clientId, row.clientId),
+        eq(appointments.startTime, startTime),
+        eq(appointments.status, "confirmed"),
+        isNull(appointments.deletedAt),
+        automated
+          ? and(
+              eq(practices.appointmentRemindersEnabled, true),
+              gte(appointments.startTime, now),
+              lte(
+                appointments.startTime,
+                sql`${now.toISOString()}::timestamptz + (${practices.appointmentReminderLeadHours} * interval '1 hour')`,
+              ),
+            )
+          : undefined,
+      ),
+    )
+    .limit(1)
+    .for("share", { of: appointments });
+  return Boolean(appointment);
 }
 
 type ReminderEmailProviderResult = {
