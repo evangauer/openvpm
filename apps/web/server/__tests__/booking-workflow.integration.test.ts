@@ -12,6 +12,8 @@ const run = process.env.BOOKING_WORKFLOW_DB_INTEGRATION === "1" ? describe.seque
 run("public and owner booking with persisted intake and provider readiness", () => {
   it("uses one live policy, retains request identity and confirms only ready providers", async () => {
     const f = await disposableClinic();
+    const originalDatabaseUrl = process.env.DATABASE_URL;
+    process.env.DATABASE_URL = f.appUrl;
     try {
       const [practice, otherPractice] = await f.ownerDb.insert(schema.practices).values([
         { name: "Synthetic booking clinic", timezone: "UTC" }, { name: "Other synthetic clinic", timezone: "UTC" },
@@ -152,6 +154,39 @@ run("public and owner booking with persisted intake and provider readiness", () 
       const races = await Promise.allSettled([owner().requestAppointment({ ...request, preferredTime: "16:00" }), publicBooking.book({ ...publicRequest, time: "16:00" })]);
       expect(races.filter(row => row.status === "fulfilled")).toHaveLength(1);
       expect((await f.ownerDb.select().from(schema.appointments).where(and(eq(schema.appointments.practiceId, practice!.id), eq(schema.appointments.startTime, new Date(date + "T16:00:00Z")))))).toHaveLength(1);
-    } finally { await f.close(); }
+      // Public name matching must preserve species and reject ambiguous identities.
+      const [matchingClient] = await f.ownerDb.insert(schema.clients).values({practiceId:practice!.id,firstName:"Same",lastName:"Name Fictional",email:"same-name@example.invalid"}).returning();
+      const [dog, cat] = await f.ownerDb.insert(schema.patients).values([
+        {practiceId:practice!.id,clientId:matchingClient!.id,name:"Maple",species:"canine" as const},
+        {practiceId:practice!.id,clientId:matchingClient!.id,name:"Maple",species:"feline" as const},
+      ]).returning();
+      const sameNameRequest={...publicRequest,time:"08:00",contact:{...publicRequest.contact,email:"same-name@example.invalid"},pet:{name:"MAPLE",species:"feline" as const}};
+      await publicBooking.book(sameNameRequest);
+      const [catIntake]=await f.ownerDb.select().from(schema.bookingIntakeSubmissions).where(eq(schema.bookingIntakeSubmissions.patientId,cat!.id));
+      expect(catIntake).toMatchObject({patientId:cat!.id,clientId:matchingClient!.id,channel:"public"});expect(catIntake!.patientId).not.toBe(dog!.id);
+      await f.ownerDb.insert(schema.patients).values({practiceId:practice!.id,clientId:matchingClient!.id,name:"Maple",species:"feline"});
+      const counts=async()=>({appointments:(await f.ownerDb.select().from(schema.appointments)).length,intakes:(await f.ownerDb.select().from(schema.bookingIntakeSubmissions)).length,messages:(await f.ownerDb.select().from(schema.communications)).length});
+      const beforeAmbiguity=await counts();
+      const neutral={code:"PRECONDITION_FAILED",message:"We couldn't place this request online. Please contact the clinic or use your secure owner portal."};
+      await expect(publicBooking.book({...sameNameRequest,time:"08:30"})).rejects.toMatchObject(neutral);
+      expect(await counts()).toEqual(beforeAmbiguity);
+      await f.ownerDb.insert(schema.clients).values({practiceId:practice!.id,firstName:"Duplicate",lastName:"Fictional",email:"SAME-NAME@example.invalid"});
+      await expect(publicBooking.book({...sameNameRequest,time:"08:30",pet:{name:"New pet",species:"canine"}})).rejects.toMatchObject(neutral);
+      expect(await counts()).toEqual(beforeAmbiguity);
+      // Cancelled visits still retain retrievable reviewed owner intake.
+      await staffFor(doctor!).reviewIntake({appointmentId:catIntake!.appointmentId,patientId:cat!.id,submissionId:catIntake!.id});
+      await staff.updateStatus({id:catIntake!.appointmentId,status:"cancelled"});
+      const {patientsRouter}=await import("../routers/patients");
+      const adminPatients=patientsRouter.createCaller({db:f.db,session:{user:{...doctor!,role:"admin"}}} as never);
+      await expect(adminPatients.delete({id:cat!.id})).rejects.toMatchObject({code:"PRECONDITION_FAILED"});
+      expect(await staff.getIntake({appointmentId:catIntake!.appointmentId,patientId:cat!.id})).toMatchObject({submission:{id:catIntake!.id,reviewedBy:doctor!.id}});
+      // A decided owner request without clinical records is independently retained.
+      const [requestPet]=await f.ownerDb.insert(schema.patients).values({practiceId:practice!.id,clientId:client!.id,name:"Request evidence only",species:"canine"}).returning();
+      const [requestVisit]=await f.ownerDb.insert(schema.appointments).values({practiceId:practice!.id,clientId:client!.id,patientId:requestPet!.id,locationId:location!.id,startTime:new Date(date+"T17:00:00Z"),endTime:new Date(date+"T17:30:00Z"),status:"scheduled"}).returning();
+      const ownerChange=await owner().submitOwnerRequest({operationId:randomUUID(),patientId:requestPet!.id,targetId:requestVisit!.id,kind:"cancel",reason:"Fictional owner cancellation"});
+      await staff.updateStatus({id:requestVisit!.id,status:"cancelled",ownerRequestId:ownerChange.id});
+      await expect(adminPatients.delete({id:requestPet!.id})).rejects.toMatchObject({code:"PRECONDITION_FAILED"});
+      expect((await owner().getOwnerRequests({})).find(row=>row.request.id===ownerChange.id)?.request.state).toBe("accepted");
+    } finally { process.env.DATABASE_URL = originalDatabaseUrl; await f.close(); }
   }, 180_000);
 });

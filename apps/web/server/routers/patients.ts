@@ -324,6 +324,8 @@ function retainedPatientHistoryPredicate(
 ) {
   return sql<boolean>`
     exists (select 1 from ${ownerDocumentShares} where ${ownerDocumentShares.practiceId} = ${practiceId} and ${ownerDocumentShares.patientId} = ${patientId})
+    or exists (select 1 from ${bookingIntakeSubmissions} where ${bookingIntakeSubmissions.practiceId} = ${practiceId} and ${bookingIntakeSubmissions.patientId} = ${patientId})
+    or exists (select 1 from ${ownerRequests} where ${ownerRequests.practiceId} = ${practiceId} and ${ownerRequests.patientId} = ${patientId})
     or exists (
       select 1
       from ${prescriptionEvents}
@@ -1282,7 +1284,7 @@ export const patientsRouter = createRouter({
           throw new TRPCError({
             code: "PRECONDITION_FAILED",
             message:
-              "This patient has retained clinical or prescription history and cannot be deleted. Mark the patient inactive or deceased instead.",
+              "This patient has retained clinical, prescription, or owner-request history and cannot be deleted. Mark the patient inactive or deceased instead.",
           });
         }
 

@@ -679,7 +679,7 @@ export const bookingRouter = createRouter({
 
       // Find the client by email within this practice, or create one when
       // the page allows new clients.
-      const [existingClient] = await ctx.db
+      const matchingClients = await ctx.db
         .select({ id: clients.id })
         .from(clients)
         .where(
@@ -689,7 +689,14 @@ export const bookingRouter = createRouter({
             sql`lower(${clients.email}) = ${input.contact.email}`,
           ),
         )
-        .limit(1);
+        .limit(2);
+
+      const ambiguousIdentity = () => new TRPCError({
+        code: "PRECONDITION_FAILED",
+        message: "We couldn't place this request online. Please contact the clinic or use your secure owner portal.",
+      });
+      if (matchingClients.length > 1) throw ambiguousIdentity();
+      const existingClient = matchingClients[0];
 
       let clientId: string;
       let isNewClient = false;
@@ -719,8 +726,9 @@ export const bookingRouter = createRouter({
         isNewClient = true;
       }
 
-      // Reuse the client's pet when the name matches; otherwise add it.
-      const [existingPatient] = await ctx.db
+      // Reuse only one exact household/name/species match. Never guess which
+      // pet owns the immutable intake when identities are ambiguous.
+      const matchingPatients = await ctx.db
         .select({ id: patients.id, name: patients.name })
         .from(patients)
         .where(
@@ -728,11 +736,15 @@ export const bookingRouter = createRouter({
             eq(patients.practiceId, practice.id),
             eq(patients.clientId, clientId),
             eq(patients.status, "active"),
+            eq(patients.species, input.pet.species),
             isNull(patients.deletedAt),
             sql`lower(${patients.name}) = ${input.pet.name.toLowerCase()}`,
           ),
         )
-        .limit(1);
+        .limit(2);
+
+      if (matchingPatients.length > 1) throw ambiguousIdentity();
+      const existingPatient = matchingPatients[0];
 
       let patientId: string;
       let petName: string;
