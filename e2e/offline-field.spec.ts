@@ -677,6 +677,7 @@ test("sidebar tools persist per account, stay available after unpinning, and res
     "Billing",
     "Inventory",
     "Inbox",
+    "AI Receptionist",
     "Recalls",
     "Care Reminders",
     "Imported History",
@@ -793,6 +794,9 @@ test("sidebar tools persist per account, stay available after unpinning, and res
     tools.getByRole("link", { name: "Open Reports", exact: true }),
   ).toHaveCount(0);
   await expect(
+    tools.getByRole("link", { name: "Open AI Receptionist", exact: true }),
+  ).toHaveCount(0);
+  await expect(
     tools.getByRole("link", {
       name: "Open Controlled Substances",
       exact: true,
@@ -862,7 +866,7 @@ test("sidebar upgrades preserve preview pins, synchronize across tabs, and recov
       .click();
     await expect(
       page.getByRole("list", { name: "Full navigation" }).getByRole("link"),
-    ).toHaveCount(18);
+    ).toHaveCount(19);
   } finally {
     await peer.close();
   }
@@ -874,7 +878,7 @@ test("sidebar upgrades preserve preview pins, synchronize across tabs, and recov
   await openMainNavigation(page);
   await expect(
     page.getByRole("list", { name: "Full navigation" }).getByRole("link"),
-  ).toHaveCount(18);
+  ).toHaveCount(19);
   await expect(
     page.getByRole("link", { name: "Settings", exact: true }),
   ).toBeVisible();
@@ -1029,6 +1033,7 @@ test("sidebar preserves familiar navigation for every clinic staff role", async 
     "Billing",
     "Inventory",
     "Inbox",
+    "AI Receptionist",
     "Recalls",
     "Care Reminders",
     "Imported History",
@@ -1050,6 +1055,7 @@ test("sidebar preserves familiar navigation for every clinic staff role", async 
     ],
     front_desk: ["Agent", "Controlled Substances", "Reports", "Settings"],
     viewer: [
+      "AI Receptionist",
       "Recalls",
       "Agent",
       "Controlled Substances",
@@ -1081,6 +1087,9 @@ test("sidebar preserves familiar navigation for every clinic staff role", async 
     await expect(
       tools.getByRole("link", { name: "Open Reports", exact: true }),
     ).toHaveCount(hidden.includes("Reports") ? 0 : 1);
+    await expect(
+      tools.getByRole("link", { name: "Open AI Receptionist", exact: true }),
+    ).toHaveCount(hidden.includes("AI Receptionist") ? 0 : 1);
     await tools
       .getByRole("radio", { name: "Focused navigation", exact: true })
       .check();
