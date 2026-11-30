@@ -22,11 +22,18 @@ import { withCommonDrugNames } from "./drug-names";
  *    a self-hosted clinic keeps audio on its own machine with a local Whisper
  *    server, and how a clinic whose AI model cannot take audio records at all.
  * 2. Otherwise, a model that accepts audio (Gemini): SCRIBE_TRANSCRIPTION_MODEL,
- *    or the cheaper Flash-Lite tier when the AI model is a Gemini model.
- *    Transcription needs no reasoning, so it runs at the minimal thinking
- *    level, and the drug-name list sits in the system prompt, which is the
- *    same for every part of a clinic's recordings so the provider can serve
- *    it from its prompt cache instead of billing it in full each time.
+ *    or Gemini Flash when the AI model is a Gemini model. Transcription needs
+ *    no reasoning, so it runs at the minimal thinking level. The drug-name
+ *    list sits in the system prompt, which is the same for every part of a
+ *    clinic's recordings.
+ *
+ * The model is given the audio and nothing that reads like a transcript. Shown
+ * the end of the transcript so far, Gemini models often continued that text
+ * with plausible clinical detail that was never said (a different blood
+ * pressure, a different recheck interval) instead of transcribing the audio.
+ * The smaller Flash-Lite tier also returned nothing for clear speech in about
+ * one part in ten, at every thinking level. Both were measured on fictional
+ * visit recordings; see docs/scribe.md.
  */
 
 export const SCRIBE_TRANSCRIPTION_MODEL_ENV = "SCRIBE_TRANSCRIPTION_MODEL";
@@ -37,7 +44,7 @@ export const SCRIBE_TRANSCRIPTION_MAX_OUTPUT_TOKENS = 2048;
 export const SCRIBE_TRANSCRIPTION_TIMEOUT_MS = 30_000;
 const SPEECH_SERVER_DEFAULT_MODEL = "whisper-1";
 /** Default audio model when the AI model is Gemini and no override is set. */
-export const SCRIBE_DEFAULT_GEMINI_TRANSCRIPTION_MODEL = "gemini-3.5-flash-lite";
+export const SCRIBE_DEFAULT_GEMINI_TRANSCRIPTION_MODEL = "gemini-3.5-flash";
 export const SCRIBE_PREVIOUS_TAIL_MAX_LENGTH = 600;
 /** A 45-second segment of fast speech is well under this. */
 const SEGMENT_TEXT_MAX_LENGTH = 4000;
@@ -68,8 +75,8 @@ function transcriptionModelOverride(): string | undefined {
 }
 
 /**
- * The model that transcribes on the AI-model path: the override, else
- * Flash-Lite when the AI model is Gemini. undefined falls back to the AI model
+ * The model that transcribes on the AI-model path: the override, else Gemini
+ * Flash when the AI model is Gemini. undefined falls back to the AI model
  * itself (which then has to accept audio).
  */
 export function scribeTranscriptionModelId(): string | undefined {
@@ -117,7 +124,11 @@ const MODEL_HINT_LIMITS = { maxTerms: 300, maxCharacters: 4000 };
 
 export interface ScribeSegmentInput {
   wav: Uint8Array;
-  /** The end of the transcript so far, so wording stays consistent. */
+  /**
+   * The end of the transcript so far. Only a speech-to-text server reads it,
+   * as the spelling hint that kind of server is built to take. It is never
+   * sent to an AI model: see the note at the top of this file.
+   */
   previousTail?: string;
   patientName?: string;
   species?: string;
@@ -139,9 +150,13 @@ export function buildTranscriptionSystemPrompt(
   return `${SCRIBE_TRANSCRIPTION_SYSTEM_PROMPT}\n\nDrug and product names, for spelling only (the clinic's own first):\n${names.join(", ")}`;
 }
 
-/** The part of the request that changes with every segment. */
+/**
+ * The part of the request that changes with every segment. It carries names
+ * for spelling and never any earlier transcript text, so the only words the
+ * model can write down are the ones in the audio.
+ */
 export function buildTranscriptionPrompt(
-  input: Omit<ScribeSegmentInput, "wav" | "vocabulary">,
+  input: Pick<ScribeSegmentInput, "patientName" | "species">,
 ): string {
   let prompt = "Transcribe this part of a veterinary visit recording.\n";
   const patientName = input.patientName?.trim();
@@ -150,10 +165,6 @@ export function buildTranscriptionPrompt(
     prompt += "\nFor spelling only, as entered by the clinician:\n";
     if (patientName) prompt += `Patient name: ${patientName}\n`;
     if (species) prompt += `Species: ${species}\n`;
-  }
-  const tail = input.previousTail?.trim().replace(/"{3,}/g, '"');
-  if (tail) {
-    prompt += `\nThe recording continues from this earlier text. Do not repeat it:\n"""\n${tail}\n"""\n`;
   }
   return prompt;
 }
