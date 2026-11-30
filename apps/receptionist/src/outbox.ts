@@ -29,14 +29,23 @@ export class DiskOutbox {
     return this.stableWorkerId;
   }
 
+  async checkStorage(): Promise<void> {
+    const stat = await lstat(this.directory);
+    if (!stat.isDirectory() || stat.isSymbolicLink()) throw new Error("Outbox storage unavailable");
+    const probe = join(this.directory, `.probe-${randomUUID()}`);
+    const file = await open(probe, "wx", 0o600);
+    try { await file.writeFile("storage-check", "utf8"); await file.sync(); } finally { await file.close(); }
+    await unlink(probe);
+    const directory = await open(this.directory, "r");
+    try { await directory.sync(); } finally { await directory.close(); }
+  }
+
   async initialize(): Promise<void> {
     await mkdir(this.directory, { recursive: true, mode: 0o700 });
     if (!(await lstat(this.directory)).isDirectory() || (await lstat(this.directory)).isSymbolicLink()) throw new Error("Outbox must be a private directory");
     await chmod(this.directory, 0o700);
     // Verify durable storage before admitting a call.
-    const probe = join(this.directory, `.probe-${randomUUID()}`);
-    const file = await open(probe, "wx", 0o600);
-    await file.sync(); await file.close(); await unlink(probe);
+    await this.checkStorage();
     const workerPath = join(this.directory, ".worker-id");
     try {
       const workerFile = await open(workerPath, "wx", 0o600);
@@ -170,6 +179,8 @@ export class DiskOutbox {
   }
   async hasPendingTransfer(callId: string): Promise<boolean> { return (await this.load(callId))?.transferPending ?? false; }
   async terminalFor(callId: string): Promise<CallOutbox["terminal"]> { return (await this.load(callId))?.terminal; }
+  /** Sensitive state for the locked maintenance command; never print it. */
+  async recoveryRecord(callId: string): Promise<CallOutbox | null> { return this.load(callId); }
   async pendingCount(): Promise<number> { return (await readdir(this.directory)).filter((name) => /^[a-f0-9]{64}\.json$/.test(name)).length; }
 
   /** Handles a lost completion acknowledgement, even after process restart. */

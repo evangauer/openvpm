@@ -469,7 +469,7 @@ function SettingsPageInner() {
             <div className="flex max-w-2xl flex-col items-start gap-4 rounded-lg border border-border bg-card p-6">
               <h3 className="font-heading text-lg font-semibold">AI Receptionist</h3>
               <p className="text-sm text-muted-foreground">Configure how the receptionist answers your practice&apos;s calls, what it can say, and where it transfers callers. Review messages and appointment requests in the same workspace.</p>
-              <Button asChild><Link href="/receptionist">Open receptionist</Link></Button>
+              <Button asChild><Link href="/receptionist?tab=settings">Set up & manage receptionist</Link></Button>
             </div>
           )}
           {activeTab === "billing" && <BillingTab />}

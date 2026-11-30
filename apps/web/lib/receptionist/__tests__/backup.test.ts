@@ -8,7 +8,7 @@ import {
   validatePracticeExportRestore,
 } from "@/lib/backup/export";
 
-const auditSections = ["receptionistConfigs", "receptionistCalls", "receptionistEvents"] as const;
+const auditSections = ["receptionistConfigs", "receptionistCalls", "receptionistEvents", "receptionistActivity"] as const;
 function emptyExport(): Record<string, unknown> {
   const practiceId = "00000000-0000-4000-8000-000000000001";
   return {
@@ -44,6 +44,15 @@ describe("portable receptionist audit history", () => {
     }
     expect(summarizePracticeExport(previous).missingSections).toEqual([]);
     expect(validatePracticeExportRestore(previous)).toEqual({ valid: true, errors: [] });
+  });
+
+  it("accepts the earlier three-section audit format and removes test authorization from exported settings", () => {
+    const previous = emptyExport();
+    delete previous.receptionistActivity;
+    delete (previous.counts as Record<string, unknown>).receptionistActivity;
+    expect(validatePracticeExportRestore(previous)).toEqual({ valid: true, errors: [] });
+    expect(sanitizePracticeExportRows("receptionistConfigs", [{ id: "config", enabled: true, greeting: "Clinic greeting", testCallerNumber: "+12025550123", testExpiresAt: "later", testRevision: 3, approvedCallId: "test", approvedRevision: 3, approvedAt: "earlier", approvedBy: "actor" }])).toEqual([{ id: "config", enabled: false, greeting: "Clinic greeting" }]);
+    expect(sanitizePracticeExportRows("receptionistActivity", [{ id: "note", callId: "call", actorId: "staff", action: "note", body: "Called back" }])).toEqual([{ id: "note", callId: "call", actorId: "staff", action: "note", body: "Called back" }]);
   });
 
   it("requires complete new audit sections once any receptionist history is present", () => {

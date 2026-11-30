@@ -1,18 +1,32 @@
 import { randomBytes } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
-import { and, asc, eq, isNull, lte, ne, or, sql } from "drizzle-orm";
-import { locations, practices, receptionistCalls, receptionistConfigs, receptionistEvents } from "@openpims/db";
+import { and, asc, desc, eq, inArray, isNull, lte, ne, or, sql } from "drizzle-orm";
+import { locations, practices, receptionistCalls, receptionistConfigs, receptionistEvents, receptionistServiceStatus } from "@openpims/db";
 import type { Database } from "@openpims/db/client";
 import { RECEPTIONIST_LEASE_SECONDS, RECEPTIONIST_MAX_EVENTS, type InternalRequest, type InternalResponse } from "@openpims/receptionist";
 import { billingEnforced } from "@/lib/billing/plans";
 import { readHostedAiAccess } from "@/lib/billing/ai-access";
 import { canReserveCall, hashLease, hostedIncludedSeconds, internalTokenConfigured, periodMonth, phoneBindings, receptionistEnabled, settlementBudget } from "./policy";
+import { callConfigurationSnapshot, phoneNumbersMatch, selectCallConfiguration, testCallCanContinue } from "./configuration";
 
 type Call = typeof receptionistCalls.$inferSelect;
 const callWhere = (id: string) => and(eq(receptionistCalls.id, id), isNull(receptionistCalls.deletedAt));
 const configWhere = (practiceId: string, locationId: string) => and(eq(receptionistConfigs.practiceId, practiceId), eq(receptionistConfigs.locationId, locationId), isNull(receptionistConfigs.deletedAt));
 const expiresAt = (now: Date) => new Date(now.getTime() + RECEPTIONIST_LEASE_SECONDS * 1000);
 const token = () => randomBytes(32).toString("hex");
+
+export async function serviceHealth(db: Database, practiceId: string, locationId: string, now = new Date()) {
+  const lines = phoneBindings().filter((binding) => binding.practiceId === practiceId && binding.locationId === locationId).map((binding) => binding.phoneNumber);
+  if (!lines.length) return { status: "not_connected" as const, lastSeenAt: null, storageReady: false };
+  const rows = await db.select({ phoneNumber: receptionistServiceStatus.phoneNumber, lastSeenAt: receptionistServiceStatus.lastSeenAt, storageReady: receptionistServiceStatus.storageReady }).from(receptionistServiceStatus)
+    .where(and(eq(receptionistServiceStatus.practiceId, practiceId), eq(receptionistServiceStatus.locationId, locationId), inArray(receptionistServiceStatus.phoneNumber, lines), isNull(receptionistServiceStatus.deletedAt))).orderBy(desc(receptionistServiceStatus.lastSeenAt));
+  // Each routed number must have a serving worker with healthy storage. One
+  // connected line must not make unserved lines appear ready for publication.
+  const healthyLines = lines.map((phoneNumber) => rows.find((row) => row.phoneNumber === phoneNumber && row.storageReady && row.lastSeenAt.getTime() > now.getTime() - 90_000));
+  const allHealthy = healthyLines.every((row) => Boolean(row));
+  const lastSeenAt = allHealthy ? new Date(Math.min(...healthyLines.map((row) => row!.lastSeenAt.getTime()))) : rows[0]?.lastSeenAt ?? null;
+  return { status: allHealthy ? "online" as const : "offline" as const, lastSeenAt, storageReady: allHealthy };
+}
 
 export async function practiceUsage(db: Database, practiceId: string, now = new Date()) {
   const [usage] = await db.select({
@@ -67,9 +81,14 @@ async function admit(db: Database, request: Extract<InternalRequest, { action: "
   if (reason) return { status: "denied", reason };
   const [config] = await db.select().from(receptionistConfigs).where(configWhere(binding.practiceId, binding.locationId)).limit(1);
   const [location] = await db.select().from(locations).where(and(eq(locations.id, binding.locationId), eq(locations.practiceId, binding.practiceId), isNull(locations.deletedAt))).limit(1);
-  if (!config?.enabled || !location) return { status: "denied", reason: "receptionist_disabled" };
+  if (!config || !location) return { status: "denied", reason: "receptionist_disabled" };
+  const selected = selectCallConfiguration(config, request.callerNumber, now);
+  const boundPhoneNumbers = phoneBindings().filter((line) => line.practiceId === binding.practiceId && line.locationId === binding.locationId).map((line) => line.phoneNumber).sort();
+  if (selected?.mode === "live" && !phoneNumbersMatch(boundPhoneNumbers, config.publishedPhoneNumbers)) return { status: "denied", reason: "phone_setup_requires_test" };
+  if (!selected) return { status: "denied", reason: "receptionist_disabled" };
+  const activeConfig = selected.draft;
   const usage = await practiceUsage(db, binding.practiceId, now);
-  const denied = canReserveCall({ ...usage, maxConcurrentCalls: config.maxConcurrentCalls, requestedSeconds: config.maxCallSeconds, hosted: billingEnforced() });
+  const denied = canReserveCall({ ...usage, maxConcurrentCalls: activeConfig.maxConcurrentCalls, requestedSeconds: activeConfig.maxCallSeconds, hosted: billingEnforced() });
   if (denied) return { status: "denied", reason: denied };
   const leaseToken = request.admissionToken;
   const leaseExpiresAt = expiresAt(now);
@@ -77,13 +96,14 @@ async function admit(db: Database, request: Extract<InternalRequest, { action: "
     practiceId: binding.practiceId, locationId: binding.locationId, configId: config.id,
     providerCallId: request.providerCallId, webhookEventId: request.webhookEventId,
     callerNumber: request.callerNumber, calledNumber: request.calledNumber, startedAt: now,
-    reservedSeconds: config.maxCallSeconds, periodMonth: periodMonth(now),
+    reservedSeconds: activeConfig.maxCallSeconds, periodMonth: periodMonth(now), mode: selected.mode,
+    configRevision: selected.revision, configSnapshot: callConfigurationSnapshot(activeConfig, boundPhoneNumbers),
     workerId: request.workerId, leaseHash: hashLease(leaseToken), leaseExpiresAt,
   }).onConflictDoNothing().returning({ id: receptionistCalls.id });
   if (!call) return { status: "duplicate" };
   return {
     status: "admitted", callId: call.id, leaseToken, leaseExpiresAt: leaseExpiresAt.toISOString(), startedAt: now.toISOString(),
-    config: { practiceName: practice.name, locationName: location.name, timezone: practice.timezone, hours: config.hours, greeting: config.greeting, instructions: config.instructions, transferNumber: config.transferNumber, maxCallSeconds: config.maxCallSeconds, voice: config.voice },
+    config: { practiceName: practice.name, locationName: location.name, timezone: practice.timezone, hours: activeConfig.hours, greeting: activeConfig.greeting, instructions: activeConfig.instructions, faqs: activeConfig.faqs, emergencyInstructions: activeConfig.emergencyInstructions, transferNumber: activeConfig.transferNumber, maxCallSeconds: activeConfig.maxCallSeconds, voice: activeConfig.voice },
   };
 }
 
@@ -92,6 +112,33 @@ function ownsCall(call: Call, request: { workerId: string; leaseToken: string })
 }
 
 export async function dispatchInternalRequest(db: Database, request: InternalRequest, now = new Date()): Promise<InternalResponse> {
+  if (request.action === "service_status") {
+    const bindings = phoneBindings();
+    const selected = [...new Set(request.phoneNumbers)].map((phone) => bindings.find((binding) => binding.phoneNumber === phone));
+    if (selected.some((binding) => !binding)) return { status: "rejected", reason: "number_not_configured" };
+    for (const binding of selected) {
+      const [location] = await db.select({ id: locations.id }).from(locations).where(and(eq(locations.id, binding!.locationId), eq(locations.practiceId, binding!.practiceId), isNull(locations.deletedAt))).limit(1);
+      if (!location) return { status: "rejected", reason: "location_unavailable" };
+    }
+    for (const binding of selected) await db.insert(receptionistServiceStatus).values({ ...binding!, workerId: request.workerId, storageReady: request.storageReady, version: request.version, lastSeenAt: now })
+      .onConflictDoUpdate({ target: [receptionistServiceStatus.phoneNumber, receptionistServiceStatus.workerId], set: { practiceId: binding!.practiceId, locationId: binding!.locationId, storageReady: request.storageReady, version: request.version, lastSeenAt: now, deletedAt: null, updatedAt: now } });
+    return { status: "status_recorded" };
+  }
+  if (request.action === "inspect_recovery" || request.action === "claim_recovery") {
+    const [call] = await db.select().from(receptionistCalls).where(and(callWhere(request.callId), eq(receptionistCalls.workerId, request.workerId))).for("update").limit(1);
+    if (!call) return { status: "rejected", reason: "call_not_owned" };
+    const identity = { callId: call.id, providerCallId: call.providerCallId, startedAt: call.startedAt.toISOString(), maxCallSeconds: call.reservedSeconds };
+    if (request.action === "inspect_recovery") return { status: "recovery_inspection", ...identity, callStatus: call.status as "active" | "recovering" | "ended", leaseExpiresAt: call.leaseExpiresAt.toISOString() };
+    if (call.status === "ended") return { status: "completed" };
+    const retry = call.status === "recovering" && ownsCall(call, request);
+    if (!retry && call.leaseExpiresAt > now) return { status: "rejected", reason: "call_lease_active" };
+    const leaseExpiresAt = expiresAt(now);
+    // A stable operator proof can retry a lost claim acknowledgement. Every
+    // fresh claim fences the previous runtime or recovery owner; no new call,
+    // provider action or allowance release is performed here.
+    await db.update(receptionistCalls).set({ status: "recovering", leaseHash: hashLease(request.leaseToken), leaseExpiresAt }).where(callWhere(call.id));
+    return { status: "recovery_claimed", ...identity, leaseToken: request.leaseToken, leaseExpiresAt: leaseExpiresAt.toISOString() };
+  }
   if (request.action === "admit") return admit(db, request, now);
   if (request.action === "recover") {
     const stale = await db.select().from(receptionistCalls)
@@ -128,14 +175,18 @@ export async function dispatchInternalRequest(db: Database, request: InternalReq
     if (call.status === "recovering") return { status: "stop", reason: "recovery_required" };
     if (now.getTime() >= call.startedAt.getTime() + call.reservedSeconds * 1000) return { status: "stop", reason: "duration_limit" };
     const reason = await admissionReason(db, call.practiceId);
-    const [config] = await db.select({ enabled: receptionistConfigs.enabled }).from(receptionistConfigs).where(configWhere(call.practiceId, call.locationId)).limit(1);
+    const [config] = await db.select().from(receptionistConfigs).where(configWhere(call.practiceId, call.locationId)).limit(1);
     const [location] = await db.select({ id: locations.id }).from(locations).where(and(eq(locations.id, call.locationId), eq(locations.practiceId, call.practiceId), isNull(locations.deletedAt))).limit(1);
     const binding = phoneBindings().find((item) => item.phoneNumber === call.calledNumber && item.practiceId === call.practiceId && item.locationId === call.locationId);
-    if (reason || !config?.enabled || !binding || !location) return { status: "stop", reason: reason ?? "receptionist_disabled" };
+    const boundPhoneNumbers = phoneBindings().filter((line) => line.practiceId === call.practiceId && line.locationId === call.locationId).map((line) => line.phoneNumber).sort();
+    const bindingReady = config && phoneNumbersMatch(boundPhoneNumbers, config.publishedPhoneNumbers);
+    const configured = config && (call.mode === "test" ? testCallCanContinue(config, call, now) : config.enabled && config.publishedConfig !== null && bindingReady);
+    if (reason || !configured || !binding || !location) return { status: "stop", reason: reason ?? "receptionist_disabled" };
     const leaseExpiresAt = expiresAt(now);
     await db.update(receptionistCalls).set({ leaseExpiresAt }).where(callWhere(call.id));
     return { status: "continue", leaseExpiresAt: leaseExpiresAt.toISOString() };
   }
+  if (request.event.type === "reconciliation" && call.status !== "recovering") return { status: "rejected", reason: "recovery_claim_required" };
   if (call.eventCount >= RECEPTIONIST_MAX_EVENTS) return { status: "rejected", reason: "event_limit" };
   await db.insert(receptionistEvents).values({ practiceId: call.practiceId, callId: call.id, eventId: request.eventId, sequence: call.eventCount + 1, type: request.event.type, payload: request.event });
   await db.update(receptionistCalls).set({ eventCount: call.eventCount + 1 }).where(callWhere(call.id));

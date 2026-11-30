@@ -1,174 +1,480 @@
 "use client";
 
-import { useState, type FormEvent } from "react";
-import Link from "next/link";
-import { Phone, Save } from "lucide-react";
+import { useState } from "react";
+import {
+  Check,
+  CheckCircle2,
+  Circle,
+  Copy,
+  Pause,
+  Phone,
+  Play,
+} from "lucide-react";
 import { toast } from "sonner";
-import { receptionistConfigSchema, type ReceptionistConfigInput } from "@openpims/receptionist";
 import { trpc } from "@/lib/trpc";
-import { useUnsavedChangesGuard } from "@/lib/use-unsaved-changes-guard";
 import { Button } from "@/components/ui/button";
-import { Input } from "@/components/ui/input";
-import { Textarea } from "@/components/ui/textarea";
-import { Checkbox } from "@/components/ui/checkbox";
+import { Badge } from "@/components/ui/badge";
 import { FormField } from "@/components/ui/form-field";
-import { Card, CardHeader, CardTitle, CardDescription, CardContent, CardFooter } from "@/components/ui/card";
+import {
+  Card,
+  CardContent,
+  CardDescription,
+  CardFooter,
+  CardHeader,
+  CardTitle,
+} from "@/components/ui/card";
 import { EmptyState } from "@/components/common/empty-state";
 import { ReceptionistError, ReceptionistLoading } from "./feedback";
-import { durationLabel } from "./presentation";
+import { ReceptionistPracticeEditor } from "./practice-editor";
+import { ReceptionistTestCall } from "./test-call";
+import { receptionistSelectClass, type ReceptionistSetup } from "./setup-types";
 
-const selectClass = "h-10 w-full rounded-md border border-input bg-background px-3 text-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring";
+const steps = [
+  { id: "connect", label: "Connect your line" },
+  { id: "practice", label: "Practice information" },
+  { id: "test", label: "Make a test call" },
+  { id: "activate", label: "Review & activate" },
+] as const;
+type Step = (typeof steps)[number]["id"];
 
-export function ReceptionistSettings() {
+export function ReceptionistSettings({
+  onDirtyChanged,
+}: {
+  onDirtyChanged?: (dirty: boolean) => void;
+}) {
   const [selectedLocation, setSelectedLocation] = useState("");
-  const [hasUnsavedChanges, setHasUnsavedChanges] = useState(false);
-  const [isSaving, setIsSaving] = useState(false);
-  const locations = trpc.receptionist.listLocations.useQuery(undefined, { retry: false });
-  const availability = trpc.receptionist.availability.useQuery(undefined, { retry: false });
+  const [dirty, setDirty] = useState(false);
+  const [saving, setSaving] = useState(false);
+  const locations = trpc.receptionist.listLocations.useQuery(undefined, {
+    retry: false,
+  });
+  const availability = trpc.receptionist.availability.useQuery(undefined, {
+    retry: false,
+  });
   const locationId = selectedLocation || locations.data?.[0]?.id || "";
-  if (locations.isLoading || availability.isLoading) return <ReceptionistLoading>Loading settings…</ReceptionistLoading>;
-  if (locations.error || availability.error || !availability.data) return <ReceptionistError onRetry={() => { void locations.refetch(); void availability.refetch(); }} />;
-  if (!availability.data.canManage) return <p className="p-6 text-sm text-muted-foreground">A practice administrator can change receptionist settings.</p>;
-  if (!locationId) return <EmptyState icon={Phone} title="Add a practice location first" description="The receptionist connects calls to a location and its team." />;
-  const state = availability.data;
+  const changeDirty = (value: boolean) => {
+    setDirty(value);
+    onDirtyChanged?.(value);
+  };
+  if (locations.isLoading || availability.isLoading)
+    return <ReceptionistLoading>Loading setup…</ReceptionistLoading>;
+  if (locations.error || availability.error || !availability.data)
+    return (
+      <ReceptionistError
+        onRetry={() => {
+          void locations.refetch();
+          void availability.refetch();
+        }}
+      />
+    );
+  if (!availability.data.canManage)
+    return (
+      <p className="p-6 text-sm text-muted-foreground">
+        A practice administrator can set up and manage the receptionist.
+      </p>
+    );
+  if (!locationId)
+    return (
+      <EmptyState
+        icon={Phone}
+        title="Add a practice location first"
+        description="The receptionist connects calls to a location and its team."
+        action={{
+          label: "Open practice settings",
+          onClick: () => window.location.assign("/settings"),
+        }}
+      />
+    );
   return (
-    <div className="flex flex-col gap-5 py-4">
-      <Card>
-        <CardHeader>
-          <CardTitle>Connect your front desk</CardTitle>
-          <CardDescription>Grok answers with the practice information you approve below. Staff review messages and appointment requests in the call inbox.</CardDescription>
-        </CardHeader>
-        <CardContent className="flex flex-col gap-4">
-          {state.message ? <p role="status" className="text-sm text-muted-foreground">{state.message}</p> : null}
-          <p className="text-sm text-muted-foreground">
-            {state.mode === "hosted" ? "Managed phone setup and a configured voice allowance are required before calls can be answered." : "Your server administrator connects a phone number and your xAI account. Provider credentials stay on the server."}
-          </p>
-          {state.usage ? <p className="text-sm">This month: {durationLabel(state.usage.usedSeconds)} used · {durationLabel(state.usage.reservedSeconds)} reserved for calls{state.usage.includedSeconds != null ? ` · ${durationLabel(state.usage.includedSeconds)} allowance` : ""}. Voice usage is separate from text AI actions. Automatic overage charging is not enabled.</p> : null}
-          <FormField label="Practice location" htmlFor="receptionist-location">
-            <select id="receptionist-location" className={selectClass} value={locationId} disabled={isSaving} onChange={(event) => {
-              if (hasUnsavedChanges && !window.confirm("Discard unsaved receptionist settings for this location?")) return;
-              setHasUnsavedChanges(false);
-              setSelectedLocation(event.target.value);
-            }}>
-              {locations.data?.map((location) => <option key={location.id} value={location.id}>{location.name}</option>)}
-            </select>
-          </FormField>
-        </CardContent>
-        <CardFooter><Button asChild variant="outline"><Link href="/receptionist">Open call inbox</Link></Button></CardFooter>
-      </Card>
-      <LocationSettings key={locationId} locationId={locationId} onDirtyChanged={setHasUnsavedChanges} onSavingChanged={setIsSaving} />
+    <div className="flex flex-col gap-5">
+      <div className="max-w-sm">
+        <FormField label="Practice location" htmlFor="receptionist-location">
+          <select
+            id="receptionist-location"
+            className={receptionistSelectClass}
+            value={locationId}
+            disabled={saving}
+            onChange={(e) => {
+              if (
+                dirty &&
+                !window.confirm(
+                  "Discard unsaved receptionist settings for this location?",
+                )
+              )
+                return;
+              changeDirty(false);
+              setSelectedLocation(e.target.value);
+            }}
+          >
+            {locations.data?.map((location) => (
+              <option key={location.id} value={location.id}>
+                {location.name}
+              </option>
+            ))}
+          </select>
+        </FormField>
+      </div>
+      <LocationSetup
+        key={locationId}
+        locationId={locationId}
+        mode={availability.data.mode}
+        onDirtyChanged={changeDirty}
+        onSavingChanged={setSaving}
+      />
     </div>
   );
 }
 
-function LocationSettings({ locationId, onDirtyChanged, onSavingChanged }: { locationId: string; onDirtyChanged: (dirty: boolean) => void; onSavingChanged: (saving: boolean) => void }) {
-  const result = trpc.receptionist.getConfig.useQuery({ locationId }, { retry: false, refetchOnWindowFocus: false });
-  if (result.isLoading) return <ReceptionistLoading>Loading this location…</ReceptionistLoading>;
-  if (result.error || !result.data) return <ReceptionistError onRetry={() => void result.refetch()} />;
-  const { config, phoneNumbers, timezone, locationName } = result.data;
-  const initial: ReceptionistConfigInput = {
-    locationId,
-    enabled: config.enabled,
-    greeting: config.greeting,
-    instructions: config.instructions,
-    hours: config.hours,
-    transferNumber: config.transferNumber,
-    voice: config.voice,
-    maxCallSeconds: config.maxCallSeconds,
-    maxConcurrentCalls: config.maxConcurrentCalls,
-  };
-  return <SettingsForm key={JSON.stringify(initial)} initial={initial} phoneNumbers={phoneNumbers} timezone={timezone} locationName={locationName} onDirtyChanged={onDirtyChanged} onSavingChanged={onSavingChanged} />;
-}
-
-function SettingsForm({ initial, phoneNumbers, timezone, locationName, onDirtyChanged, onSavingChanged }: {
-  initial: ReceptionistConfigInput;
-  phoneNumbers: string[];
-  timezone: string;
-  locationName: string;
+function LocationSetup({
+  locationId,
+  mode,
+  onDirtyChanged,
+  onSavingChanged,
+}: {
+  locationId: string;
+  mode: "hosted" | "self_hosted";
   onDirtyChanged: (dirty: boolean) => void;
   onSavingChanged: (saving: boolean) => void;
 }) {
   const utils = trpc.useUtils();
-  const [form, setForm] = useState(initial);
-  const [errors, setErrors] = useState<Record<string, string>>({});
-  const dirty = JSON.stringify(initial) !== JSON.stringify(form);
-  useUnsavedChangesGuard(dirty, "Your receptionist settings are not saved. Leave and discard these changes?");
-  const save = trpc.receptionist.saveConfig.useMutation({
+  const [chosenStep, setStep] = useState<Step | null>(null);
+  const [dirty, setDirty] = useState(false);
+  const [saving, setSaving] = useState(false);
+  const result = trpc.receptionist.getConfig.useQuery(
+    { locationId },
+    { retry: false, refetchOnWindowFocus: false, refetchInterval: 10000 },
+  );
+  const refresh = async () => {
+    await Promise.all([
+      utils.receptionist.getConfig.invalidate({ locationId }),
+      utils.receptionist.availability.invalidate(),
+    ]);
+  };
+  const pause = trpc.receptionist.pause.useMutation({
     onSuccess: async () => {
-      onDirtyChanged(false);
-      await Promise.all([
-        utils.receptionist.getConfig.invalidate({ locationId: initial.locationId }),
-        utils.receptionist.availability.invalidate(),
-      ]);
-      toast.success("Receptionist settings saved");
+      await refresh();
+      toast.success("Receptionist paused");
     },
-    onError: (error) => toast.error(error.message),
-    onSettled: () => onSavingChanged(false),
+    onError: (e) => toast.error(e.message),
   });
-  function update<K extends keyof ReceptionistConfigInput>(key: K, value: ReceptionistConfigInput[K]) {
-    const next = { ...form, [key]: value };
-    setForm(next);
-    onDirtyChanged(JSON.stringify(next) !== JSON.stringify(initial));
-    setErrors((current) => ({ ...current, [key]: "" }));
-  }
-  function submit(event: FormEvent) {
-    event.preventDefault();
-    const parsed = receptionistConfigSchema.safeParse(form);
-    if (!parsed.success) {
-      const next: Record<string, string> = {};
-      for (const issue of parsed.error.issues) next[String(issue.path[0])] ??= issue.message;
-      setErrors(next);
+  const publish = trpc.receptionist.publish.useMutation({
+    onSuccess: async () => {
+      await refresh();
+      toast.success("Receptionist activated");
+    },
+    onError: (e) => toast.error(e.message),
+  });
+  if (result.isLoading)
+    return <ReceptionistLoading>Loading this location…</ReceptionistLoading>;
+  if (result.error || !result.data)
+    return <ReceptionistError onRetry={() => void result.refetch()} />;
+  const data = result.data;
+  const step = chosenStep ?? (data.config.enabled ? "activate" : "connect");
+  const complete = {
+    connect: data.phoneNumbers.length > 0 && data.service.status === "online",
+    practice: Boolean(
+      data.config.hours &&
+      data.config.emergencyInstructions &&
+      (data.config.instructions || data.config.faqs.length),
+    ),
+    test: data.approvedTest?.revision === data.revision,
+    activate:
+      data.config.enabled &&
+      !data.needsRetest &&
+      data.publishedRevision === data.revision,
+  };
+  function choose(next: Step) {
+    if (saving) return;
+    if (dirty && !window.confirm("Discard the unsaved changes to this draft?"))
       return;
-    }
-    onSavingChanged(true);
-    save.mutate(parsed.data);
+    setDirty(false);
+    onDirtyChanged(false);
+    setStep(next);
   }
   return (
-    <form onSubmit={submit}>
-      <fieldset disabled={save.isPending} className="min-w-0">
-      <Card>
-        <CardHeader>
-          <CardTitle>{locationName} reception</CardTitle>
-          <CardDescription>{phoneNumbers.length ? `Assigned line: ${phoneNumbers.join(", ")}` : "No phone number assigned. Your server administrator must connect this location before enabling calls."} · {timezone}</CardDescription>
-        </CardHeader>
-        <CardContent className="flex flex-col gap-5">
-          <label className="flex items-start gap-3 text-sm">
-            <Checkbox checked={form.enabled} disabled={save.isPending || (!phoneNumbers.length && !form.enabled)} onChange={(event) => update("enabled", event.target.checked)} />
-            <span><span className="font-medium">Answer calls with the AI receptionist</span><span className="mt-1 block text-muted-foreground">Enabling allows calls once the phone connection is configured. Place a test call before forwarding your practice&apos;s main line.</span></span>
-          </label>
-          <FormField label="Opening greeting" htmlFor="receptionist-greeting" error={errors.greeting} required description="Identify the practice and tell callers they are speaking with an AI receptionist.">
-            <Textarea id="receptionist-greeting" value={form.greeting} onChange={(e) => update("greeting", e.target.value)} maxLength={1000} rows={3} aria-invalid={Boolean(errors.greeting)} required />
-          </FormField>
-          <FormField label="Reception hours and after-hours instructions" htmlFor="receptionist-hours" error={errors.hours} description={`Use the practice timezone (${timezone}). Include where callers should go when the team is unavailable.`}>
-            <Textarea id="receptionist-hours" value={form.hours} onChange={(e) => update("hours", e.target.value)} maxLength={2000} rows={3} aria-invalid={Boolean(errors.hours)} />
-          </FormField>
-          <FormField label="Approved practice information" htmlFor="receptionist-facts" error={errors.instructions} description="Include services, directions, routine questions, and your emergency contact instructions. Do not put patient records, passwords, or clinical treatment instructions here.">
-            <Textarea id="receptionist-facts" value={form.instructions} onChange={(e) => update("instructions", e.target.value)} maxLength={12000} rows={7} aria-invalid={Boolean(errors.instructions)} />
-          </FormField>
-          <FormField label="Staff transfer number" htmlFor="receptionist-transfer" error={errors.transferNumber} description="International format, for example +12025550123. Leave blank to take messages only. Use a staffed line that does not forward back to this receptionist.">
-            <Input id="receptionist-transfer" type="tel" value={form.transferNumber ?? ""} onChange={(e) => update("transferNumber", e.target.value || null)} maxLength={16} placeholder="+12025550123" aria-invalid={Boolean(errors.transferNumber)} />
-          </FormField>
-          <div className="grid gap-4 sm:grid-cols-3">
-            <FormField label="Voice" htmlFor="receptionist-voice" error={errors.voice}>
-              <select id="receptionist-voice" className={selectClass} value={form.voice} onChange={(e) => update("voice", e.target.value as ReceptionistConfigInput["voice"])}>
-                {["Ara", "Rex", "Sal", "Eve", "Leo"].map((voice) => <option key={voice} value={voice}>{voice}</option>)}
-              </select>
-            </FormField>
-            <FormField label="Maximum call seconds" htmlFor="receptionist-duration" error={errors.maxCallSeconds} description="60–900 seconds per call.">
-              <Input id="receptionist-duration" type="number" min={60} max={900} step={1} value={form.maxCallSeconds} onChange={(e) => update("maxCallSeconds", e.target.valueAsNumber)} aria-invalid={Boolean(errors.maxCallSeconds)} required />
-            </FormField>
-            <FormField label="Concurrent practice calls" htmlFor="receptionist-concurrency" error={errors.maxConcurrentCalls} description="Admit a call to this line only while the practice has fewer than this many active calls (1–5).">
-              <Input id="receptionist-concurrency" type="number" min={1} max={5} step={1} value={form.maxConcurrentCalls} onChange={(e) => update("maxConcurrentCalls", e.target.valueAsNumber)} aria-invalid={Boolean(errors.maxConcurrentCalls)} required />
-            </FormField>
+    <div className="flex flex-col gap-5">
+      <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-border bg-card p-5">
+        <div>
+          <div className="flex flex-wrap items-center gap-2">
+            <h2 className="font-semibold">{data.locationName}</h2>
+            <Badge
+              variant={
+                data.needsRetest
+                  ? "warning"
+                  : data.config.enabled
+                    ? "default"
+                    : "secondary"
+              }
+            >
+              {data.needsRetest
+                ? "Retest required"
+                : data.config.enabled
+                  ? "Answering enabled"
+                  : data.publishedRevision
+                    ? "Paused"
+                    : "Not activated"}
+            </Badge>
+            {data.hasUnpublishedChanges ? (
+              <Badge variant="outline">Unpublished changes</Badge>
+            ) : null}
           </div>
-          <p className="text-sm text-muted-foreground">The receptionist can answer practice questions, take messages and appointment requests, and connect callers to your team. It does not book appointments, give clinical advice, or access patient charts. Call transcripts and messages are saved for authorized practice staff.</p>
-        </CardContent>
-        <CardFooter className="flex-wrap gap-3">
-          <Button type="submit" disabled={save.isPending || !dirty}><Save className="mr-2 size-4" aria-hidden="true" />{save.isPending ? "Saving…" : "Save settings"}</Button>
-          {dirty ? <p role="status" className="text-sm text-muted-foreground">Unsaved changes</p> : null}
-        </CardFooter>
-      </Card>
-      </fieldset>
-    </form>
+          <p className="mt-1 text-sm text-muted-foreground">
+            {data.phoneNumbers.join(" · ") || "No phone number connected"}
+            {data.publishedRevision
+              ? ` · Published version ${data.publishedRevision}`
+              : ""}
+          </p>
+        </div>
+        {data.config.enabled ? (
+          <Button
+            variant="outline"
+            disabled={pause.isPending}
+            onClick={() => pause.mutate({ locationId })}
+          >
+            <Pause className="mr-2 size-4" aria-hidden="true" />
+            {pause.isPending ? "Pausing…" : "Pause receptionist"}
+          </Button>
+        ) : null}
+      </div>
+      {data.needsRetest ? (
+        <p
+          role="status"
+          className="rounded-md border border-amber-500/40 bg-amber-500/5 p-4 text-sm"
+        >
+          Phone assignments changed after this version was published. Calls are
+          paused until you test the current connection and publish again.
+        </p>
+      ) : null}
+      <nav aria-label="Receptionist setup steps">
+        <ol className="grid gap-2 sm:grid-cols-2 lg:grid-cols-4">
+          {steps.map((item, index) => (
+            <li key={item.id}>
+              <button
+                type="button"
+                onClick={() => choose(item.id)}
+                disabled={saving}
+                aria-current={step === item.id ? "step" : undefined}
+                className={`flex min-h-14 w-full items-center gap-3 rounded-md border px-4 py-3 text-left text-sm font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring ${step === item.id ? "border-primary bg-primary/5 text-primary" : "border-border bg-card hover:bg-accent"}`}
+              >
+                <span
+                  className={`flex size-7 shrink-0 items-center justify-center rounded-full text-xs ${step === item.id ? "bg-primary text-primary-foreground" : "bg-muted text-muted-foreground"}`}
+                >
+                  {complete[item.id] ? (
+                    <Check className="size-4" aria-label="Complete" />
+                  ) : (
+                    index + 1
+                  )}
+                </span>
+                {item.label}
+              </button>
+            </li>
+          ))}
+        </ol>
+      </nav>
+      {step === "connect" ? (
+        <ConnectionStep
+          data={data}
+          mode={mode}
+          onContinue={() => choose("practice")}
+        />
+      ) : null}
+      {step === "practice" ? (
+        <ReceptionistPracticeEditor
+          key={locationId}
+          data={data}
+          onDirtyChanged={(value) => {
+            setDirty(value);
+            onDirtyChanged(value);
+          }}
+          onSavingChanged={(value) => {
+            setSaving(value);
+            onSavingChanged(value);
+          }}
+          onSaved={() => setStep("test")}
+        />
+      ) : null}
+      {step === "test" ? (
+        <ReceptionistTestCall
+          key={data.revision}
+          data={data}
+          onApproved={() => setStep("activate")}
+        />
+      ) : null}
+      {step === "activate" ? (
+        <Card>
+          <CardHeader>
+            <CardTitle>
+              {data.config.enabled
+                ? "Manage your published receptionist"
+                : "Ready to answer for your practice?"}
+            </CardTitle>
+            <CardDescription>
+              Activation publishes this tested draft. Caller requests arrive in
+              your practice inbox for staff follow-up.
+            </CardDescription>
+          </CardHeader>
+          <CardContent className="flex flex-col gap-5">
+            <ReadinessChecks data={data} />
+            <dl className="grid gap-4 rounded-md bg-muted p-4 text-sm sm:grid-cols-2">
+              <div>
+                <dt className="text-muted-foreground">Version to publish</dt>
+                <dd className="mt-1 font-medium">Draft {data.revision}</dd>
+              </div>
+              <div>
+                <dt className="text-muted-foreground">Human handoff</dt>
+                <dd className="mt-1 font-medium">
+                  {data.config.transferNumber || "Messages for staff follow-up"}
+                </dd>
+              </div>
+              <div>
+                <dt className="text-muted-foreground">Call limits</dt>
+                <dd className="mt-1 font-medium">
+                  {data.config.maxCallSeconds / 60} minutes ·{" "}
+                  {data.config.maxConcurrentCalls} simultaneous calls
+                </dd>
+              </div>
+              <div>
+                <dt className="text-muted-foreground">Test review</dt>
+                <dd className="mt-1 font-medium">
+                  {data.approvedTest?.revision === data.revision
+                    ? "Approved for this draft"
+                    : "A completed test needs review"}
+                </dd>
+              </div>
+            </dl>
+            <p className="text-sm text-muted-foreground">
+              Keep your carrier&apos;s staff or voicemail fallback configured
+              for paused, unavailable, and over-limit calls. Activation does not
+              change your carrier settings.
+            </p>
+          </CardContent>
+          <CardFooter>
+            <Button
+              disabled={
+                publish.isPending ||
+                !data.readiness.canPublish ||
+                Boolean(data.config.enabled && !data.hasUnpublishedChanges)
+              }
+              onClick={() =>
+                publish.mutate({ locationId, expectedRevision: data.revision })
+              }
+            >
+              <Play className="mr-2 size-4" aria-hidden="true" />
+              {publish.isPending
+                ? "Activating…"
+                : data.config.enabled
+                  ? "Publish tested changes"
+                  : "Activate receptionist"}
+            </Button>
+          </CardFooter>
+        </Card>
+      ) : null}
+    </div>
+  );
+}
+
+function ReadinessChecks({ data }: { data: ReceptionistSetup }) {
+  return (
+    <ul className="divide-y divide-border rounded-md border border-border px-4">
+      {data.readiness.checks.map((check) => (
+        <li key={check.id} className="flex items-start gap-3 py-4">
+          {check.status === "ready" ? (
+            <CheckCircle2
+              className="mt-0.5 size-5 shrink-0 text-primary"
+              aria-hidden="true"
+            />
+          ) : (
+            <Circle
+              className="mt-0.5 size-5 shrink-0 text-muted-foreground"
+              aria-hidden="true"
+            />
+          )}
+          <div>
+            <p className="text-sm font-medium">
+              {check.label}
+              <span className="sr-only">: {check.status}</span>
+            </p>
+            <p className="mt-1 text-sm text-muted-foreground">{check.detail}</p>
+          </div>
+        </li>
+      ))}
+    </ul>
+  );
+}
+
+function ConnectionStep({
+  data,
+  mode,
+  onContinue,
+}: {
+  data: ReceptionistSetup;
+  mode: "hosted" | "self_hosted";
+  onContinue: () => void;
+}) {
+  return (
+    <Card>
+      <CardHeader>
+        <CardTitle>Connect a number to {data.locationName}</CardTitle>
+        <CardDescription>
+          {mode === "hosted"
+            ? "Your OpenVPM operator connects your phone service and configures your practice's voice allowance."
+            : "Connect your own xAI account and phone carrier to the voice worker. Credentials stay on your server."}
+        </CardDescription>
+      </CardHeader>
+      <CardContent className="flex flex-col gap-5">
+        <div className="flex flex-wrap items-center justify-between gap-3 rounded-md bg-muted p-4">
+          <div>
+            <p className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">
+              Receptionist number
+            </p>
+            <p className="mt-1 text-xl font-semibold">
+              {data.phoneNumbers.join(" · ") || "Waiting for a connected line"}
+            </p>
+            <p className="mt-1 text-sm text-muted-foreground">
+              {data.service.status === "online"
+                ? "Voice worker online · persistent storage checked"
+                : data.service.status === "offline"
+                  ? "Voice worker unavailable · check the service before testing"
+                  : "Waiting for the voice worker to connect"}
+            </p>
+          </div>
+          {data.phoneNumbers[0] ? (
+            <Button
+              variant="outline"
+              size="sm"
+              onClick={async () => {
+                try {
+                  await navigator.clipboard.writeText(data.phoneNumbers[0]!);
+                  toast.success("Phone number copied");
+                } catch {
+                  toast.error(
+                    "Could not copy the number. Select it above to copy.",
+                  );
+                }
+              }}
+            >
+              <Copy className="mr-2 size-4" aria-hidden="true" />
+              Copy number
+            </Button>
+          ) : null}
+        </div>
+        <ReadinessChecks data={data} />
+        <p className="text-sm text-muted-foreground">
+          An online worker confirms the connection to OpenVPM. Your test call
+          will verify the carrier, voice provider, and staff handoff together.
+        </p>
+        <a
+          href="https://docs.openvpm.com/guides/ai-receptionist"
+          target="_blank"
+          rel="noreferrer"
+          className="text-sm font-medium text-primary underline underline-offset-4"
+        >
+          Read the connection guide
+        </a>
+      </CardContent>
+      <CardFooter>
+        <Button onClick={onContinue}>Continue to practice information</Button>
+      </CardFooter>
+    </Card>
   );
 }

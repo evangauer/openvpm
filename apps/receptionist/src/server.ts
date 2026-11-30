@@ -19,9 +19,10 @@ function respond(res: ServerResponse, status: number, value: Record<string, unkn
   res.end(JSON.stringify(value));
 }
 
-export function createReceptionistServer(config: RuntimeEnvironment, supervisor: CallSupervisor) {
+export function createReceptionistServer(config: RuntimeEnvironment, supervisor: CallSupervisor, isReady: () => boolean = () => false) {
   const server = createServer(async (req, res) => {
     if (req.method === "GET" && req.url === "/healthz") { respond(res, 200, { status: "ok" }); return; }
+    if (req.method === "GET" && req.url === "/readyz") { const ready = isReady(); respond(res, ready ? 200 : 503, { status: ready ? "ready" : "unavailable" }); return; }
     if (req.method !== "POST" || req.url !== "/webhooks/xai") { respond(res, 404, { error: "Not found" }); return; }
     if (!req.headers["content-type"]?.split(";")[0].trim().match(/^application\/json$/i)) { respond(res, 415, { error: "JSON required" }); return; }
     const header = (name: string) => typeof req.headers[name] === "string" ? req.headers[name] as string : "";

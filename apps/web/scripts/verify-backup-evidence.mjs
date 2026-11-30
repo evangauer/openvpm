@@ -95,6 +95,7 @@ const PRACTICE_EXPORT_SECTIONS = [
   "receptionistConfigs",
   "receptionistCalls",
   "receptionistEvents",
+  "receptionistActivity",
 ];
 const ADDITIVE_REPORT_SECTIONS = ["offlineFieldBatches", "labReportReceipts", "labReportDecisions"];
 const RECEPTIONIST_AUDIT_SECTIONS = ["receptionistConfigs", "receptionistCalls", "receptionistEvents"];
@@ -149,6 +150,7 @@ function validateCanonicalCounts(value, label) {
     ),
     // Existing v9 catalogs predate the entire audit projection. A partly
     // missing projection is still an error, rather than silently zeroed.
+    ...(!Object.hasOwn(value, "receptionistActivity") ? { receptionistActivity: 0 } : {}),
     ...(RECEPTIONIST_AUDIT_SECTIONS.every((section) => !Object.hasOwn(value, section))
       ? Object.fromEntries(RECEPTIONIST_AUDIT_SECTIONS.map((section) => [section, 0]))
       : {}),
@@ -305,6 +307,7 @@ export function verifyBackupEvidence(input) {
   }
   for (const section of PRACTICE_EXPORT_SECTIONS) {
     if (
+      (section === "receptionistActivity" && backup[section] === undefined && !Object.hasOwn(backup.counts, section)) ||
       RECEPTIONIST_AUDIT_SECTIONS.includes(section) &&
       RECEPTIONIST_AUDIT_SECTIONS.every((key) => backup[key] === undefined && !Object.hasOwn(backup.counts, key))
     ) continue;

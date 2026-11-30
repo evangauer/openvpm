@@ -841,6 +841,27 @@
       "when": 1796010833119,
       "tag": "0119_receptionist",
       "breakpoints": true
+    },
+    {
+      "idx": 120,
+      "version": "7",
+      "when": 1796015554825,
+      "tag": "0120_receptionist_management",
+      "breakpoints": true
+    },
+    {
+      "idx": 121,
+      "version": "7",
+      "when": 1796016273661,
+      "tag": "0121_receptionist_reconciliation",
+      "breakpoints": true
+    },
+    {
+      "idx": 122,
+      "version": "7",
+      "when": 1796017042195,
+      "tag": "0122_receptionist_phone_publication",
+      "breakpoints": true
     }
   ]
 }
