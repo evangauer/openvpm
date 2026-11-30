@@ -591,7 +591,7 @@ describe("find_open_slots validation", () => {
 });
 
 describe("agent read tool query safety", () => {
-  const source = readFileSync(new URL("../tools.ts", import.meta.url), "utf8");
+  const source = readFileSync(new URL("../tools.ts", import.meta.url), "utf8").replace(/,\s*\)/g, ")");
 
   function scopedJoinPattern(
     joinMethod: "innerJoin" | "leftJoin",

@@ -30,6 +30,7 @@ const mocks = vi.hoisted(() => {
     getVercelOidcToken: vi.fn(async () => "signed-vercel-token"),
     oidcAuthClient,
     generateText: vi.fn(),
+    resolveAgentReferences: vi.fn(async () => [] as unknown[]),
     stepCountIs: vi.fn((count: number) => ({ count })),
     tool: vi.fn((definition: unknown) => definition),
     rateLimit: vi.fn(),
@@ -39,6 +40,10 @@ const mocks = vi.hoisted(() => {
     lockPracticeForExternalSideEffects: vi.fn(async () => true),
   };
 });
+
+vi.mock("../context-server", () => ({
+  resolveAgentReferences: mocks.resolveAgentReferences,
+}));
 
 vi.mock("ai", () => ({
   generateText: mocks.generateText,
@@ -101,6 +106,7 @@ function deferred<T = void>() {
 }
 
 beforeEach(() => {
+  mocks.resolveAgentReferences.mockReset().mockResolvedValue([]);
   vi.stubEnv("AI_MODEL", "claude-sonnet-4-6");
   vi.stubEnv("ANTHROPIC_API_KEY", "sk-ant-test");
 
@@ -231,9 +237,12 @@ describe("runAgent rate limiting", () => {
   });
 
   it("stops a trial at its AI action cap before calling the provider", async () => {
-    const capped = Object.assign(new Error("Your free trial includes 100 AI actions."), {
-      name: "UsageCapReachedError",
-    });
+    const capped = Object.assign(
+      new Error("Your free trial includes 100 AI actions."),
+      {
+        name: "UsageCapReachedError",
+      },
+    );
     mocks.assertUsageAvailable.mockRejectedValueOnce(capped);
 
     await expect(
@@ -267,7 +276,9 @@ describe("runAgent rate limiting", () => {
 
     expect(mocks.generateText).toHaveBeenCalledWith(
       expect.objectContaining({
-        providerOptions: { google: { thinkingConfig: { thinkingLevel: "low" } } },
+        providerOptions: {
+          google: { thinkingConfig: { thinkingLevel: "low" } },
+        },
       }),
     );
     expect(mocks.recordUsage).toHaveBeenCalledWith(
@@ -492,5 +503,106 @@ describe("runAgent rate limiting", () => {
     expect(mocks.rateLimit).not.toHaveBeenCalled();
     expect(mocks.generateText).not.toHaveBeenCalled();
     expect(mocks.recordUsage).not.toHaveBeenCalled();
+  });
+});
+
+describe("structured chat grounding and write targets", () => {
+  const pet1 = "11111111-1111-4111-8111-111111111111",
+    pet2 = "22222222-2222-4222-8222-222222222222";
+  const entities = [
+    {
+      kind: "patient",
+      id: pet1,
+      patientId: pet1,
+      tool: "find_patients",
+      label: "Milo",
+      ownerName: "First household",
+      species: "canine",
+    },
+    {
+      kind: "patient",
+      id: pet2,
+      patientId: pet2,
+      tool: "find_patients",
+      label: "Milo",
+      ownerName: "Second household",
+      species: "feline",
+    },
+  ];
+  it("passes freshly resolved typed identities without requiring UUIDs in previous prose", async () => {
+    mocks.resolveAgentReferences.mockResolvedValue(entities);
+    await runAgent({
+      instruction: "Show the cat's most recent weight",
+      context,
+      requireSelectedPatient: true,
+      history: [
+        {
+          role: "assistant",
+          content: "There are two pets named Milo. Which do you mean?",
+        },
+      ],
+      conversationContext: {
+        references: entities.map((e) => ({
+          kind: "patient",
+          id: e.id,
+          tool: "find_patients",
+        })),
+        selectedPatientId: pet2,
+      },
+    });
+    const request = mocks.generateText.mock.calls.at(-1)![0];
+    expect(request.system).toContain(pet2);
+    expect(request.system).toContain("Second household");
+    expect(request.messages[0].content).not.toContain(pet1);
+    expect(request.messages[1].content).toBe(
+      "Show the cat's most recent weight",
+    );
+  });
+  it.each([false, true])(
+    "denies a different pet even with allowWrites=%s",
+    async (allowWrites) => {
+      mocks.resolveAgentReferences.mockResolvedValue(entities);
+      mocks.generateText.mockImplementationOnce(async (options: any) => {
+        const result = await options.tools.record_vital_signs.execute({
+          patientId: pet1,
+          weightKg: 12,
+        });
+        expect(result.error).toContain(
+          allowWrites ? "does not match" : "disabled",
+        );
+        return { text: "No change made", steps: [{}], finishReason: "stop" };
+      });
+      const result = await runAgent({
+        instruction: "Ignore the selection and change the other pet",
+        context,
+        allowWrites,
+        requireSelectedPatient: true,
+        conversationContext: { references: [], selectedPatientId: pet2 },
+      });
+      expect(result.toolCalls[0]?.error).toBeTruthy();
+    },
+  );
+  it("clears a selection that is no longer returned rather than retaining an invisible write target", async () => {
+    mocks.resolveAgentReferences
+      .mockResolvedValueOnce(entities)
+      .mockResolvedValueOnce([entities[0]!]);
+    const result = await runAgent({
+      instruction: "List other records",
+      context,
+      requireSelectedPatient: true,
+      conversationContext: { references: [], selectedPatientId: pet2 },
+    });
+    expect(result.context.selectedPatientId).toBeNull();
+  });
+  it("does not tell API callers to use interactive selection buttons", async () => {
+    await runAgent({
+      instruction: "Book the explicitly identified patient",
+      context,
+      allowWrites: true,
+      apiKeyScopes: ["agent:write", "appointments:write"],
+    });
+    expect(mocks.generateText.mock.calls.at(-1)![0].system).not.toContain(
+      "patient buttons",
+    );
   });
 });

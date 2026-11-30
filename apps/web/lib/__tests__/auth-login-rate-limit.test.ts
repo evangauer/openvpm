@@ -796,3 +796,20 @@ describe("email-gated demo login", () => {
     ).resolves.toBeNull();
   });
 });
+
+
+describe("Agent recovery login isolation", () => {
+  it("creates a fresh nonce only at sign-in and exposes it without changing credentials", async () => {
+    const jwt = authOptions.callbacks!.jwt!;
+    const first = await jwt({token:{},user:{...mocks.activeUser,sessionVersion:2}} as never);
+    expect(first.agentSessionId).toMatch(/^[a-f0-9-]{36}$/);
+    const refreshed = await jwt({token:{...first}} as never);
+    expect(refreshed.agentSessionId).toBe(first.agentSessionId);
+    const next = await jwt({token:{},user:{...mocks.activeUser,sessionVersion:2}} as never);
+    expect(next.agentSessionId).not.toBe(first.agentSessionId);
+    const session = await authOptions.callbacks!.session!({session:{user:{}},token:first} as never);
+    expect(session).toMatchObject({user:{agentSessionId:first.agentSessionId}});
+    const legacy = await jwt({token:{id:"legacy"}} as never);
+    expect(legacy.agentSessionId).toBeUndefined();
+  });
+});

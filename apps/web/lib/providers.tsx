@@ -11,6 +11,8 @@ import { Analytics } from "@vercel/analytics/next";
 import { filterVercelAnalyticsEvent } from "./analytics-privacy";
 import { createAppQueryClient } from "./query-client";
 import { trpc } from "./trpc";
+import { clearAgentConversation } from "./agent/conversation";
+import { AgentConversationLifecycle } from "@/components/common/agent-conversation-lifecycle";
 
 export const ACTIVE_THEME = "light";
 
@@ -30,6 +32,7 @@ export function Providers({
       onSessionRevoked: () => {
         if (signingOut) return;
         signingOut = true;
+        clearAgentConversation();
         // Only a browser that still holds a staff session cookie is signed
         // out; signed-out visitors on public pages stay where they are.
         void getSession()
@@ -70,6 +73,7 @@ export function Providers({
     <trpc.Provider client={trpcClient} queryClient={queryClient}>
       <QueryClientProvider client={queryClient}>
         <SessionProvider>
+          <AgentConversationLifecycle />
           <ThemeProvider
             attribute="class"
             defaultTheme={ACTIVE_THEME}

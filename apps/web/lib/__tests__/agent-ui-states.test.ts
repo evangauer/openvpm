@@ -27,8 +27,8 @@ describe("agent UI states", () => {
     expect(source).toContain(
       "const canRun = !status.isLoading && configured && canUseAi",
     );
-    expect(source).toContain(
-      "const submitDisabled =\n    !canRun || !isAgentInstructionValid(instruction) || run.isPending",
+    expect(source.replace(/\s+/g, " ")).toContain(
+      "const submitDisabled = !canRun || !isAgentInstructionValid(instruction) || run.isPending",
     );
     expect(source).toContain(
       "if (!canRun && allowWrites) {\n      setAllowWrites(false);",
@@ -110,7 +110,7 @@ describe("agent UI states", () => {
     expect(source).toContain("if (!canRunAgentRole(session?.user?.role))");
     expect(source).toContain("Agent access is restricted");
     expect(source).toContain(
-      'return <AgentRunner isAdmin={session?.user?.role === "admin"} />',
+      'isAdmin={session?.user?.role === "admin"}',
     );
     expect(source).toContain("function AgentRunner({ isAdmin }");
     expect(source.indexOf("function AgentRunner({ isAdmin }")).toBeLessThan(

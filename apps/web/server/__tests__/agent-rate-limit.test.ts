@@ -87,7 +87,7 @@ const HOSTED_TRIAL_PRACTICE = {
   recoveryHold: false,
 };
 
-function caller(opts?: { selectResults?: unknown[][] }) {
+function caller(opts?: { selectResults?: unknown[][]; role?: string }) {
   const selectResults = [...(opts?.selectResults ?? [[{ id: PRACTICE_ID }]])];
   const select = vi.fn(() => {
     const result = selectResults.shift() ?? [];
@@ -118,7 +118,7 @@ function caller(opts?: { selectResults?: unknown[][] }) {
       id: USER_ID,
       email: "doctor@example.com",
       name: "Doctor",
-      role: "veterinarian",
+      role: opts?.role ?? "veterinarian",
       practiceId: PRACTICE_ID,
     },
   };
@@ -259,5 +259,39 @@ describe("agent router rate limits", () => {
       code: "FORBIDDEN",
       message: expect.stringContaining("Add a card to your trial"),
     });
+  });
+});
+
+describe("Agent chat context boundary", () => {
+  it.each(["front_desk", "technician", "viewer"])(
+    "denies %s before model or recovery access",
+    async (role) => {
+      await expect(
+        caller({ role }).run({ instruction: "Look up a patient" }),
+      ).rejects.toMatchObject({ code: "FORBIDDEN" });
+      await expect(caller({ role }).resume()).rejects.toMatchObject({
+        code: "FORBIDDEN",
+      });
+      expect(mocks.runAgent).not.toHaveBeenCalled();
+    },
+  );
+  it("accepts bounded long assistant replies without confusing them with instruction length", async () => {
+    await caller().run({
+      instruction: "What about the second pet?",
+      history: [{ role: "assistant", content: "x".repeat(8000) }],
+      conversationContext: { references: [], selectedPatientId: null },
+    });
+    expect(mocks.runAgent).toHaveBeenCalledWith(
+      expect.objectContaining({
+        requireSelectedPatient: true,
+        history: [{ role: "assistant", content: "x".repeat(8000) }],
+      }),
+    );
+    await expect(
+      caller().run({
+        instruction: "Continue",
+        history: [{ role: "assistant", content: "x".repeat(12001) }],
+      }),
+    ).rejects.toMatchObject({ code: "BAD_REQUEST" });
   });
 });

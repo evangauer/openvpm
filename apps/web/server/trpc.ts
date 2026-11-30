@@ -58,6 +58,7 @@ interface AppSession extends Session {
     role: UserRole;
     practiceId: string;
     sessionVersion?: number;
+    agentSessionId?: string;
     recoveryHold?: boolean;
     emailVerifiedAt?: Date | string | null;
     practiceCreatedAt?: Date | string | null;

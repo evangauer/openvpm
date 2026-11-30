@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import type { NextAuthOptions } from "next-auth";
 import CredentialsProvider from "next-auth/providers/credentials";
 import { compare } from "bcryptjs";
@@ -73,6 +74,8 @@ declare module "next-auth" {
       practiceId: string;
       /** Identity generation the session was issued for (users.session_version). */
       sessionVersion?: number;
+      /** Per-login recovery isolation; not an authorization credential. */
+      agentSessionId?: string;
       emailVerifiedAt?: Date | string | null;
       practiceCreatedAt?: Date | string | null;
       practiceInPreview?: boolean;
@@ -97,6 +100,7 @@ declare module "next-auth/jwt" {
     practiceId: string;
     /** Absent on sessions issued before versioning; treated as the default. */
     sessionVersion?: number;
+    agentSessionId?: string;
   }
 }
 
@@ -245,6 +249,7 @@ export const authOptions: NextAuthOptions = {
         token.role = user.role;
         token.practiceId = user.practiceId;
         token.sessionVersion = user.sessionVersion;
+        token.agentSessionId = randomUUID();
       }
       return token;
     },
@@ -253,6 +258,7 @@ export const authOptions: NextAuthOptions = {
       session.user.role = token.role;
       session.user.practiceId = token.practiceId;
       session.user.sessionVersion = token.sessionVersion;
+      session.user.agentSessionId = token.agentSessionId;
       return session;
     },
   },

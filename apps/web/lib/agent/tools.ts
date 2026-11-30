@@ -3,6 +3,7 @@ import {
   eq,
   and,
   isNull,
+  isNotNull,
   or,
   ilike,
   gte,
@@ -21,6 +22,7 @@ import {
   patients,
   appointments,
   vitalSigns,
+  patientWeights,
   vaccinationRecords,
   problemList,
   treatmentPlans,
@@ -133,16 +135,18 @@ const vitalTemperatureInput = clinicalDecimalInput("Temperature", {
   max: 45,
   scale: 1,
 });
-const vitalWeightInput = clinicalDecimalInput("Weight", { positive: true, max: 200, scale: 3 });
+const vitalWeightInput = clinicalDecimalInput("Weight", {
+  positive: true,
+  max: 200,
+  scale: 3,
+});
 const vitalCapillaryRefillInput = clinicalDecimalInput("Capillary refill", {
   min: 0,
   max: 10,
   scale: 1,
 });
 
-async function practiceTimeZone(
-  ctx: AgentToolContext
-): Promise<string | null> {
+async function practiceTimeZone(ctx: AgentToolContext): Promise<string | null> {
   const [practice] = await ctx.db
     .select({ timezone: practices.timezone })
     .from(practices)
@@ -165,7 +169,7 @@ function clientName(first?: string | null, last?: string | null): string {
 
 async function activeClientExists(
   ctx: AgentToolContext,
-  clientId: string
+  clientId: string,
 ): Promise<boolean> {
   const [client] = await ctx.db
     .select({ id: clients.id })
@@ -174,8 +178,8 @@ async function activeClientExists(
       and(
         eq(clients.id, clientId),
         eq(clients.practiceId, ctx.practiceId),
-        isNull(clients.deletedAt)
-      )
+        isNull(clients.deletedAt),
+      ),
     )
     .limit(1);
   return Boolean(client);
@@ -183,7 +187,7 @@ async function activeClientExists(
 
 async function activePatient(
   ctx: AgentToolContext,
-  patientId: string
+  patientId: string,
 ): Promise<{ id: string; clientId: string } | null> {
   const [patient] = await ctx.db
     .select({ id: patients.id, clientId: patients.clientId })
@@ -192,8 +196,8 @@ async function activePatient(
       and(
         eq(patients.id, patientId),
         eq(patients.practiceId, ctx.practiceId),
-        isNull(patients.deletedAt)
-      )
+        isNull(patients.deletedAt),
+      ),
     )
     .limit(1);
   return patient ?? null;
@@ -201,7 +205,7 @@ async function activePatient(
 
 async function activeDoctorExists(
   ctx: AgentToolContext,
-  doctorId: string
+  doctorId: string,
 ): Promise<boolean> {
   const [doctor] = await ctx.db
     .select({ id: users.id })
@@ -211,8 +215,8 @@ async function activeDoctorExists(
         eq(users.id, doctorId),
         eq(users.practiceId, ctx.practiceId),
         eq(users.isVeterinarian, true),
-        isNull(users.deletedAt)
-      )
+        isNull(users.deletedAt),
+      ),
     )
     .limit(1);
   return Boolean(doctor);
@@ -220,7 +224,7 @@ async function activeDoctorExists(
 
 async function activeRoomExists(
   ctx: AgentToolContext,
-  roomId: string
+  roomId: string,
 ): Promise<boolean> {
   const [room] = await ctx.db
     .select({ id: rooms.id })
@@ -229,8 +233,8 @@ async function activeRoomExists(
       and(
         eq(rooms.id, roomId),
         eq(rooms.practiceId, ctx.practiceId),
-        isNull(rooms.deletedAt)
-      )
+        isNull(rooms.deletedAt),
+      ),
     )
     .limit(1);
   return Boolean(room);
@@ -238,7 +242,7 @@ async function activeRoomExists(
 
 async function validateScheduleResources(
   ctx: AgentToolContext,
-  input: { doctorId?: string; roomId?: string }
+  input: { doctorId?: string; roomId?: string },
 ): Promise<{ ok: true } | { ok: false; error: string }> {
   if (input.doctorId && !(await activeDoctorExists(ctx, input.doctorId))) {
     return { ok: false, error: "Doctor not found" };
@@ -253,10 +257,9 @@ async function validateScheduleResources(
 
 async function validateAppointmentTargets(
   ctx: AgentToolContext,
-  input: { clientId?: string; patientId?: string; doctorId?: string }
+  input: { clientId?: string; patientId?: string; doctorId?: string },
 ): Promise<
-  | { ok: true; clientId: string | null }
-  | { ok: false; error: string }
+  { ok: true; clientId: string | null } | { ok: false; error: string }
 > {
   let patientClientId: string | undefined;
   if (input.patientId) {
@@ -285,7 +288,7 @@ async function validateAppointmentTargets(
 async function fetchOverlappingAppointments(
   ctx: AgentToolContext,
   startTime: Date,
-  endTime: Date
+  endTime: Date,
 ): Promise<ExistingBooking[]> {
   return ctx.db
     .select({
@@ -304,8 +307,8 @@ async function fetchOverlappingAppointments(
         isNull(appointments.deletedAt),
         not(inArray(appointments.status, ["cancelled", "no_show"])),
         lt(appointments.startTime, endTime),
-        gt(appointments.endTime, startTime)
-      )
+        gt(appointments.endTime, startTime),
+      ),
     );
 }
 
@@ -315,7 +318,9 @@ const findClient: AgentTool = {
     "Search clients (pet owners) by name, email, or phone. Returns up to 10 matches with their ids.",
   inputSchema: {
     type: "object",
-    properties: { query: { type: "string", description: "Name, email, or phone fragment" } },
+    properties: {
+      query: { type: "string", description: "Name, email, or phone fragment" },
+    },
     required: ["query"],
   },
   zod: z.object({ query: agentSearchQueryInput }),
@@ -339,12 +344,69 @@ const findClient: AgentTool = {
             ilike(clients.firstName, `%${query}%`),
             ilike(clients.lastName, `%${query}%`),
             ilike(clients.email, `%${query}%`),
-            ilike(clients.phone, `%${query}%`)
-          )
-        )
+            ilike(clients.phone, `%${query}%`),
+          ),
+        ),
       )
       .limit(10);
     return rows;
+  },
+};
+
+const findPatients: AgentTool = {
+  name: "find_patients",
+  description:
+    "Find active patients by name or list a client's pets. Returns distinct patient and owner identities; ask staff to select when matches are ambiguous.",
+  inputSchema: {
+    type: "object",
+    properties: { query: { type: "string" }, clientId: { type: "string" } },
+  },
+  zod: z
+    .object({
+      query: agentSearchQueryInput.optional(),
+      clientId: z.string().guid().optional(),
+    })
+    .refine(
+      (input) => Boolean(input.query || input.clientId),
+      "Provide a name or client",
+    ),
+  readOnly: true,
+  async execute(args, ctx) {
+    const input = this.zod.parse(args) as { query?: string; clientId?: string };
+    const rows = await ctx.db
+      .select({
+        id: patients.id,
+        name: patients.name,
+        species: patients.species,
+        breed: patients.breed,
+        clientId: clients.id,
+        clientFirst: clients.firstName,
+        clientLast: clients.lastName,
+      })
+      .from(patients)
+      .innerJoin(
+        clients,
+        and(
+          eq(clients.id, patients.clientId),
+          eq(clients.practiceId, ctx.practiceId),
+          isNull(clients.deletedAt),
+        ),
+      )
+      .where(
+        and(
+          eq(patients.practiceId, ctx.practiceId),
+          isNull(patients.deletedAt),
+          eq(patients.status, "active"),
+          input.clientId ? eq(patients.clientId, input.clientId) : undefined,
+          input.query ? ilike(patients.name, `%${input.query}%`) : undefined,
+        ),
+      )
+      .orderBy(asc(patients.name), asc(patients.id))
+      .limit(10);
+    return rows.map(({ clientFirst, clientLast, ...row }) => ({
+      ...row,
+      ownerName: clientName(clientFirst, clientLast),
+    }));
   },
 };
 
@@ -361,7 +423,10 @@ const getPatientSummary: AgentTool = {
   readOnly: true,
   async execute(args, ctx) {
     const { patientId } = this.zod.parse(args) as { patientId: string };
-    const scope = and(eq(patients.practiceId, ctx.practiceId), isNull(patients.deletedAt));
+    const scope = and(
+      eq(patients.practiceId, ctx.practiceId),
+      isNull(patients.deletedAt),
+    );
 
     const [patient] = await ctx.db
       .select()
@@ -370,7 +435,14 @@ const getPatientSummary: AgentTool = {
       .limit(1);
     if (!patient) return { error: "Patient not found" };
 
-    const [latestVitals, vaccinations, problems] = await Promise.all([
+    const [
+      latestVitals,
+      vaccinations,
+      problems,
+      weights,
+      vitalWeights,
+      timezone,
+    ] = await Promise.all([
       ctx.db
         .select()
         .from(vitalSigns)
@@ -384,10 +456,10 @@ const getPatientSummary: AgentTool = {
               from ${clinicalRecordCorrections}
               where ${clinicalRecordCorrections.practiceId} = ${ctx.practiceId}
                 and ${clinicalRecordCorrections.vitalSignId} = ${vitalSigns.id}
-            )`
-          )
+            )`,
+          ),
         )
-        .orderBy(desc(vitalSigns.recordedAt))
+        .orderBy(desc(vitalSigns.recordedAt), asc(vitalSigns.id))
         .limit(1),
       ctx.db
         .select({
@@ -406,25 +478,83 @@ const getPatientSummary: AgentTool = {
               from ${clinicalRecordCorrections}
               where ${clinicalRecordCorrections.practiceId} = ${ctx.practiceId}
                 and ${clinicalRecordCorrections.vaccinationRecordId} = ${vaccinationRecords.id}
-            )`
-          )
+            )`,
+          ),
         ),
       ctx.db
-        .select({ description: problemList.description, status: problemList.status })
+        .select({
+          description: problemList.description,
+          status: problemList.status,
+        })
         .from(problemList)
         .where(
           and(
             eq(problemList.patientId, patientId),
             eq(problemList.practiceId, ctx.practiceId),
             isNull(problemList.deletedAt),
-            eq(problemList.status, "active")
-          )
+            eq(problemList.status, "active"),
+          ),
         ),
+      ctx.db
+        .select({
+          id: patientWeights.id,
+          weightKg: patientWeights.weightKg,
+          recordedAt: patientWeights.recordedAt,
+        })
+        .from(patientWeights)
+        .where(
+          and(
+            eq(patientWeights.patientId, patientId),
+            isNull(patientWeights.deletedAt),
+            sql`exists (select 1 from ${patients} where ${patients.id} = ${patientWeights.patientId}
+            and ${patients.practiceId} = ${ctx.practiceId} and ${patients.deletedAt} is null)`,
+          ),
+        )
+        .orderBy(desc(patientWeights.recordedAt), asc(patientWeights.id))
+        .limit(1),
+      ctx.db
+        .select({
+          id: vitalSigns.id,
+          weightKg: vitalSigns.weightKg,
+          recordedAt: vitalSigns.recordedAt,
+        })
+        .from(vitalSigns)
+        .where(
+          and(
+            eq(vitalSigns.patientId, patientId),
+            eq(vitalSigns.practiceId, ctx.practiceId),
+            isNull(vitalSigns.deletedAt),
+            isNotNull(vitalSigns.weightKg),
+            sql`not exists (select 1 from ${clinicalRecordCorrections} where ${clinicalRecordCorrections.vitalSignId} = ${vitalSigns.id}
+            and ${clinicalRecordCorrections.practiceId} = ${ctx.practiceId})`,
+          ),
+        )
+        .orderBy(desc(vitalSigns.recordedAt), asc(vitalSigns.id))
+        .limit(1),
+      practiceTimeZone(ctx),
     ]);
+    const latestWeight =
+      [
+        ...weights.map((weight) => ({
+          ...weight,
+          source: "weight_history" as const,
+        })),
+        ...vitalWeights.map((weight) => ({
+          ...weight,
+          source: "vitals" as const,
+        })),
+      ].sort(
+        (a, b) =>
+          b.recordedAt.getTime() - a.recordedAt.getTime() ||
+          a.id.localeCompare(b.id),
+      )[0] ?? null;
 
     return {
+      timezone,
+      latestWeight,
       patient: {
         id: patient.id,
+        clientId: patient.clientId,
         name: patient.name,
         species: patient.species,
         breed: patient.breed,
@@ -453,7 +583,8 @@ const listLocations: AgentTool = {
 
 const listAppointments: AgentTool = {
   name: "list_appointments",
-  description: "List appointments within a date range (inclusive). Dates are ISO-8601.",
+  description:
+    "List appointments within a date range (inclusive). Dates are ISO-8601.",
   inputSchema: {
     type: "object",
     properties: {
@@ -481,6 +612,8 @@ const listAppointments: AgentTool = {
         locationId: appointments.locationId,
         locationName: locations.name,
         patientName: patients.name,
+        patientId: patients.id,
+        clientId: clients.id,
         clientFirst: clients.firstName,
         clientLast: clients.lastName,
       })
@@ -498,24 +631,24 @@ const listAppointments: AgentTool = {
           eq(appointments.patientId, patients.id),
           eq(patients.clientId, appointments.clientId),
           eq(patients.practiceId, ctx.practiceId),
-          isNull(patients.deletedAt)
-        )
+          isNull(patients.deletedAt),
+        ),
       )
       .leftJoin(
         clients,
         and(
           eq(appointments.clientId, clients.id),
           eq(clients.practiceId, ctx.practiceId),
-          isNull(clients.deletedAt)
-        )
+          isNull(clients.deletedAt),
+        ),
       )
       .where(
         and(
           eq(appointments.practiceId, ctx.practiceId),
           isNull(appointments.deletedAt),
           gte(appointments.startTime, new Date(startDate)),
-          lte(appointments.startTime, new Date(endDate))
-        )
+          lte(appointments.startTime, new Date(endDate)),
+        ),
       )
       .orderBy(appointments.startTime);
     return rows.map((r) => ({
@@ -526,6 +659,8 @@ const listAppointments: AgentTool = {
       locationId: r.locationId,
       location: r.locationName,
       patient: r.patientName,
+      patientId: r.patientId,
+      clientId: r.clientId,
       client: clientName(r.clientFirst, r.clientLast),
     }));
   },
@@ -598,8 +733,8 @@ const bookAppointment: AgentTool = {
           roomId: input.roomId,
           locationId: location.locationId,
         },
-        await fetchOverlappingAppointments(ctx, startTime, endTime)
-      )
+        await fetchOverlappingAppointments(ctx, startTime, endTime),
+      ),
     );
     if (message) return { error: message };
 
@@ -620,13 +755,13 @@ const bookAppointment: AgentTool = {
     await recordActivationAfterAppointmentCreated(
       ctx.db,
       ctx.practiceId,
-      "agent.book_appointment"
+      "agent.book_appointment",
     );
     await dispatchAppointmentWebhookAfterCommit(
       ctx,
       ctx.practiceId,
       "appointment.created",
-      appointmentCreatedWebhookPayload(created!, "agent")
+      appointmentCreatedWebhookPayload(created!, "agent"),
     );
     return { id: created!.id, status: created!.status };
   },
@@ -634,7 +769,8 @@ const bookAppointment: AgentTool = {
 
 const listOverdueVaccinations: AgentTool = {
   name: "list_overdue_vaccinations",
-  description: "List patients whose vaccinations are past due, for recall outreach.",
+  description:
+    "List patients whose vaccinations are past due, for recall outreach.",
   inputSchema: { type: "object", properties: {} },
   zod: z.object({}),
   readOnly: true,
@@ -655,16 +791,16 @@ const listOverdueVaccinations: AgentTool = {
         and(
           eq(vaccinationRecords.patientId, patients.id),
           eq(patients.practiceId, ctx.practiceId),
-          isNull(patients.deletedAt)
-        )
+          isNull(patients.deletedAt),
+        ),
       )
       .leftJoin(
         clients,
         and(
           eq(patients.clientId, clients.id),
           eq(clients.practiceId, ctx.practiceId),
-          isNull(clients.deletedAt)
-        )
+          isNull(clients.deletedAt),
+        ),
       )
       .where(
         and(
@@ -703,8 +839,8 @@ const listOverdueVaccinations: AgentTool = {
               )
           )`,
           isNull(patients.deletedAt),
-          lt(vaccinationRecords.nextDueDate, today)
-        )
+          lt(vaccinationRecords.nextDueDate, today),
+        ),
       )
       .orderBy(vaccinationRecords.nextDueDate)
       .limit(100);
@@ -780,8 +916,8 @@ const listTreatmentPlans: AgentTool = {
         and(
           eq(treatmentPlans.patientId, patientId),
           eq(treatmentPlans.practiceId, ctx.practiceId),
-          isNull(treatmentPlans.deletedAt)
-        )
+          isNull(treatmentPlans.deletedAt),
+        ),
       )
       .orderBy(desc(treatmentPlans.createdAt));
     if (plans.length === 0) return [];
@@ -791,9 +927,12 @@ const listTreatmentPlans: AgentTool = {
       .from(treatmentPlanItems)
       .where(
         and(
-          inArray(treatmentPlanItems.planId, plans.map((p) => p.id)),
-          isNull(treatmentPlanItems.deletedAt)
-        )
+          inArray(
+            treatmentPlanItems.planId,
+            plans.map((p) => p.id),
+          ),
+          isNull(treatmentPlanItems.deletedAt),
+        ),
       )
       .orderBy(asc(treatmentPlanItems.sortOrder));
 
@@ -803,9 +942,12 @@ const listTreatmentPlans: AgentTool = {
         id: plan.id,
         title: plan.title,
         status: plan.status,
-        items: planItems.map((i) => ({ description: i.description, status: i.status })),
+        items: planItems.map((i) => ({
+          description: i.description,
+          status: i.status,
+        })),
         progress: summarizePlanProgress(
-          planItems.map((i) => ({ status: i.status as PlanItemStatus }))
+          planItems.map((i) => ({ status: i.status as PlanItemStatus })),
         ),
       };
     });
@@ -820,13 +962,22 @@ const recordVitalSigns: AgentTool = {
     type: "object",
     properties: {
       patientId: { type: "string", description: "Patient UUID" },
-      temperatureC: { type: "number", description: "Celsius, one decimal place max" },
+      temperatureC: {
+        type: "number",
+        description: "Celsius, one decimal place max",
+      },
       heartRateBpm: { type: "number" },
       respiratoryRateBpm: { type: "number" },
-      weightKg: { type: "number", description: "Kilograms, three decimal places max" },
+      weightKg: {
+        type: "number",
+        description: "Kilograms, three decimal places max",
+      },
       bodyConditionScore: { type: "number", description: "1-9" },
       painScore: { type: "number", description: "0-10" },
-      capillaryRefillSec: { type: "number", description: "Seconds, one decimal place max" },
+      capillaryRefillSec: {
+        type: "number",
+        description: "Seconds, one decimal place max",
+      },
       notes: { type: "string" },
     },
     required: ["patientId"],
@@ -923,16 +1074,8 @@ const findOpenSlotsTool: AgentTool = {
     if (!location.ok) return { error: location.message };
 
     const timezone = await practiceTimeZone(ctx);
-    const dayStart = dateInputTimeUtcInstant(
-      input.date,
-      { hour: 8 },
-      timezone
-    );
-    const dayEnd = dateInputTimeUtcInstant(
-      input.date,
-      { hour: 18 },
-      timezone
-    );
+    const dayStart = dateInputTimeUtcInstant(input.date, { hour: 8 }, timezone);
+    const dayEnd = dateInputTimeUtcInstant(input.date, { hour: 18 }, timezone);
     const coverage = input.doctorId
       ? await providerCoverageForDate(ctx.db, {
           practiceId: ctx.practiceId,
@@ -965,8 +1108,8 @@ const findOpenSlotsTool: AgentTool = {
           isNull(appointments.deletedAt),
           not(inArray(appointments.status, ["cancelled", "no_show"])),
           lt(appointments.startTime, dayEnd),
-          gt(appointments.endTime, dayStart)
-        )
+          gt(appointments.endTime, dayStart),
+        ),
       );
 
     const busy = rows.filter((r) => {
@@ -987,6 +1130,7 @@ const findOpenSlotsTool: AgentTool = {
 
 export const AGENT_TOOLS: AgentTool[] = [
   findClient,
+  findPatients,
   getPatientSummary,
   listLocations,
   listAppointments,
