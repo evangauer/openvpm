@@ -7,6 +7,8 @@ import { PawMark } from "@/components/brand/paw-mark";
 import { trpc } from "@/lib/trpc";
 import { hexToHslString, initials } from "@/lib/utils";
 import { DEFAULT_PORTAL_BRAND_COLOR } from "@/lib/portal/branding";
+import { confirmDiscardGuardedChanges, leaveGuardedPage } from "@/lib/use-unsaved-changes-guard";
+import { toast } from "sonner";
 
 type PortalThemeStyle = CSSProperties & {
   "--primary"?: string;
@@ -35,12 +37,16 @@ export function PortalShell({ children }: { children: ReactNode }) {
   const practiceName = practice?.name ?? "OpenVPM";
 
   async function signOut() {
-    if (signingOut) return;
+    if (signingOut || !confirmDiscardGuardedChanges("Discard your unsaved changes and sign out of the portal?")) return;
     setSigningOut(true);
     try {
-      await fetch("/api/portal/session", { method: "DELETE" });
-    } finally {
-      window.location.replace("/");
+      const response = await fetch("/api/portal/session", { method: "DELETE" });
+      if (!response.ok) throw Error("Unable to sign out. Please try again.");
+      window.dispatchEvent(new Event("openvpm:portal-signed-out"));
+      leaveGuardedPage("/", { replace: true });
+    } catch {
+      toast.error("Unable to sign out. Please try again.");
+      setSigningOut(false);
     }
   }
 

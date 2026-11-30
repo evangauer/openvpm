@@ -141,9 +141,9 @@ describe("portal empty states", () => {
     expect(messages).toContain('message.direction === "inbound"');
     expect(messages).toContain('message.status !== "read"');
     expect(messages).toContain(
-      "new IntersectionObserver",
+      "useVisibleMessageRead",
     );
-    expect(messages).toContain("markMessagesRead.mutate({ messageIds }");
+    expect(messages).toContain("markMessagesRead.mutateAsync({ messageIds }");
     expect(messages).toContain(
       "formatPortalDateTime(\n                        message.createdAt,\n                        undefined,\n                        data.timezone",
     );

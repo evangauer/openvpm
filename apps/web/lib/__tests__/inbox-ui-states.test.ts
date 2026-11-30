@@ -35,14 +35,14 @@ describe("inbox UI states", () => {
       "const canMutateInbox = canMutateInboxRole(session?.user?.role)",
     );
     expect(source).not.toContain('session?.user?.role !== "viewer"');
-    expect(source).toContain("if (unreadCount > 0 && canMutateInbox)");
+    expect(source).toContain("enabled: canMutateInbox && inboxView === \"messages\"");
     expect(source).toContain(
-      "if (isUnreadInboxMessage(item) && canMutateInbox)",
+      "selectedUnmatched ? (isUnreadInboxMessage(selectedUnmatched)",
     );
     expect(source).toContain(
       "canMutateInbox &&\n    Boolean(selectedClientId)",
     );
-    expect(source).toContain("if (!canMutateInbox) return;");
+    expect(source).toContain("if (!canMutateInbox || !discardCompose()) return;");
     expect(source).toContain(
       "if (!canMutateInbox || !selectedClientId) return;",
     );
@@ -274,7 +274,7 @@ describe("inbox UI states", () => {
 
   it("keeps one client request ID across retries of the same external message", () => {
     expect(source).toContain("const externalComposeRequest = useRef<");
-    expect(source).toContain("requestId: crypto.randomUUID()");
+    expect(source).toContain("requestId: browserUuid()");
     expect(source).toContain(
       "if (externalComposeRequest.current?.fingerprint !== fingerprint)",
     );
