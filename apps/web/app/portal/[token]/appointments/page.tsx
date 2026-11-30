@@ -1,4 +1,5 @@
 "use client";
+import { appointmentDisplayStatus } from "@/lib/scheduling/appointment-status";
 
 import { OwnerRequestAction, OwnerRequestHistory } from "@/components/portal/owner-requests";
 import { appointmentRequestEligibility } from "@/lib/portal/owner-request-policy";
@@ -34,15 +35,7 @@ function formatDateTime(d: string | Date, timeZone?: string | null): string {
 }
 
 function formatStatusLabel(status: string, isClientRequest: boolean): string {
-  // `scheduled` is the internal state for a request that clinic staff have
-  // not yet confirmed with the owner only when the server identified its
-  // request origin. A staff-created scheduled visit is already scheduled.
-  if (status === "scheduled" && isClientRequest) {
-    return "Requested — awaiting confirmation";
-  }
-  // Pet-owner wording: "checked out" is clinic jargon.
-  if (status === "checked_out") return "Completed";
-  return status.replace(/_/g, " ").replace(/\b\w/g, (c) => c.toUpperCase());
+  return appointmentDisplayStatus(status, isClientRequest, true);
 }
 
 export default function AppointmentsPage() {

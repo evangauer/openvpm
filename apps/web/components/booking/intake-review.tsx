@@ -14,6 +14,7 @@ export function IntakeReview({ appointmentId, patientId, canReview }: { appointm
     {!row ? <p className="text-sm text-muted-foreground">No structured submission for this visit. Older owner statements may be in the appointment notes or Inbox.</p> : <>
       <p className="text-sm text-muted-foreground">Owner-reported via {row.submission.channel === "portal" ? "authenticated portal" : "public booking form"} · {new Date(row.submission.submittedAt).toLocaleString()}</p>
       <p className="text-sm">{row.submission.reviewedAt ? `Reviewed by ${row.reviewerName ?? "clinic staff"} on ${new Date(row.submission.reviewedAt).toLocaleString()}` : "Not yet reviewed by a clinician"}</p>
+      <div><h3 className="text-sm font-medium">Owner's visit reason</h3><p className="whitespace-pre-wrap text-sm">{row.reason || "Not recorded"}</p></div>
       <dl className="space-y-2">{row.submission.answers.map((answer) => <div key={answer.key}><dt className="text-sm font-medium">{answer.label}</dt><dd className="whitespace-pre-wrap text-sm">{answer.answer ?? "Not answered"}</dd></div>)}</dl>
       {row.submission.answers.length === 0 ? <p className="text-sm">No intake questions were enabled when this request was submitted.</p> : null}
       {canReview && !row.submission.reviewedAt ? <Button disabled={review.isPending} onClick={() => review.mutate({ appointmentId, patientId, submissionId: row.submission.id })}>Mark intake reviewed</Button> : null}

@@ -1,4 +1,5 @@
 import { lockOwnerRequest, acceptOwnerRequest, assertOwnerRequestReplay } from "@/lib/portal/owner-requests";
+import { appointmentClientRequestSql } from "@/lib/booking/request-origin";
 import { z } from "zod";
 import {
   eq,
@@ -486,6 +487,7 @@ async function appointmentLocationOrThrow(
     locationId?: string | null;
     doctorId?: string | null;
     roomId?: string | null;
+    lockTargets?: boolean;
   },
 ): Promise<string> {
   const resolution = await resolveAppointmentLocation(ctx.db, {
@@ -584,6 +586,7 @@ export const appointmentsRouter = createRouter({
           status: appointments.status,
           origin: appointments.origin,
           notes: appointments.notes,
+          isClientRequest: appointmentClientRequestSql(),
           recurringSeriesId: appointments.recurringSeriesId,
           patientName: patients.name,
           patientSpecies: patients.species,
@@ -673,6 +676,7 @@ export const appointmentsRouter = createRouter({
           status: appointments.status,
           origin: appointments.origin,
           notes: appointments.notes,
+          isClientRequest: appointmentClientRequestSql(),
           doctorName: users.name,
           typeName: appointmentTypes.name,
           typeColor: appointmentTypes.color,
@@ -716,6 +720,7 @@ export const appointmentsRouter = createRouter({
           status: appointments.status,
           origin: appointments.origin,
           notes: appointments.notes,
+          isClientRequest: appointmentClientRequestSql(),
           recurringSeriesId: appointments.recurringSeriesId,
           patientName: patients.name,
           patientSpecies: patients.species,
@@ -1083,6 +1088,8 @@ export const appointmentsRouter = createRouter({
           .select({
             id: appointments.id,
             status: appointments.status,
+            isClientRequest: appointmentClientRequestSql(),
+            typeId: appointments.typeId,
             doctorId: appointments.doctorId,
             roomId: appointments.roomId,
             locationId: appointments.locationId,
@@ -1160,6 +1167,12 @@ export const appointmentsRouter = createRouter({
             message: `Cannot change appointment status from ${current.status} to ${input.status}.`,
           });
         }
+        if ((input.status === "confirmed" || input.status === "checked_in") && current.typeId) {
+          const [activeType] = await tx.select({ requiresDoctor: appointmentTypes.requiresDoctor }).from(appointmentTypes)
+            .where(and(eq(appointmentTypes.id, current.typeId), eq(appointmentTypes.practiceId, ctx.practiceId), isNull(appointmentTypes.deletedAt))).for("share");
+          if (!activeType) throw new TRPCError({ code: "PRECONDITION_FAILED", message: "Choose an active appointment type before confirming or checking in this appointment." });
+          current.typeRequiresDoctor = activeType.requiresDoctor;
+        }
         if (
           (input.status === "confirmed" || input.status === "checked_in") &&
           current.typeRequiresDoctor === 1 &&
@@ -1172,6 +1185,10 @@ export const appointmentsRouter = createRouter({
                 ? "Assign a doctor before confirming this appointment."
                 : "Assign a doctor before checking in this appointment.",
           });
+        }
+        if (input.status === "confirmed" || input.status === "checked_in") {
+          await appointmentLocationOrThrow({ db: tx as unknown as Database, practiceId: ctx.practiceId }, { ...current, lockTargets: true });
+          if (input.status === "checked_in" && current.status === "scheduled" && current.isClientRequest) throw new TRPCError({ code: "PRECONDITION_FAILED", message: "Confirm this owner request and record the owner's agreement before check-in." });
         }
         if (
           input.status === "in_exam" &&

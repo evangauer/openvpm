@@ -67,8 +67,15 @@ export async function resolveAppointmentLocation(
     locationId?: string | null;
     roomId?: string | null;
     doctorId?: string | null;
+    lockTargets?: boolean;
   },
 ): Promise<AppointmentLocationResolution> {
+  if (input.lockTargets) {
+    // Keep readiness valid until the status transaction commits. The caller
+    // already owns the practice scheduling lock; settings edits take row locks.
+    if (input.roomId) await db.execute(sql`select ${rooms.id} from ${rooms} where ${rooms.id}=${input.roomId} and ${rooms.practiceId}=${input.practiceId} for share`);
+    if (input.doctorId) await db.execute(sql`select ${users.id} from ${users} where ${users.id}=${input.doctorId} and ${users.practiceId}=${input.practiceId} for share`);
+  }
   const activeLocations = await listActiveAppointmentLocations(
     db,
     input.practiceId,
@@ -142,12 +149,21 @@ export async function resolveAppointmentLocation(
     }
   }
 
-  if (roomLocationId) return { ok: true, locationId: roomLocationId };
-  if (input.locationId) return { ok: true, locationId: input.locationId };
-  if (doctorLocationId) return { ok: true, locationId: doctorLocationId };
+  const ready = async (locationId: string): Promise<AppointmentLocationResolution> => {
+    if (input.lockTargets) {
+      // A primary-location change updates several rows in its own order. Lock
+      // only this appointment's location, then re-read after acquiring the lock.
+      await db.execute(sql`select ${locations.id} from ${locations} where ${locations.id}=${locationId} and ${locations.practiceId}=${input.practiceId} for share`);
+      if (!(await listActiveAppointmentLocations(db, input.practiceId)).some(row => row.id === locationId)) return { ok: false, code: "NOT_FOUND", message: "Location not found" };
+    }
+    return { ok: true, locationId };
+  };
+  if (roomLocationId) return ready(roomLocationId);
+  if (input.locationId) return ready(input.locationId);
+  if (doctorLocationId) return ready(doctorLocationId);
 
   if (activeLocations.length === 1) {
-    return { ok: true, locationId: activeLocations[0]!.id };
+    return ready(activeLocations[0]!.id);
   }
 
   return {

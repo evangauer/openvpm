@@ -107,8 +107,7 @@ describe("portal empty states", () => {
     expect(appointments).toContain(
       "formatStatusLabel(status: string, isClientRequest: boolean)",
     );
-    expect(appointments).toContain('status === "scheduled" && isClientRequest');
-    expect(appointments).toContain("Requested — awaiting confirmation");
+    expect(appointments).toContain("appointmentDisplayStatus(status, isClientRequest, true)");
     expect(appointments).not.toContain("data.filter((a)");
   });
 

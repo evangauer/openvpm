@@ -1,4 +1,5 @@
 import { loadOwnerInvoice } from "@/lib/billing/owner-invoice";
+import { appointmentClientRequestSql } from "@/lib/booking/request-origin";
 import { ownerInvoicePatientVisible } from "@/lib/billing/owner-invoice-access";
 import { invoiceLocaleSql } from "@/lib/billing/invoice-locale";
 import { loadOwnerShare, lastOwnerShare } from "@/lib/owner-documents/service";
@@ -729,11 +730,7 @@ export const portalRouter = createRouter({
           startTime: appointments.startTime,
           endTime: appointments.endTime,
           status: appointments.status,
-          isClientRequest: sql<boolean>`coalesce(
-            ${appointments.notes} like '[Portal request] %'
-            or ${appointments.notes} like '[Online request] %',
-            false
-          )`,
+          isClientRequest: appointmentClientRequestSql(),
           patientId: patients.id,
           patientName: patients.name,
           patientSpecies: patients.species,
@@ -1404,6 +1401,7 @@ export const portalRouter = createRouter({
       const [type] = await ctx.db
         .select({
           id: appointmentTypes.id,
+          name: appointmentTypes.name,
           durationMinutes: appointmentTypes.durationMinutes,
           requiresDoctor: appointmentTypes.requiresDoctor,
         })
@@ -1543,6 +1541,7 @@ export const portalRouter = createRouter({
       return {
         success: true,
         appointmentId: appt!.id,
+        receipt: { patientName: patient.name, typeName: type.name, locationName: selectedLocation.name, preferredDate: input.preferredDate, preferredTime: input.preferredTime },
         message:
           "Your appointment request has been sent! The clinic will confirm your appointment.",
       };

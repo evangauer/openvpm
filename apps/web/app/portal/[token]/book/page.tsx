@@ -144,7 +144,6 @@ export default function BookAppointmentPage() {
   );
   const today = formatPortalDateInput(new Date(), clientData.timezone);
   const pets = clientData.patients;
-  const selectedPet = pets.find((pet) => pet.id === patientId);
   const canSubmit = Boolean(
     patientId &&
     selectedLocation &&
@@ -187,25 +186,25 @@ export default function BookAppointmentPage() {
             <div className="flex justify-between gap-4">
               <dt>Pet</dt>
               <dd className="font-medium text-gray-900">
-                {selectedPet?.name ?? "Patient"}
+                {request.data.receipt.patientName}
               </dd>
             </div>
             <div className="flex justify-between gap-4">
               <dt>Visit</dt>
               <dd className="font-medium text-gray-900">
-                {selectedType?.name ?? "Appointment"}
+                {request.data.receipt.typeName}
               </dd>
             </div>
             <div className="flex justify-between gap-4">
               <dt>Preferred time</dt>
               <dd className="font-medium text-gray-900">
-                {preferredDate} at {preferredTime}
+                {request.data.receipt.preferredDate} at {request.data.receipt.preferredTime}
               </dd>
             </div>
             <div className="flex justify-between gap-4">
               <dt>Clinic</dt>
               <dd className="text-right font-medium text-gray-900">
-                {selectedLocation?.name ?? "Clinic"}
+                {request.data.receipt.locationName}
               </dd>
             </div>
           </dl>
@@ -246,6 +245,7 @@ export default function BookAppointmentPage() {
         />
       ) : (
         <form onSubmit={submit} className="space-y-5">
+          <fieldset disabled={request.isPending} className="min-w-0 space-y-5">
           {clientData.locations.length > 1 ? (
             <div>
               <label
@@ -485,6 +485,7 @@ export default function BookAppointmentPage() {
           >
             {request.isPending ? "Sending…" : "Request appointment"}
           </button>
+          </fieldset>
         </form>
       )}
     </div>
