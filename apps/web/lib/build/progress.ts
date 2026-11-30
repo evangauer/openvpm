@@ -3,8 +3,8 @@ import type { Database } from "@openpims/db/client";
 import { rowsFromExecute } from "@/lib/db/execute-rows";
 import {
   BUILD_SAVE_DISCLOSURE_VERSION,
-  BUILD_SCENES,
   buildSavedStateSchema,
+  buildSceneFor,
   type BuildSavedState,
   type BuildScene,
 } from "@/lib/build/catalog";
@@ -29,9 +29,11 @@ export function parseBuildProgress(value: unknown): BuildProgress | null {
   if (!value || typeof value !== "object") return null;
   const raw = value as Record<string, unknown>;
   const state = buildSavedStateSchema.safeParse(raw.state);
+  // Builds saved in the earlier walkthrough resume at the matching scene.
+  const scene = buildSceneFor(raw.scene);
   if (
     !state.success ||
-    !BUILD_SCENES.includes(raw.scene as BuildScene) ||
+    !scene ||
     typeof raw.savedAt !== "string" ||
     raw.disclosureVersion !== BUILD_SAVE_DISCLOSURE_VERSION
   ) {
@@ -39,7 +41,7 @@ export function parseBuildProgress(value: unknown): BuildProgress | null {
   }
   return {
     state: state.data,
-    scene: raw.scene as BuildScene,
+    scene,
     savedAt: raw.savedAt,
     disclosureVersion: BUILD_SAVE_DISCLOSURE_VERSION,
   };

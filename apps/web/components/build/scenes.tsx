@@ -1,31 +1,28 @@
 "use client";
 
-import { useEffect, useRef, useState, type FormEvent, type ReactNode } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import { motion } from "motion/react";
 import {
   CalendarCheck,
   Check,
-  Clock,
   CreditCard,
-  FileText,
-  LifeBuoy,
-  Rocket,
-  Users,
-  Compass,
   Dog,
-  FileSpreadsheet,
+  FileText,
   HeartPulse,
   Home,
   ImagePlus,
   Leaf,
+  LifeBuoy,
   Loader2,
+  Mic,
   Moon,
   PawPrint,
   Plus,
+  Rocket,
   Sun,
   Sunrise,
   Truck,
-  Upload,
+  Users,
   X,
   type LucideIcon,
 } from "lucide-react";
@@ -35,20 +32,17 @@ import {
   BUILD_PRACTICE_PROFILES,
   BUILD_PRACTICE_TYPES,
   BUILD_SERVICE_MAX,
-  BUILD_SERVICE_PRICE_MAX,
   BUILD_SYSTEM_LABELS,
-  BUILD_SYSTEMS,
   type BuildPracticeType,
   type BuildSystem,
 } from "@/lib/build/catalog";
 import { suggestBookingSlug } from "@/lib/booking/page-config";
 import { processLogo } from "@/lib/build/logo";
+import { ClinicNameField } from "./clinic-name-field";
 import {
   AppWindow,
   BookingHeader,
   BrowserWindow,
-  Caption,
-  CaptionItem,
   CANVAS_WIDTH,
   ClinicMark,
   Phone,
@@ -56,7 +50,7 @@ import {
   PortalHeader,
   Stage,
   StatusPill,
-  WinCards,
+  type StagePointerSpec,
   type StoryWin,
 } from "./mockups";
 
@@ -68,7 +62,8 @@ export interface BuildServiceChoice {
 
 export interface BuildState {
   practiceType: BuildPracticeType;
-  currentSystem: BuildSystem;
+  /** Only drafts from the earlier walkthrough carry this; setup asks now. */
+  currentSystem?: BuildSystem;
   clinicName: string;
   brandColor: string;
   services: BuildServiceChoice[];
@@ -79,10 +74,14 @@ export interface BuildState {
 export interface SceneProps {
   draft: BuildState;
   update: (patch: Partial<BuildState>) => void;
+  /** Moves on, for controls that can finish a scene from the keyboard. */
+  onContinue?: () => void;
   /** Changes on every visit or replay, restarting the scene's animation. */
   playId: number;
   /** Reduced motion: show each scene's end state without animating. */
   still: boolean;
+  /** Whether typing a clinic name can suggest matching businesses. */
+  clinicLookup?: boolean;
 }
 
 export function servicesFor(type: BuildPracticeType): BuildServiceChoice[] {
@@ -140,8 +139,12 @@ export function money(value: number): string {
   })}`;
 }
 
-function isFromPaper(draft: BuildState): boolean {
-  return draft.currentSystem === "paper" || draft.currentSystem === "other";
+/** The system an earlier draft said it was moving from, when it named one. */
+function namedSystem(draft: BuildState): string | null {
+  const system = draft.currentSystem;
+  return !system || system === "paper" || system === "other"
+    ? null
+    : BUILD_SYSTEM_LABELS[system];
 }
 
 /**
@@ -196,6 +199,48 @@ function useTyped(
   return { shown: chars.slice(0, count).join(""), done: count >= chars.length, count };
 }
 
+/** One move in a pointer's script, `ms` after the scene starts. */
+interface PointerStep {
+  ms: number;
+  /** Where it heads next; null takes it out of the picture. */
+  to?: string | null;
+  click?: boolean;
+}
+
+/**
+ * Plays someone using the product: where their pointer rests and how often
+ * it has clicked. Reduced motion leaves the pointer out.
+ */
+function usePointer(
+  who: { id: string; who: string; kind: StagePointerSpec["kind"] },
+  script: readonly PointerStep[],
+  playId: number,
+  still: boolean,
+): StagePointerSpec {
+  const [state, setState] = useState<{ at: string | null; clicks: number }>({
+    at: null,
+    clicks: 0,
+  });
+  useEffect(() => {
+    setState({ at: null, clicks: 0 });
+    if (still) return;
+    const timers = script.map((step) =>
+      setTimeout(
+        () =>
+          setState((prev) => ({
+            at: step.to === undefined ? prev.at : step.to,
+            clicks: prev.clicks + (step.click ? 1 : 0),
+          })),
+        step.ms,
+      ),
+    );
+    return () => timers.forEach(clearTimeout);
+    // The script is static per scene; replay keys off playId.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [playId, still]);
+  return { ...who, ...state };
+}
+
 // ---------------------------------------------------------------------------
 // The sample clinic day every scene shares
 // ---------------------------------------------------------------------------
@@ -218,6 +263,11 @@ interface DayVisit {
 }
 
 const DOCTOR = "Dr. Reyes";
+
+/** Who answers the clinic's messages: the front desk, or a solo vet. */
+function inboxStaff(type: BuildPracticeType): string {
+  return type === "mobile" ? DOCTOR : "Alex · Front desk";
+}
 
 /** The other patients on Tuesday's schedule, around the sample visit. */
 function otherVisits(draft: BuildState): DayVisit[] {
@@ -256,14 +306,11 @@ function patientLine(type: BuildPracticeType): string {
 
 function Label({ children }: { children: ReactNode }) {
   return (
-    <p className="mb-2 mt-6 text-sm font-medium text-slate-700 first:mt-0">
+    <p className="mb-2 mt-5 text-[15px] font-medium text-slate-700 first:mt-0 [@media(max-height:720px)]:mt-4">
       {children}
     </p>
   );
 }
-
-const field =
-  "h-10 rounded-lg border border-slate-200 bg-white px-3 text-sm outline-none transition-colors focus:border-[var(--b)] focus:ring-2 focus:ring-[color-mix(in_srgb,var(--b)_20%,white)]";
 
 function Chip({
   on,
@@ -282,7 +329,7 @@ function Chip({
       onClick={onClick}
       aria-pressed={on}
       className={cn(
-        "inline-flex h-9 items-center gap-2 rounded-lg border px-3 text-sm transition-colors",
+        "inline-flex h-9 items-center gap-2 rounded-lg border px-3 text-sm transition-colors 2xl:h-10 2xl:text-[15px]",
         on
           ? "border-[var(--b)] bg-[color-mix(in_srgb,var(--b)_8%,white)] font-medium text-slate-900"
           : "border-slate-200 bg-white text-slate-600 hover:border-slate-300 hover:text-slate-900",
@@ -301,7 +348,182 @@ function Chip({
 }
 
 // ---------------------------------------------------------------------------
-// 1. Practice
+// 1. Welcome: the day the walkthrough is about to show
+// ---------------------------------------------------------------------------
+
+interface DayMoment {
+  day: string;
+  time: string;
+  icon: LucideIcon;
+  title: string;
+  detail: string;
+  /** How the moment ends, shown once it plays. */
+  done: string;
+}
+
+/** The four moments of the sample day, one per story chapter. */
+export function dayMoments(draft: BuildState): DayMoment[] {
+  const sample = sampleFor(draft);
+  return [
+    {
+      day: "Mon",
+      time: "9:41 PM",
+      icon: Moon,
+      title: `${sample.owner} books ${sample.pet}'s visit online`,
+      detail: "From your booking page, with no phone call.",
+      done: "On your schedule",
+    },
+    {
+      day: "Tue",
+      time: "8:00 AM",
+      icon: Sunrise,
+      title: "A reminder goes out on its own",
+      detail: `${sample.owner} replies, and it lands in your inbox.`,
+      done: "Confirmed",
+    },
+    {
+      day: "Tue",
+      time: "9:00 AM",
+      icon: FileText,
+      title: "The visit note drafts itself",
+      detail: "You review and sign. Charges are on the invoice.",
+      done: "Ready to sign",
+    },
+    {
+      day: "Tue",
+      time: "9:42 AM",
+      icon: CreditCard,
+      title: `${sample.owner} pays from their phone`,
+      detail: `${money(sampleTotal(draft))} by card, recorded for you.`,
+      done: "Paid",
+    },
+  ];
+}
+
+const MOMENT_HEIGHT = 76;
+
+export function WelcomeStage({ draft, playId, still }: SceneProps) {
+  const moments = dayMoments(draft);
+  // Each moment arrives, then resolves, one after the next.
+  const beat = useBeats(
+    [350, 900, 1350, 1900, 2350, 2900, 3350, 3900],
+    playId,
+    still,
+  );
+  const arrived = Math.min(moments.length, Math.ceil(beat / 2));
+  return (
+    <Stage
+      label="A day at your clinic"
+      icon={Sun}
+    >
+      <ol className="relative flex w-full flex-col justify-between">
+        <span
+          className="absolute w-px bg-slate-200"
+          style={{ left: 83.5, top: MOMENT_HEIGHT / 2, bottom: MOMENT_HEIGHT / 2 }}
+          aria-hidden="true"
+        />
+        <motion.span
+          className="absolute w-px origin-top"
+          style={{
+            left: 83.5,
+            top: MOMENT_HEIGHT / 2,
+            bottom: MOMENT_HEIGHT / 2,
+            background: "var(--b)",
+          }}
+          initial={false}
+          animate={{
+            scaleY: Math.max(0, arrived - 1) / (moments.length - 1),
+          }}
+          transition={{ duration: still ? 0 : 0.45, ease: "easeOut" }}
+          aria-hidden="true"
+        />
+        {moments.map((moment, i) => {
+          const on = beat >= i * 2 + 1;
+          const done = beat >= i * 2 + 2;
+          const Icon = moment.icon;
+          return (
+            <li
+              key={moment.time}
+              className="grid grid-cols-[64px_16px_1fr] items-center gap-x-3"
+              style={{ height: MOMENT_HEIGHT }}
+            >
+              <div
+                className={cn(
+                  "text-right leading-tight transition-colors duration-300",
+                  on ? "text-slate-700" : "text-slate-400",
+                )}
+              >
+                <div className="text-[10px] font-medium uppercase tracking-wide text-slate-400">
+                  {moment.day}
+                </div>
+                <div className="text-[12.5px] font-semibold tabular-nums">
+                  {moment.time}
+                </div>
+              </div>
+              <span
+                className="relative z-10 mx-auto h-3 w-3 rounded-full border-2 bg-white transition-colors duration-300"
+                style={{
+                  borderColor: on ? "var(--b)" : "#cbd5e1",
+                  background: done ? "var(--b)" : "white",
+                }}
+                aria-hidden="true"
+              />
+              <motion.div
+                initial={false}
+                animate={{ opacity: on ? 1 : 0.5, x: on ? 0 : 8 }}
+                transition={{ duration: still ? 0 : 0.35, ease: "easeOut" }}
+                className={cn(
+                  "flex h-full items-center gap-3 rounded-xl border bg-white px-3.5 transition-shadow duration-300",
+                  on
+                    ? "border-slate-200 shadow-[0_1px_2px_rgba(15,23,42,0.04),0_10px_24px_-16px_rgba(15,23,42,0.3)]"
+                    : "border-slate-200",
+                )}
+              >
+                <motion.span
+                  className="flex h-10 w-10 shrink-0 items-center justify-center rounded-[10px]"
+                  style={{
+                    background: "color-mix(in srgb, var(--b) 10%, white)",
+                    color: "var(--b)",
+                  }}
+                  initial={false}
+                  animate={{ scale: on ? 1 : 0.88 }}
+                  transition={{ type: "spring", stiffness: 380, damping: 20 }}
+                  aria-hidden="true"
+                >
+                  <Icon className="h-5 w-5" />
+                </motion.span>
+                <span className="min-w-0 flex-1">
+                  <span className="block truncate text-[13.5px] font-semibold text-slate-900">
+                    {moment.title}
+                  </span>
+                  <span className="block truncate text-[11.5px] text-slate-500">
+                    {moment.detail}
+                  </span>
+                </span>
+                <motion.span
+                  className="inline-flex shrink-0 items-center gap-1 rounded-full px-2 py-1 text-[10.5px] font-semibold"
+                  style={{
+                    background: "color-mix(in srgb, var(--b) 12%, white)",
+                    color: "color-mix(in srgb, var(--b) 78%, black)",
+                  }}
+                  initial={false}
+                  animate={done ? { opacity: 1, scale: 1 } : { opacity: 0, scale: 0.8 }}
+                  transition={{ type: "spring", stiffness: 420, damping: 24 }}
+                >
+                  <Check className="h-3 w-3" strokeWidth={3} aria-hidden="true" />
+                  {moment.done}
+                </motion.span>
+              </motion.div>
+            </li>
+          );
+        })}
+      </ol>
+    </Stage>
+  );
+}
+
+// ---------------------------------------------------------------------------
+// 2. Brand: the clinic's name, kind of practice, color, and logo
 // ---------------------------------------------------------------------------
 
 /** The same icons the app uses for each kind of practice. */
@@ -313,10 +535,75 @@ const PRACTICE_ICONS: Record<BuildPracticeType, LucideIcon> = {
   shelter: Home,
 };
 
-export function PracticeControls({ draft, update }: SceneProps) {
+export function BrandControls({
+  draft,
+  update,
+  onContinue,
+  clinicLookup = false,
+}: SceneProps) {
+  const fileRef = useRef<HTMLInputElement>(null);
+  const nameRef = useRef<HTMLInputElement>(null);
+  const [busy, setBusy] = useState(false);
+  const [note, setNote] = useState<string | null>(null);
+  const customColor = !BUILD_BRAND_COLORS.some(
+    (color) => color.toLowerCase() === draft.brandColor.toLowerCase(),
+  );
+
+  // Ready to type on arrival, on devices with a keyboard; on phones the
+  // keyboard would cover the preview.
+  useEffect(() => {
+    if (!window.matchMedia("(hover: hover) and (pointer: fine)").matches) return;
+    const timer = setTimeout(
+      () => nameRef.current?.focus({ preventScroll: true }),
+      350,
+    );
+    return () => clearTimeout(timer);
+  }, []);
+
+  const onFile = async (file: File | undefined) => {
+    if (!file) return;
+    setBusy(true);
+    setNote(null);
+    try {
+      const logo = await processLogo(file);
+      update(
+        logo.color
+          ? { logo: logo.dataUrl, brandColor: logo.color }
+          : { logo: logo.dataUrl },
+      );
+      setNote(logo.color ? "We matched your color to your logo." : null);
+    } catch (error) {
+      setNote(error instanceof Error ? error.message : "That image didn't work.");
+    } finally {
+      setBusy(false);
+      if (fileRef.current) fileRef.current.value = "";
+    }
+  };
+
   return (
     <div>
-      <Label>How do you practice?</Label>
+      <form
+        onSubmit={(event) => {
+          event.preventDefault();
+          onContinue?.();
+        }}
+      >
+        <label
+          htmlFor="build-clinic-name"
+          className="mb-2 block text-[15px] font-medium text-slate-700"
+        >
+          Clinic name
+        </label>
+        <ClinicNameField
+          inputRef={nameRef}
+          id="build-clinic-name"
+          value={draft.clinicName}
+          onChange={(clinicName) => update({ clinicName })}
+          lookup={clinicLookup}
+          className="h-14 w-full rounded-xl border border-slate-200 bg-white px-4 text-lg font-medium [@media(max-height:720px)]:h-12 outline-none transition-colors placeholder:font-normal placeholder:text-slate-400 focus:border-[var(--b)] focus:ring-2 focus:ring-[color-mix(in_srgb,var(--b)_20%,white)]"
+        />
+      </form>
+      <Label>What kind of practice?</Label>
       <div className="flex flex-wrap gap-2">
         {BUILD_PRACTICE_TYPES.map((type) => (
           <Chip
@@ -341,161 +628,47 @@ export function PracticeControls({ draft, update }: SceneProps) {
           </Chip>
         ))}
       </div>
-      <Label>What do you use today?</Label>
-      <div className="flex flex-wrap gap-2">
-        {BUILD_SYSTEMS.map((system) => (
-          <Chip
-            key={system}
-            on={draft.currentSystem === system}
-            icon={system === "other" ? Compass : undefined}
-            onClick={() => update({ currentSystem: system })}
-          >
-            {BUILD_SYSTEM_LABELS[system]}
-          </Chip>
+      <Label>Color and logo</Label>
+      <div className="flex flex-wrap items-center gap-2">
+        {BUILD_BRAND_COLORS.map((color) => (
+          <button
+            key={color}
+            type="button"
+            aria-label={`Use ${color}`}
+            aria-pressed={draft.brandColor === color}
+            onClick={() => update({ brandColor: color })}
+            className={cn(
+              "h-9 w-9 rounded-full border-2 border-white ring-1 ring-slate-200 transition-shadow",
+              draft.brandColor === color && "ring-2 ring-slate-900",
+            )}
+            style={{ background: color }}
+          />
         ))}
-      </div>
-    </div>
-  );
-}
-
-function AppointmentRow({ visit }: { visit: DayVisit }) {
-  return (
-    <div className="flex items-center gap-3 rounded-md border border-slate-200 px-3 py-2">
-      <span className="flex w-[70px] shrink-0 items-center gap-1 text-[10.5px] text-slate-500">
-        <Clock className="h-3 w-3" aria-hidden="true" />
-        {visit.time}
-      </span>
-      <span className="min-w-0 text-[11px]">
-        <span
-          className="font-medium transition-colors duration-500"
-          style={{ color: "var(--b)" }}
+        {/* Their own color: a dashed "+" until one is picked, then a swatch. */}
+        <label
+          className={cn(
+            "relative inline-flex h-9 w-9 cursor-pointer items-center justify-center rounded-full transition-colors focus-within:ring-2 focus-within:ring-slate-900",
+            customColor
+              ? "border-2 border-white ring-2 ring-slate-900"
+              : "border-[1.5px] border-dashed border-slate-300 bg-white text-slate-500 hover:border-slate-400 hover:text-slate-800",
+          )}
+          style={customColor ? { background: draft.brandColor } : undefined}
+          title={customColor ? "Change your color" : "Add your own color"}
         >
-          {visit.pet}
-        </span>{" "}
-        <span className="text-slate-500">({visit.owner})</span>
-        <span className="block truncate text-[10.5px] text-slate-500">
-          {visit.type} with {DOCTOR}
-        </span>
-      </span>
-    </div>
-  );
-}
-
-export function PracticeStage({ draft }: SceneProps) {
-  const profile = BUILD_PRACTICE_PROFILES[draft.practiceType];
-  const visits = [otherVisits(draft)[0]!, sampleVisit(draft)];
-  const stats: Array<[string, string]> = [
-    ["Today's appointments", "8"],
-    ["Checked in", "1"],
-    ["Due for recall", draft.practiceType === "equine" ? "24" : "38"],
-  ];
-  return (
-    <Stage
-      label="Your dashboard"
-      footer={
-        <Caption>
-          {profile.traits.map((trait) => (
-            <CaptionItem key={trait}>{trait}</CaptionItem>
-          ))}
-        </Caption>
-      }
-    >
-      <AppWindow
-        clinicName={brandName(draft)}
-        logo={draft.logo}
-        modules={profile.modules}
-        active="Dashboard"
-        title="Good morning"
-        width={CANVAS_WIDTH}
-      >
-        <motion.div
-          key={draft.practiceType}
-          initial={{ opacity: 0 }}
-          animate={{ opacity: 1 }}
-          className="flex h-full flex-col"
-        >
-          <div className="grid grid-cols-3 gap-2.5">
-            {stats.map(([label, value]) => (
-              <div key={label} className="rounded-lg border border-slate-200 px-3 py-2">
-                <div className="text-[10px] text-slate-500">{label}</div>
-                <div className="font-heading text-[17px] font-semibold">{value}</div>
-              </div>
-            ))}
-          </div>
-          <div className="mb-1.5 mt-3 text-[11.5px] font-semibold">
-            Upcoming Appointments
-          </div>
-          <div className="space-y-1.5">
-            {visits.map((visit, i) => (
-              <motion.div
-                key={`${draft.practiceType}-${visit.pet}`}
-                initial={{ opacity: 0, y: 4 }}
-                animate={{ opacity: 1, y: 0 }}
-                transition={{ delay: 0.1 + i * 0.06 }}
-              >
-                <AppointmentRow visit={visit} />
-              </motion.div>
-            ))}
-          </div>
-          <motion.div
-            key={draft.currentSystem}
-            initial={{ opacity: 0 }}
-            animate={{ opacity: 1 }}
-            className="mt-auto flex items-center gap-2 rounded-md border border-dashed border-slate-300 px-3 py-2 text-[10.5px] text-slate-600"
-          >
-            <Upload className="h-3.5 w-3.5 text-slate-400" aria-hidden="true" />
-            {isFromPaper(draft)
-              ? "Import a spreadsheet of clients and pets, or start fresh."
-              : `Bring your records from ${BUILD_SYSTEM_LABELS[draft.currentSystem]} when you're ready.`}
-          </motion.div>
-        </motion.div>
-      </AppWindow>
-    </Stage>
-  );
-}
-
-// ---------------------------------------------------------------------------
-// 2. Brand
-// ---------------------------------------------------------------------------
-
-export function BrandControls({ draft, update }: SceneProps) {
-  const fileRef = useRef<HTMLInputElement>(null);
-  const [busy, setBusy] = useState(false);
-  const [note, setNote] = useState<string | null>(null);
-
-  const onFile = async (file: File | undefined) => {
-    if (!file) return;
-    setBusy(true);
-    setNote(null);
-    try {
-      const logo = await processLogo(file);
-      update(
-        logo.color
-          ? { logo: logo.dataUrl, brandColor: logo.color }
-          : { logo: logo.dataUrl },
-      );
-      setNote(logo.color ? "We matched your color to your logo." : null);
-    } catch (error) {
-      setNote(error instanceof Error ? error.message : "That image didn't work.");
-    } finally {
-      setBusy(false);
-      if (fileRef.current) fileRef.current.value = "";
-    }
-  };
-
-  return (
-    <div>
-      <Label>Clinic name</Label>
-      <input
-        value={draft.clinicName}
-        onChange={(event) => update({ clinicName: event.target.value })}
-        maxLength={120}
-        placeholder="Neighborhood Veterinary"
-        autoComplete="organization"
-        className={cn(field, "w-full")}
-      />
-      <Label>Logo</Label>
-      <div className="flex h-10 items-center gap-3">
+          <span className="sr-only">
+            {customColor ? "Change your color" : "Add your own color"}
+          </span>
+          {customColor ? null : (
+            <Plus className="h-4 w-4" strokeWidth={2.25} aria-hidden="true" />
+          )}
+          <input
+            type="color"
+            value={draft.brandColor}
+            onChange={(event) => update({ brandColor: event.target.value })}
+            className="absolute inset-0 h-full w-full cursor-pointer opacity-0"
+          />
+        </label>
+        <span className="mx-1 hidden h-6 w-px bg-slate-200 sm:block" aria-hidden="true" />
         <input
           ref={fileRef}
           type="file"
@@ -505,8 +678,8 @@ export function BrandControls({ draft, update }: SceneProps) {
           aria-label="Upload your logo"
         />
         {draft.logo ? (
-          <>
-            <ClinicMark name={brandName(draft)} logo={draft.logo} size={40} />
+          <span className="inline-flex items-center gap-3">
+            <ClinicMark name={brandName(draft)} logo={draft.logo} size={36} />
             <button
               type="button"
               onClick={() => fileRef.current?.click()}
@@ -522,50 +695,24 @@ export function BrandControls({ draft, update }: SceneProps) {
               <X className="h-3.5 w-3.5" />
               Remove
             </button>
-          </>
+          </span>
         ) : (
           <button
             type="button"
             onClick={() => fileRef.current?.click()}
             disabled={busy}
-            className="inline-flex h-10 items-center gap-2 rounded-lg border border-dashed border-slate-300 bg-white px-4 text-sm font-medium text-slate-700 transition-colors hover:border-slate-400"
+            className="inline-flex h-9 items-center gap-2 rounded-lg border border-dashed border-slate-300 bg-white px-3 text-sm font-medium text-slate-700 transition-colors hover:border-slate-400"
           >
             {busy ? (
               <Loader2 className="h-4 w-4 animate-spin" />
             ) : (
               <ImagePlus className="h-4 w-4" />
             )}
-            Upload your logo
+            Add your logo
           </button>
         )}
       </div>
       {note ? <p className="mt-2 text-sm text-slate-500">{note}</p> : null}
-      <Label>Brand color</Label>
-      <div className="flex flex-wrap items-center gap-2">
-        {BUILD_BRAND_COLORS.map((color) => (
-          <button
-            key={color}
-            type="button"
-            aria-label={`Use ${color}`}
-            aria-pressed={draft.brandColor === color}
-            onClick={() => update({ brandColor: color })}
-            className={cn(
-              "h-8 w-8 rounded-full border-2 border-white ring-1 ring-slate-200 transition-shadow",
-              draft.brandColor === color && "ring-2 ring-slate-900",
-            )}
-            style={{ background: color }}
-          />
-        ))}
-        <label className="ml-1 inline-flex cursor-pointer items-center gap-2 text-sm text-slate-600">
-          <input
-            type="color"
-            value={draft.brandColor}
-            onChange={(event) => update({ brandColor: event.target.value })}
-            className="h-8 w-8 cursor-pointer rounded-full border border-slate-200 bg-white p-0.5"
-          />
-          Exact color
-        </label>
-      </div>
     </div>
   );
 }
@@ -579,14 +726,6 @@ export function BrandStage({ draft }: SceneProps) {
   return (
     <Stage
       label="What your clients see"
-      footer={
-        <Caption>
-          <CaptionItem>Booking page</CaptionItem>
-          <CaptionItem>Reminders</CaptionItem>
-          <CaptionItem>Client portal</CaptionItem>
-          <CaptionItem>Invoices</CaptionItem>
-        </Caption>
-      }
     >
       <BrowserWindow className="bg-slate-50">
         <div className="flex items-center gap-2.5 border-b border-slate-100 bg-white px-4 py-2.5">
@@ -661,234 +800,12 @@ export function BrandStage({ draft }: SceneProps) {
   );
 }
 
-// ---------------------------------------------------------------------------
-// 3. Services
-// ---------------------------------------------------------------------------
-
-function PriceInput({
-  value,
-  onChange,
-  label,
-}: {
-  value: number;
-  onChange: (price: number) => void;
-  label: string;
-}) {
-  return (
-    <div className="relative">
-      <span className="pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 text-sm text-slate-400">
-        $
-      </span>
-      <input
-        type="number"
-        inputMode="decimal"
-        min={0}
-        max={BUILD_SERVICE_PRICE_MAX}
-        step="1"
-        value={Number.isFinite(value) ? value : ""}
-        onChange={(event) => {
-          const price = Number(event.target.value);
-          if (Number.isFinite(price) && price >= 0 && price <= BUILD_SERVICE_PRICE_MAX) {
-            onChange(price);
-          }
-        }}
-        aria-label={label}
-        className={cn(field, "h-9 w-24 pl-6 pr-2 text-right tabular-nums")}
-      />
-    </div>
-  );
-}
-
-export function ServicesControls({ draft, update }: SceneProps) {
-  const [name, setName] = useState("");
-  const [price, setPrice] = useState(0);
-  const profile = BUILD_PRACTICE_PROFILES[draft.practiceType];
-  const set = (index: number, patch: Partial<BuildServiceChoice>) =>
-    update({
-      services: draft.services.map((service, i) =>
-        i === index ? { ...service, ...patch } : service,
-      ),
-    });
-  const rows = draft.services.map((service, index) => ({ service, index }));
-  const recommended = rows.filter(({ service }) =>
-    isRecommended(draft.practiceType, service.name),
-  );
-  const own = rows.filter(
-    ({ service }) => !isRecommended(draft.practiceType, service.name),
-  );
-  const trimmed = name.trim();
-  const duplicate = draft.services.some(
-    (service) => service.name.toLowerCase() === trimmed.toLowerCase(),
-  );
-  const full = draft.services.length >= BUILD_SERVICE_MAX;
-
-  const add = (event: FormEvent) => {
-    event.preventDefault();
-    if (!trimmed || duplicate || full) return;
-    update({
-      services: [...draft.services, { name: trimmed.slice(0, 80), price, on: true }],
-    });
-    setName("");
-    setPrice(0);
-  };
-
-  const rowClass =
-    "flex h-12 items-center gap-3 rounded-lg border bg-white pl-3 pr-1.5 transition-colors";
-
-  return (
-    <div>
-      <Label>Recommended for {profile.plural}</Label>
-      <div className="space-y-1.5">
-        {recommended.map(({ service, index }) => (
-          <label
-            key={service.name}
-            className={cn(
-              rowClass,
-              "cursor-pointer",
-              service.on ? "border-slate-200" : "border-slate-200 bg-slate-50",
-            )}
-          >
-            <input
-              type="checkbox"
-              checked={service.on}
-              onChange={(event) => set(index, { on: event.target.checked })}
-              aria-label={`Offer ${service.name}`}
-              className="h-4 w-4 rounded accent-[var(--b)]"
-            />
-            <span
-              className={cn(
-                "flex-1 truncate text-sm",
-                service.on ? "font-medium text-slate-900" : "text-slate-400",
-              )}
-            >
-              {service.name}
-            </span>
-            <PriceInput
-              value={service.price}
-              onChange={(value) => set(index, { price: value })}
-              label={`${service.name} price`}
-            />
-          </label>
-        ))}
-      </div>
-
-      <Label>Your services</Label>
-      <div className="space-y-1.5">
-        {own.map(({ service, index }) => (
-          <div key={service.name} className={cn(rowClass, "border-slate-200")}>
-            <span className="flex-1 truncate text-sm font-medium text-slate-900">
-              {service.name}
-            </span>
-            <PriceInput
-              value={service.price}
-              onChange={(value) => set(index, { price: value })}
-              label={`${service.name} price`}
-            />
-            <button
-              type="button"
-              onClick={() =>
-                update({ services: draft.services.filter((_, i) => i !== index) })
-              }
-              aria-label={`Remove ${service.name}`}
-              className="flex h-9 w-9 items-center justify-center rounded-md text-slate-400 hover:bg-slate-100 hover:text-slate-700"
-            >
-              <X className="h-4 w-4" />
-            </button>
-          </div>
-        ))}
-        {full ? (
-          <p className="text-sm text-slate-500">
-            That&apos;s {BUILD_SERVICE_MAX} services. Add the rest inside your
-            clinic.
-          </p>
-        ) : (
-          <form
-            onSubmit={add}
-            className={cn(rowClass, "border-dashed border-slate-300")}
-          >
-            <input
-              value={name}
-              onChange={(event) => setName(event.target.value)}
-              maxLength={80}
-              placeholder="Add a service you offer"
-              aria-label="Service name"
-              className="h-9 min-w-0 flex-1 bg-transparent text-sm outline-none placeholder:text-slate-400"
-            />
-            <PriceInput value={price} onChange={setPrice} label="New service price" />
-            <button
-              type="submit"
-              disabled={!trimmed || duplicate}
-              aria-label="Add service"
-              className="flex h-9 w-9 items-center justify-center rounded-md text-white transition-opacity disabled:opacity-30"
-              style={{ background: "var(--b)" }}
-            >
-              <Plus className="h-4 w-4" />
-            </button>
-          </form>
-        )}
-        {duplicate && trimmed ? (
-          <p className="text-sm text-slate-500">That one&apos;s already on your list.</p>
-        ) : null}
-      </div>
-    </div>
-  );
-}
-
 export function bookingSlug(draft: BuildState): string {
   return suggestBookingSlug(brandName(draft)) || "your-clinic";
 }
 
-export function ServicesStage({ draft }: SceneProps) {
-  const name = brandName(draft);
-  const offered = draft.services.filter((service) => service.on);
-  return (
-    <Stage
-      label="Your booking page"
-      footer={
-        <Caption>
-          <CaptionItem>Share it on your website and Google profile</CaptionItem>
-          <CaptionItem>Requests land on your schedule</CaptionItem>
-        </Caption>
-      }
-    >
-      <BrowserWindow
-        url={`app.openvpm.com/book/${bookingSlug(draft)}`}
-        width={CANVAS_WIDTH}
-        className="bg-slate-50 p-4"
-      >
-        <div className="mx-auto flex h-full max-w-[460px] flex-col gap-3">
-          <BookingHeader clinicName={name} logo={draft.logo} />
-          <div className="min-h-0 flex-1 rounded-xl bg-white p-3.5 shadow-[0_1px_2px_rgba(15,23,42,0.06)]">
-            <div className="text-[11.5px] font-semibold">What does your pet need?</div>
-            <div className="mt-2.5 grid grid-cols-2 gap-1.5">
-              {offered.map((service, i) => (
-                <motion.div
-                  layout
-                  key={service.name}
-                  initial={{ opacity: 0 }}
-                  animate={{ opacity: 1 }}
-                  className="flex items-center gap-2 rounded-md border border-slate-200 px-2.5 py-1.5 text-[10.5px]"
-                >
-                  <span
-                    className={cn(
-                      "h-2.5 w-2.5 shrink-0 rounded-full border",
-                      i === 0 ? "border-[3px] border-[var(--b)]" : "border-slate-300",
-                    )}
-                  />
-                  <span className="min-w-0 flex-1 truncate">{service.name}</span>
-                  <span className="tabular-nums text-slate-500">{money(service.price)}</span>
-                </motion.div>
-              ))}
-            </div>
-          </div>
-        </div>
-      </BrowserWindow>
-    </Stage>
-  );
-}
-
 // ---------------------------------------------------------------------------
-// Story scenes: a day at the clinic, with a win for the client and for you.
+// 3. The story: a day at the clinic, with a win for the client and for you.
 // ---------------------------------------------------------------------------
 
 export function bookWin(draft: BuildState): StoryWin {
@@ -945,11 +862,25 @@ export function BookStage({ draft, playId, still }: SceneProps) {
   const first = offered[0]?.name ?? sampleFor(draft).visit;
   const profile = BUILD_PRACTICE_PROFILES[draft.practiceType];
   const fresh = sampleVisit(draft, first);
+  const client = usePointer(
+    { id: "client", who: sampleFor(draft).owner, kind: "touch" },
+    [
+      { ms: 150, to: "service" },
+      { ms: 880, click: true },
+      { ms: 1150, to: "slot" },
+      { ms: 1680, click: true },
+      { ms: 1950, to: "request" },
+      { ms: 2480, click: true },
+      { ms: 2900, to: null },
+    ],
+    playId,
+    still,
+  );
   return (
     <Stage
       label="Monday, 9:41 PM"
       icon={Moon}
-      footer={<WinCards win={bookWin(draft)} show={beat >= 5} />}
+      pointers={[client]}
     >
       <AppWindow
         clinicName={name}
@@ -1020,6 +951,7 @@ export function BookStage({ draft, playId, still }: SceneProps) {
               Appointment type
             </div>
             <div
+              data-point="service"
               className={cn(
                 "truncate rounded-md border px-2 py-1.5 text-[10.5px] transition-colors",
                 beat >= 1 ? "border-[var(--b)] text-slate-900" : "border-slate-200 text-slate-400",
@@ -1036,6 +968,7 @@ export function BookStage({ draft, playId, still }: SceneProps) {
                 return (
                   <span
                     key={slot}
+                    data-point={slot === "9:00" ? "slot" : undefined}
                     className={cn(
                       "rounded-md border py-1 text-center text-[10px] transition-colors",
                       picked ? "border-[var(--b)] text-white" : "border-slate-200",
@@ -1048,6 +981,7 @@ export function BookStage({ draft, playId, still }: SceneProps) {
               })}
             </div>
             <motion.div
+              data-point="request"
               className="mt-2.5 rounded-lg py-1.5 text-center text-[10.5px] font-semibold text-white"
               style={{ background: "var(--b)" }}
               animate={{ scale: beat === 3 ? 0.96 : 1 }}
@@ -1073,8 +1007,30 @@ export function remindWin(draft: BuildState): StoryWin {
 const CLIENT_REPLY = "Awesome, thank you! 😊";
 
 export function RemindStage({ draft, playId, still }: SceneProps) {
-  const beat = useBeats([500, 3000, 3500, 4200], playId, still);
+  // The reminder lands, the client replies, and the front desk reads it.
+  const beat = useBeats([500, 2700, 3200, 4500], playId, still);
   const reply = useTyped(CLIENT_REPLY, 1500, playId, still, 1);
+  const client = usePointer(
+    { id: "client", who: sampleFor(draft).owner, kind: "touch" },
+    [
+      { ms: 950, to: "reply" },
+      { ms: 1450, click: true },
+      { ms: 2150, to: "send" },
+      { ms: 2680, click: true },
+      { ms: 3000, to: null },
+    ],
+    playId,
+    still,
+  );
+  const staff = usePointer(
+    { id: "staff", who: inboxStaff(draft.practiceType), kind: "mouse" },
+    [
+      { ms: 3450, to: "thread" },
+      { ms: 4480, click: true },
+    ],
+    playId,
+    still,
+  );
   const name = brandName(draft);
   const sample = sampleFor(draft);
   const profile = BUILD_PRACTICE_PROFILES[draft.practiceType];
@@ -1085,7 +1041,9 @@ export function RemindStage({ draft, playId, still }: SceneProps) {
       who: `${sample.owner} Lee`,
       text: beat >= 3 ? CLIENT_REPLY : `${sample.pet}'s visit is tomorrow at 9:00 AM`,
       time: beat >= 3 ? "8:01 AM" : "8:00 AM",
-      unread: beat >= 3,
+      unread: beat === 3,
+      confirmed: beat >= 4,
+      point: "thread",
     },
     { who: "Maria Chen", text: "Thanks, see you Thursday", time: "7:52 AM", unread: false },
     { who: "Jordan Brooks", text: "Could we move to 11 instead?", time: "Mon", unread: false },
@@ -1094,7 +1052,7 @@ export function RemindStage({ draft, playId, still }: SceneProps) {
     <Stage
       label="Tuesday, 8:00 AM"
       icon={Sunrise}
-      footer={<WinCards win={remindWin(draft)} show={beat >= 4} />}
+      pointers={[client, staff]}
     >
       <AppWindow
         clinicName={name}
@@ -1124,7 +1082,11 @@ export function RemindStage({ draft, playId, still }: SceneProps) {
             <motion.div
               layout
               key={thread.who}
-              className="flex items-center gap-2.5 border-b border-slate-100 px-2.5 py-2 last:border-b-0"
+              data-point={thread.point}
+              className={cn(
+                "flex items-center gap-2.5 border-b border-slate-100 px-2.5 py-2 transition-colors duration-300 last:border-b-0",
+                thread.confirmed && "bg-slate-50",
+              )}
             >
               <span className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-slate-100 text-[9.5px] font-semibold text-slate-600">
                 {thread.who.split(" ").map((part) => part[0]).join("")}
@@ -1150,6 +1112,9 @@ export function RemindStage({ draft, playId, still }: SceneProps) {
                   className="h-2 w-2 shrink-0 rounded-full"
                   style={{ background: "var(--b)" }}
                 />
+              ) : null}
+              {thread.confirmed ? (
+                <StatusPill label="Confirmed" tone="green" />
               ) : null}
             </motion.div>
           ))}
@@ -1177,10 +1142,11 @@ export function RemindStage({ draft, playId, still }: SceneProps) {
           </motion.div>
         </div>
         <div className="absolute inset-x-2 bottom-2 flex items-center gap-1.5 rounded-full border border-slate-200 px-2.5 py-1.5 text-[10.5px]">
-          <span className={cn("flex-1 truncate", !reply.count || replied ? "text-slate-400" : "text-slate-900")}>
+          <span data-point="reply" className={cn("flex-1 truncate", !reply.count || replied ? "text-slate-400" : "text-slate-900")}>
             {replied || !reply.count ? "Text message" : reply.shown}
           </span>
           <span
+            data-point="send"
             className={cn(
               "flex h-4 w-4 items-center justify-center rounded-full text-white transition-colors",
               reply.count && !replied ? "bg-[#0a84ff]" : "bg-slate-200",
@@ -1206,6 +1172,12 @@ export function visitWin(draft: BuildState): StoryWin {
   };
 }
 
+/**
+ * The vet starts the note; it finishes typing by about 3.2s. Charges follow,
+ * and the vet sends the visit to checkout.
+ */
+const VISIT_BEATS = [600, 3400, 3800, 4200, 4900] as const;
+
 export function VisitStage({ draft, playId, still }: SceneProps) {
   const sample = sampleFor(draft);
   const sections = sample.soap.map((line) => {
@@ -1217,10 +1189,22 @@ export function VisitStage({ draft, playId, still }: SceneProps) {
   const joined = sections.map((section) => section.text).join("\u0000");
   const typed = useTyped(joined, 900, playId, still);
   const parts = typed.shown.split("\u0000");
-  const beat = useBeats([600, 5000, 5400, 5800, 6300, 6900], playId, still);
+  const beat = useBeats(VISIT_BEATS, playId, still);
   const profile = BUILD_PRACTICE_PROFILES[draft.practiceType];
+  const vet = usePointer(
+    { id: "vet", who: DOCTOR, kind: "mouse" },
+    [
+      { ms: 80, to: "scribe" },
+      { ms: 580, click: true },
+      { ms: 4050, to: "checkout" },
+      { ms: 4880, click: true },
+    ],
+    playId,
+    still,
+  );
+  const sent = beat >= 5;
   const status =
-    beat >= 5
+    sent
       ? { label: "Ready for checkout", tone: "green" as const }
       : beat >= 1
         ? { label: "In exam", tone: "brand" as const }
@@ -1231,7 +1215,7 @@ export function VisitStage({ draft, playId, still }: SceneProps) {
     <Stage
       label="Tuesday, 9:00 AM"
       icon={Sun}
-      footer={<WinCards win={visitWin(draft)} show={beat >= 6} />}
+      pointers={[vet]}
     >
       <AppWindow
         clinicName={brandName(draft)}
@@ -1260,9 +1244,20 @@ export function VisitStage({ draft, playId, still }: SceneProps) {
           <div className="rounded-lg border border-slate-200 p-2.5">
             <div className="mb-1.5 flex items-center justify-between">
               <span className="text-[11px] font-semibold">SOAP note</span>
-              <span className="text-[9.5px] text-slate-500">
-                {typed.done ? "Drafted for you · review to sign" : "Drafting from the exam…"}
-              </span>
+              {beat >= 1 ? (
+                <span data-point="scribe" className="text-[9.5px] text-slate-500">
+                  {typed.done ? "Drafted for you · review to sign" : "Drafting from the exam…"}
+                </span>
+              ) : (
+                <span
+                  data-point="scribe"
+                  className="inline-flex items-center gap-1 rounded-md border px-1.5 py-0.5 text-[9.5px] font-semibold"
+                  style={{ borderColor: "var(--b)", color: "var(--b)" }}
+                >
+                  <Mic className="h-2.5 w-2.5" aria-hidden="true" />
+                  Start Scribe
+                </span>
+              )}
             </div>
             <div className="space-y-1.5">
               {sections.map((section, i) => (
@@ -1301,13 +1296,30 @@ export function VisitStage({ draft, playId, still }: SceneProps) {
               <span className="tabular-nums">{money(total)}</span>
             </div>
             <div
+              data-point="checkout"
               className={cn(
-                "mt-2 rounded-md py-1.5 text-center text-[10.5px] font-semibold transition-colors duration-300",
-                beat >= 5 ? "text-white" : "bg-slate-100 text-slate-400",
+                "mt-2 flex items-center justify-center gap-1 rounded-md py-1.5 text-[10.5px] font-semibold transition-colors duration-300",
+                sent ? "" : beat >= 4 ? "text-white" : "bg-slate-100 text-slate-400",
               )}
-              style={beat >= 5 ? { background: "var(--b)" } : undefined}
+              style={
+                sent
+                  ? {
+                      background: "color-mix(in srgb, var(--b) 12%, white)",
+                      color: "color-mix(in srgb, var(--b) 80%, black)",
+                    }
+                  : beat >= 4
+                    ? { background: "var(--b)" }
+                    : undefined
+              }
             >
-              Send to checkout
+              {sent ? (
+                <>
+                  <Check className="h-3 w-3" strokeWidth={3} aria-hidden="true" />
+                  Sent to checkout
+                </>
+              ) : (
+                "Send to checkout"
+              )}
             </div>
           </div>
         </div>
@@ -1352,6 +1364,16 @@ export function PaidStage({ draft, playId, still }: SceneProps) {
   const name = brandName(draft);
   const profile = BUILD_PRACTICE_PROFILES[draft.practiceType];
   const paid = beat >= 2;
+  const client = usePointer(
+    { id: "client", who: sample.owner, kind: "touch" },
+    [
+      { ms: 250, to: "pay" },
+      { ms: 1180, click: true },
+      { ms: 1500, to: null },
+    ],
+    playId,
+    still,
+  );
   const invoices = [
     { id: "#1042", who: `${sample.owner} Lee`, amount: total, paid },
     { id: "#1041", who: "Maria Chen", amount: 86, paid: true },
@@ -1361,7 +1383,7 @@ export function PaidStage({ draft, playId, still }: SceneProps) {
     <Stage
       label="Tuesday, 9:42 AM"
       icon={Sun}
-      footer={<WinCards win={paidWin(draft)} show={beat >= 3} />}
+      pointers={[client]}
     >
       <AppWindow
         clinicName={name}
@@ -1385,7 +1407,7 @@ export function PaidStage({ draft, playId, still }: SceneProps) {
           </div>
         </div>
         <div className="overflow-hidden rounded-lg border border-slate-200">
-          <div className="grid grid-cols-[36px_1fr_44px_56px] gap-1.5 border-b border-slate-100 bg-slate-50 px-2.5 py-1.5 text-[9.5px] font-medium text-slate-500">
+          <div className="grid grid-cols-[40px_1fr_44px_56px] gap-2 border-b border-slate-100 bg-slate-50 px-2.5 py-1.5 text-[9.5px] font-medium text-slate-500">
             <span>Invoice</span>
             <span>Client</span>
             <span className="text-right">Total</span>
@@ -1394,15 +1416,17 @@ export function PaidStage({ draft, playId, still }: SceneProps) {
           {invoices.map((invoice) => (
             <div
               key={invoice.id}
-              className="grid grid-cols-[44px_1fr_56px_76px] items-center gap-2 border-b border-slate-100 px-2.5 py-2 text-[10.5px] last:border-b-0"
+              className="grid grid-cols-[40px_1fr_44px_56px] items-center gap-2 border-b border-slate-100 px-2.5 py-2 text-[10.5px] last:border-b-0"
             >
               <span className="text-slate-500">{invoice.id}</span>
               <span className="truncate">{invoice.who}</span>
               <span className="text-right tabular-nums">{money(invoice.amount)}</span>
-              <StatusPill
-                label={invoice.paid ? "Paid" : "Open"}
-                tone={invoice.paid ? "green" : "amber"}
-              />
+              <span className="justify-self-start">
+                <StatusPill
+                  label={invoice.paid ? "Paid" : "Open"}
+                  tone={invoice.paid ? "green" : "amber"}
+                />
+              </span>
             </div>
           ))}
         </div>
@@ -1443,6 +1467,7 @@ export function PaidStage({ draft, playId, still }: SceneProps) {
             </div>
           </div>
           <motion.div
+            data-point="pay"
             className="mt-2.5 rounded-lg py-2 text-center text-[11px] font-semibold text-white"
             style={{ background: "var(--b)" }}
             animate={{ scale: beat === 1 ? 0.96 : 1 }}
@@ -1456,160 +1481,13 @@ export function PaidStage({ draft, playId, still }: SceneProps) {
 }
 
 // ---------------------------------------------------------------------------
-// 8. Records and fit
+// 4. The gate: what's waiting inside
 // ---------------------------------------------------------------------------
 
-export interface ScenePoint {
+interface ScenePoint {
   icon: LucideIcon;
   text: string;
 }
-
-/** A scene's benefits, one short line each, with an icon in the brand color. */
-export function ScenePoints({ points }: { points: ScenePoint[] }) {
-  return (
-    <ul className="space-y-3">
-      {points.map(({ icon: Icon, text }) => (
-        <li key={text} className="flex items-center gap-3 text-[15px] text-slate-700">
-          <span
-            className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg transition-colors duration-500"
-            style={{
-              background: "color-mix(in srgb, var(--b) 10%, white)",
-              color: "var(--b)",
-            }}
-            aria-hidden="true"
-          >
-            <Icon className="h-4 w-4" />
-          </span>
-          {text}
-        </li>
-      ))}
-    </ul>
-  );
-}
-
-/** Under the records scene: we build fast, and we build what clinics ask for. */
-export function RecordsPromise() {
-  return (
-    <div className="rounded-xl border border-slate-200 p-4">
-      <p className="flex items-center gap-2 text-sm font-medium text-slate-900">
-        <Rocket className="h-4 w-4" style={{ color: "var(--b)" }} aria-hidden="true" />
-        We ship new features every week.
-      </p>
-      <p className="mt-1 text-sm leading-6 text-slate-600">
-        Missing something you rely on?{" "}
-        <a
-          href="mailto:support@openvpm.com?subject=Something%20I%20need%20in%20OpenVPM"
-          className="font-medium underline underline-offset-4"
-          style={{ color: "var(--b)" }}
-        >
-          Email us
-        </a>{" "}
-        and we&apos;ll build it.
-      </p>
-    </div>
-  );
-}
-
-export function RecordsStage({ draft, playId, still }: SceneProps) {
-  const beat = useBeats([400, 900, 1400, 1900, 2400], playId, still);
-  const profile = BUILD_PRACTICE_PROFILES[draft.practiceType];
-  const fromPaper = isFromPaper(draft);
-  const source = BUILD_SYSTEM_LABELS[draft.currentSystem];
-  const file = fromPaper
-    ? { name: "clients-and-pets.csv", size: "380 KB" }
-    : { name: `${draft.currentSystem}-export.zip`, size: "48 MB" };
-  const rows: Array<{ label: string; count: string; note: string }> = fromPaper
-    ? [
-        { label: "Clients", count: "1,248", note: "All matched" },
-        { label: "Patients", count: "2,031", note: "All matched" },
-        { label: "Vaccine history", count: "3,904", note: "12 to review" },
-      ]
-    : [
-        { label: "Clients", count: "1,248", note: "All matched" },
-        { label: "Patients", count: "2,031", note: "All matched" },
-        { label: "Vaccine history", count: "9,412", note: "38 to review" },
-        { label: "Visit notes", count: "6,880", note: "Attached to charts" },
-      ];
-  return (
-    <Stage
-      label="Your import, before anything is saved"
-      footer={
-        <Caption>
-          <CaptionItem>Nothing is saved until you review it</CaptionItem>
-          <CaptionItem>Your current system stays in place while you try OpenVPM</CaptionItem>
-        </Caption>
-      }
-    >
-      <AppWindow
-        clinicName={brandName(draft)}
-        logo={draft.logo}
-        modules={profile.modules}
-        active="Clients"
-        title={fromPaper ? "Import a spreadsheet" : `Import from ${source}`}
-        width={CANVAS_WIDTH}
-        actions={
-          <span
-            className={cn(
-              "rounded-md px-2.5 py-1 text-[10.5px] font-semibold transition-colors duration-300",
-              beat >= rows.length + 1 ? "text-white" : "bg-slate-100 text-slate-400",
-            )}
-            style={beat >= rows.length + 1 ? { background: "var(--b)" } : undefined}
-          >
-            Review import
-          </span>
-        }
-      >
-        <div className="mb-3 flex items-center gap-2.5 rounded-lg border border-slate-200 px-3 py-2">
-          <FileSpreadsheet className="h-4 w-4 text-slate-400" aria-hidden="true" />
-          <span className="text-[11px] font-medium">{file.name}</span>
-          <span className="text-[10px] text-slate-400">{file.size}</span>
-          <span className="ml-auto">
-            <StatusPill
-              label={beat >= rows.length + 1 ? "Read" : "Reading"}
-              tone={beat >= rows.length + 1 ? "green" : "amber"}
-            />
-          </span>
-        </div>
-        <div className="overflow-hidden rounded-lg border border-slate-200">
-          <div className="grid grid-cols-[1fr_64px_120px_104px] gap-3 border-b border-slate-100 bg-slate-50 px-3 py-1.5 text-[9.5px] font-medium text-slate-500">
-            <span>Records</span>
-            <span className="text-right">Found</span>
-            <span>Progress</span>
-            <span>Status</span>
-          </div>
-          {rows.map((row, i) => {
-            const done = beat > i;
-            return (
-              <div
-                key={row.label}
-                className="grid grid-cols-[1fr_64px_120px_104px] items-center gap-3 border-b border-slate-100 px-3 py-2.5 text-[10.5px] last:border-b-0"
-              >
-                <span className="font-medium">{row.label}</span>
-                <span className="text-right tabular-nums text-slate-600">
-                  {done ? row.count : "—"}
-                </span>
-                <span className="h-1.5 overflow-hidden rounded-full bg-slate-100">
-                  <motion.span
-                    className="block h-full rounded-full"
-                    style={{ background: "var(--b)" }}
-                    initial={false}
-                    animate={{ width: done ? "100%" : "0%" }}
-                    transition={{ duration: still ? 0 : 0.45, ease: "easeOut" }}
-                  />
-                </span>
-                <span className="truncate text-slate-500">{done ? row.note : "Waiting"}</span>
-              </div>
-            );
-          })}
-        </div>
-      </AppWindow>
-    </Stage>
-  );
-}
-
-// ---------------------------------------------------------------------------
-// 9. The gate: what's waiting inside
-// ---------------------------------------------------------------------------
 
 /** The gate's case for starting today: everything the plan includes. */
 export function GateSummary({ draft }: SceneProps) {
@@ -1621,17 +1499,35 @@ export function GateSummary({ draft }: SceneProps) {
     { icon: CreditCard, text: "Card payments straight to your own Stripe account" },
     {
       icon: LifeBuoy,
-      text: isFromPaper(draft)
-        ? "Help importing your clients and pets"
-        : `Help moving your records from ${BUILD_SYSTEM_LABELS[draft.currentSystem]}`,
+      text: namedSystem(draft)
+        ? `Help moving your records from ${namedSystem(draft)}`
+        : "Help bringing your clients, pets, and history with you",
     },
     { icon: Rocket, text: "New features every week, at no extra cost" },
   ];
   return (
     <div>
-      <p className="mb-3 text-sm font-medium text-slate-700">Everything included</p>
-      <ScenePoints points={included} />
-      <p className="mt-6 border-t border-slate-100 pt-4 text-sm leading-6 text-slate-500">
+      <p className="mb-3 text-[13px] font-semibold uppercase tracking-[0.06em] text-slate-500">
+        Everything included
+      </p>
+      <ul className="space-y-2.5 [@media(max-height:720px)]:lg:space-y-1.5">
+        {included.map(({ icon: Icon, text }) => (
+          <li
+            key={text}
+            className="flex items-start gap-3 text-[15px] leading-6 text-slate-700"
+          >
+            <span
+              className="mt-px flex h-6 w-6 shrink-0 items-center justify-center rounded-md bg-white shadow-[0_1px_2px_rgba(15,23,42,0.08)] transition-colors duration-500"
+              style={{ color: "var(--b)" }}
+              aria-hidden="true"
+            >
+              <Icon className="h-3.5 w-3.5" />
+            </span>
+            {text}
+          </li>
+        ))}
+      </ul>
+      <p className="mt-6 border-t border-slate-900/5 pt-4 text-[13px] leading-5 text-slate-500 [@media(max-height:720px)]:lg:hidden">
         Already set up: {draft.logo ? "your logo and color" : "your color"},{" "}
         {offered} service{offered === 1 ? "" : "s"}, and your booking page at
         /book/{bookingSlug(draft)}.

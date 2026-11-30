@@ -3,17 +3,22 @@
 import {
   useCallback,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
-  type ComponentType,
   type CSSProperties,
   type FormEvent,
-  type RefObject,
+  type ReactNode,
 } from "react";
 import Link from "next/link";
 import { useSearchParams } from "next/navigation";
-import { AnimatePresence, motion, MotionConfig } from "motion/react";
+import {
+  AnimatePresence,
+  motion,
+  MotionConfig,
+  useAnimationControls,
+} from "motion/react";
 import {
   AlertTriangle,
   ArrowLeft,
@@ -21,37 +26,22 @@ import {
   Check,
   Loader2,
   Lock,
-  RotateCcw,
-} from "lucide-react";
-import {
-  BellRing,
-  CalendarCheck,
-  Clock,
-  CreditCard,
-  Eye,
-  Heart,
-  LifeBuoy,
-  MessageSquare,
-  PawPrint,
-  PhoneOff,
-  Receipt,
-  Smartphone,
 } from "lucide-react";
 import { cn } from "@/lib/utils";
 import type { BillingCadence } from "@/lib/billing/catalog";
 import { trpc } from "@/lib/trpc";
 import {
-  BUILD_PRACTICE_PROFILES,
-  BUILD_SCENE_LABELS,
-  BUILD_SCENES,
-  BUILD_SYSTEM_LABELS,
-  BUILD_SYSTEMS,
   BUILD_PRACTICE_TYPES,
   BUILD_SAVE_DISCLOSURE_TEXT,
   BUILD_SAVE_DISCLOSURE_VERSION,
+  BUILD_SCENE_LABELS,
+  BUILD_SCENES,
+  BUILD_SYSTEMS,
+  buildSceneFor,
   type BuildDraft,
   type BuildSavedState,
   type BuildScene,
+  type BuildStoryChapter,
 } from "@/lib/build/catalog";
 import {
   acquisitionFromSearchParams,
@@ -65,29 +55,19 @@ import {
   CLINIC_REGION_OPTIONS,
   type ClinicRegionCode,
 } from "@/lib/locale/clinic-regions";
-import { ClinicMark } from "./mockups";
+import { BrandBadge } from "@/components/brand/paw-mark";
+import { ClinicMark, StageRoomProvider, useStageRoom } from "./mockups";
 import {
-  BookStage,
-  brandName,
   BrandControls,
   BrandStage,
-  displayName,
+  brandName,
   GateSummary,
-  PaidStage,
-  PracticeControls,
-  PracticeStage,
-  RecordsPromise,
-  RecordsStage,
-  ScenePoints,
-  type ScenePoint,
-  RemindStage,
   servicesFor,
-  ServicesControls,
-  ServicesStage,
-  VisitStage,
+  WelcomeStage,
   type BuildState,
   type SceneProps,
 } from "./scenes";
+import { StoryChapters, StoryPicture, useStoryPlayback } from "./story";
 
 /**
  * The welcome screen's soft pastel gradient, with a touch of the OpenVPM
@@ -105,131 +85,22 @@ const LOGO_KEY = "openvpm_build_logo";
 /** Read by the workspace after checkout to upload the logo for real. */
 export const PENDING_LOGO_KEY = "openvpm_build_logo_pending";
 
+/** How far a scene's picture may grow past its drawn size on large screens. */
+const PICTURE_MAX_SCALE = 2.2;
+/** When the welcome picture has finished playing, in ms. */
+const WELCOME_PLAY_MS = 4200;
+
 const INITIAL_STATE: BuildState = {
   practiceType: "companion",
-  currentSystem: "cornerstone",
   clinicName: "",
   brandColor: "#0d9488",
   services: servicesFor("companion"),
   logo: null,
 };
 
-interface SceneCopy {
-  title: (draft: BuildState) => string;
-  lead: (draft: BuildState) => string;
-  /** Why this matters to the clinic, its team, and its clients. */
-  points?: (draft: BuildState) => ScenePoint[];
-  note?: string;
-  replay?: boolean;
-}
-
-const sample = (d: BuildState) => BUILD_PRACTICE_PROFILES[d.practiceType].sample;
-
-const COPY: Record<BuildScene, SceneCopy> = {
-  practice: {
-    title: (d) => `Let's build ${displayName(d)} on OpenVPM.`,
-    lead: () =>
-      "About three minutes. Tell us how you practice and we'll shape everything around it.",
-  },
-  brand: {
-    title: () => "Make it unmistakably yours.",
-    lead: () =>
-      "Your name and color show up everywhere your clients do: booking, reminders, the portal, and invoices.",
-  },
-  services: {
-    title: () => "Your services, your prices.",
-    lead: () =>
-      "Start with what practices like yours usually offer, then add your own. Clients see these when they book.",
-  },
-  book: {
-    title: () => "A client books while you're off the clock.",
-    lead: (d) =>
-      `${sample(d).owner} books ${sample(d).pet}'s visit from their phone at 9:41 PM. It's on your schedule before you wake up.`,
-    points: (d) => [
-      { icon: Heart, text: "Clients book whenever it suits them, from a page in your brand." },
-      { icon: PhoneOff, text: "Your front desk spends less time on the phone." },
-      { icon: PawPrint, text: `${sample(d).pet}'s chart is started before the visit.` },
-    ],
-    replay: true,
-  },
-  remind: {
-    title: () => "Reminders go out on their own.",
-    lead: (d) =>
-      `The day before, ${sample(d).owner} gets a friendly reminder in your name, and their reply lands in your inbox.`,
-    points: () => [
-      { icon: CalendarCheck, text: "Fewer no-shows, without anyone making calls." },
-      { icon: MessageSquare, text: "Replies land in one inbox the whole team can see." },
-      { icon: BellRing, text: "Recalls for every pet that's due go out in one click." },
-    ],
-    note: "Email works from day one. Texting turns on after a quick carrier registration we walk you through.",
-    replay: true,
-  },
-  visit: {
-    title: (d) => `You focus on ${sample(d).pet}. The note writes itself.`,
-    lead: () =>
-      "The AI drafts the SOAP note from the exam for you to review, and charges flow straight onto the invoice.",
-    points: () => [
-      { icon: Clock, text: "Notes are done before the next patient, not after closing." },
-      { icon: Receipt, text: "Charges land on the invoice as you work, so nothing slips." },
-      { icon: Heart, text: "Your attention stays on the patient and the family." },
-    ],
-    replay: true,
-  },
-  paid: {
-    title: () => "Paid on the spot.",
-    lead: (d) =>
-      `The invoice lands in ${sample(d).owner}'s portal and they pay by card in a tap. It's recorded on your side automatically.`,
-    points: () => [
-      { icon: CreditCard, text: "Get paid before clients reach the car." },
-      { icon: Receipt, text: "No statements to mail and no balances to chase." },
-      { icon: Smartphone, text: "Clients pay from their phone, wherever they are." },
-    ],
-    note: "Payments go to your own Stripe account, connected in a few minutes.",
-    replay: true,
-  },
-  records: {
-    title: () => "Bring your history with you.",
-    lead: (d) =>
-      d.currentSystem === "paper" || d.currentSystem === "other"
-        ? "Import a spreadsheet of clients and pets, or start fresh."
-        : `Upload your ${BUILD_SYSTEM_LABELS[d.currentSystem]} export and every client, pet, and vaccine comes with you.`,
-    points: () => [
-      { icon: Eye, text: "Review every record before anything is saved." },
-      { icon: LifeBuoy, text: "Need a hand? We'll help you move it." },
-    ],
-    replay: true,
-  },
-  gate: {
-    title: (d) => `${brandName(d)} is ready for you.`,
-    lead: () =>
-      "Everything you built is saved. Start your free trial and open it today.",
-  },
-};
-
-/** The picture on the right; the gate shows the payment card instead. */
-const STAGES: Partial<Record<BuildScene, ComponentType<SceneProps>>> = {
-  practice: PracticeStage,
-  brand: BrandStage,
-  services: ServicesStage,
-  book: BookStage,
-  remind: RemindStage,
-  visit: VisitStage,
-  paid: PaidStage,
-  records: RecordsStage,
-};
-
-/** The one thing to do on the left, under the copy. */
-const CONTROLS: Partial<Record<BuildScene, ComponentType<SceneProps>>> = {
-  practice: PracticeControls,
-  brand: BrandControls,
-  services: ServicesControls,
-  records: RecordsPromise,
-  gate: GateSummary,
-};
-
 function restore(): {
   state: BuildState;
-  scene: number;
+  scene: BuildScene;
   cadence: BillingCadence;
 } | null {
   try {
@@ -237,14 +108,15 @@ function restore(): {
     if (!raw) return null;
     const saved = JSON.parse(raw) as {
       state?: BuildState;
-      scene?: number;
+      scene?: unknown;
       cadence?: BillingCadence;
     };
     const state = saved.state;
     if (
       !state ||
       !BUILD_PRACTICE_TYPES.includes(state.practiceType) ||
-      !BUILD_SYSTEMS.includes(state.currentSystem) ||
+      (state.currentSystem !== undefined &&
+        !BUILD_SYSTEMS.includes(state.currentSystem)) ||
       typeof state.clinicName !== "string" ||
       !/^#[0-9a-fA-F]{6}$/.test(state.brandColor) ||
       !Array.isArray(state.services)
@@ -258,30 +130,21 @@ function restore(): {
     } catch {
       // A missing logo preview is fine.
     }
-    const scene = Number(saved.scene);
     return {
       state: { ...state, logo },
       cadence: saved.cadence === "year" ? "year" : "month",
-      scene:
-        Number.isInteger(scene) && scene >= 0 && scene < BUILD_SCENES.length
-          ? scene
-          : 0,
+      // Drafts from the earlier walkthrough kept a position, not a scene.
+      scene: buildSceneFor(saved.scene) ?? "welcome",
     };
   } catch {
     return null;
   }
 }
 
-function canContinue(scene: BuildScene, draft: BuildState): boolean {
-  if (scene === "brand") return draft.clinicName.trim().length >= 2;
-  if (scene === "services") return draft.services.some((s) => s.on);
-  return true;
-}
-
 function toSavedState(state: BuildState): BuildSavedState {
   return {
     practiceType: state.practiceType,
-    currentSystem: state.currentSystem,
+    ...(state.currentSystem ? { currentSystem: state.currentSystem } : {}),
     clinicName: state.clinicName.trim(),
     brandColor: state.brandColor.toLowerCase(),
     services: state.services.map((service) => ({
@@ -318,7 +181,7 @@ async function saveProgress(
 export function toBuildDraft(state: BuildState): BuildDraft {
   return {
     practiceType: state.practiceType,
-    currentSystem: state.currentSystem,
+    ...(state.currentSystem ? { currentSystem: state.currentSystem } : {}),
     brandColor: state.brandColor.toLowerCase(),
     services: state.services
       .filter((service) => service.on)
@@ -329,20 +192,254 @@ export function toBuildDraft(state: BuildState): BuildDraft {
   };
 }
 
+/** Whether the text and the picture sit side by side. */
+function useSideBySide(): boolean {
+  const [wide, setWide] = useState(false);
+  useLayoutEffect(() => {
+    const query = window.matchMedia("(min-width: 1024px)");
+    const sync = () => setWide(query.matches);
+    sync();
+    query.addEventListener("change", sync);
+    return () => query.removeEventListener("change", sync);
+  }, []);
+  return wide;
+}
+
+const HEADING =
+  "font-heading text-[clamp(1.9rem,min(3vw,6.2vh),3.25rem)] font-semibold leading-[1.08] tracking-tight";
+const LEAD = "mt-4 text-[17px] leading-7 text-slate-600 xl:text-lg xl:leading-8";
+
 /**
- * "Build your clinic": a guided walk through OpenVPM with the clinic's own
- * name, color, and services, ending at the card gate. Nothing is created
- * until the gate; choices live in this browser until then.
+ * One scene: what it says beside what it shows. Side by side the picture
+ * fills the room it is given; stacked, each part takes its own height.
+ */
+function Columns({
+  text,
+  picture,
+  pictureFirst = false,
+}: {
+  text: ReactNode;
+  /** A scene's picture, or `form` for content that sets its own size. */
+  picture: { stage: ReactNode } | { form: ReactNode };
+  /** Stacked layouts lead with the picture. */
+  pictureFirst?: boolean;
+}) {
+  const wide = useSideBySide();
+  const [roomRef, room] = useStageRoom<HTMLDivElement>();
+  return (
+    <div className="flex flex-1 flex-col lg:min-h-0 lg:flex-row">
+      <section
+        className={cn(
+          "min-w-0 px-5 py-6 sm:px-8 lg:flex lg:w-[41%] lg:max-w-[640px] lg:shrink-0 lg:flex-col lg:overflow-y-auto lg:px-10 lg:py-7 xl:px-12 [@media(max-height:720px)]:lg:py-4",
+          pictureFirst && "order-2 pt-2 lg:order-none lg:pt-7",
+        )}
+      >
+        <div className="lg:my-auto">{text}</div>
+      </section>
+      <section
+        className={cn(
+          "min-w-0 px-3 pb-6 sm:px-8 lg:min-h-0 lg:flex-1 lg:py-5 lg:pl-0 lg:pr-6 [@media(max-height:720px)]:lg:py-4",
+          pictureFirst && "order-1 pt-4 lg:order-none",
+        )}
+      >
+        {"form" in picture ? (
+          <div className="flex justify-center lg:h-full lg:overflow-y-auto">
+            <div className="w-full max-w-[620px] lg:my-auto">{picture.form}</div>
+          </div>
+        ) : (
+          <div
+            ref={roomRef}
+            className="flex w-full items-center justify-center lg:h-full"
+          >
+            {room.width > 0 ? (
+              <StageRoomProvider
+                value={{
+                  width: room.width,
+                  height: wide ? room.height : null,
+                  maxScale: PICTURE_MAX_SCALE,
+                }}
+              >
+                {picture.stage}
+              </StageRoomProvider>
+            ) : null}
+          </div>
+        )}
+      </section>
+    </div>
+  );
+}
+
+/** What the walkthrough is about to show, before it asks for anything. */
+function WelcomeText({ trialDays }: { trialDays: number }) {
+  const steps = [
+    {
+      title: "Make it yours",
+      detail: "Add your clinic's name and color. It takes a few seconds.",
+    },
+    {
+      title: "Watch a day play out",
+      detail: "A client books, gets a reminder, is seen, and pays.",
+    },
+    {
+      title: "Start your free trial",
+      detail: `${trialDays} days free. Your clinic opens as soon as you start.`,
+    },
+  ];
+  return (
+    <div>
+      <h1 className={HEADING}>See your clinic running on OpenVPM.</h1>
+      <p className={LEAD}>Here&apos;s what to expect. It takes about a minute.</p>
+      <ol className="mt-6 space-y-4 xl:mt-8 xl:space-y-5">
+        {steps.map((step, i) => (
+          <motion.li
+            key={step.title}
+            initial={{ opacity: 0, y: 8 }}
+            animate={{ opacity: 1, y: 0 }}
+            transition={{ duration: 0.35, delay: 0.12 + i * 0.1, ease: "easeOut" }}
+            className="flex gap-4"
+          >
+            <span
+              className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full text-[15px] font-semibold"
+              style={{
+                background: "color-mix(in srgb, var(--b) 12%, white)",
+                color: "color-mix(in srgb, var(--b) 80%, black)",
+              }}
+              aria-hidden="true"
+            >
+              {i + 1}
+            </span>
+            <span className="min-w-0">
+              <span className="block text-[17px] font-semibold leading-6 text-slate-900 xl:text-lg">
+                {step.title}
+              </span>
+              <span className="mt-0.5 block text-[15px] leading-6 text-slate-600 xl:text-base">
+                {step.detail}
+              </span>
+            </span>
+          </motion.li>
+        ))}
+      </ol>
+    </div>
+  );
+}
+
+/** The clinic day, one chapter after another, in the clinic's own brand. */
+function StoryScene({
+  props,
+  onFinished,
+}: {
+  props: Omit<SceneProps, "playId">;
+  onFinished: () => void;
+}) {
+  const { draft, still } = props;
+  const playback = useStoryPlayback({
+    still,
+    onChapter: (chapter: BuildStoryChapter) =>
+      trackFunnelEvent(FUNNEL_EVENTS.buildChapterViewed, {
+        scene: "story",
+        chapter,
+        model: draft.practiceType,
+      }),
+  });
+  const finished = useRef(onFinished);
+  finished.current = onFinished;
+  useEffect(() => {
+    if (playback.finished) finished.current();
+  }, [playback.finished]);
+  return (
+    <Columns
+      pictureFirst
+      text={<StoryChapters draft={draft} playback={playback} still={still} />}
+      picture={{ stage: <StoryPicture {...props} playback={playback} /> }}
+    />
+  );
+}
+
+/**
+ * The last step: one card, with what the clinic gets on the left and the
+ * account form on the right. Stacked, the form comes before the details.
+ */
+function GateScene({
+  props,
+  trialDays,
+  onBack,
+  children,
+}: {
+  props: SceneProps;
+  trialDays: number;
+  onBack: () => void;
+  children: ReactNode;
+}) {
+  const { draft } = props;
+  return (
+    <div className="flex flex-1 flex-col bg-slate-50/70 lg:min-h-0 lg:overflow-y-auto">
+      <div className="mx-auto w-full max-w-[1120px] px-3 py-4 sm:px-6 lg:my-auto lg:px-8 lg:py-6 [@media(min-width:1536px)_and_(min-height:900px)]:max-w-[1280px] [@media(max-height:720px)]:lg:py-3">
+        <div className="overflow-hidden rounded-3xl border border-slate-200 bg-white shadow-[0_1px_2px_rgba(15,23,42,0.04),0_24px_60px_-28px_rgba(15,23,42,0.28)] lg:grid lg:grid-cols-[5fr_6fr]">
+          <aside
+            className="flex flex-col px-5 pb-5 pt-4 transition-colors duration-500 sm:px-8 lg:px-10 lg:py-8 [@media(min-width:1536px)_and_(min-height:900px)]:p-14 [@media(max-height:720px)]:lg:py-5"
+            style={{
+              background: [
+                "radial-gradient(120% 70% at 0% 0%, color-mix(in srgb, var(--b) 11%, white), transparent 70%)",
+                "color-mix(in srgb, var(--b) 5%, white)",
+              ].join(", "),
+            }}
+          >
+            <button
+              type="button"
+              onClick={onBack}
+              className="-ml-2 inline-flex h-9 items-center gap-1.5 self-start rounded-lg px-2 text-sm font-medium text-slate-600 hover:bg-white/70 hover:text-slate-900"
+            >
+              <ArrowLeft className="h-4 w-4" />
+              Back
+            </button>
+            <div className="mt-3 lg:mt-5 [@media(max-height:720px)]:lg:mt-2">
+              <h1 className="font-heading text-[clamp(1.7rem,min(2.6vw,5.4vh),2.75rem)] font-semibold leading-[1.1] tracking-tight">
+                {brandName(draft)} is ready for you.
+              </h1>
+              <p className="mt-3 text-[17px] leading-7 text-slate-600 [@media(max-height:720px)]:lg:mt-2 [@media(max-height:720px)]:lg:text-base">
+                Start your {trialDays}-day free trial and open it today.
+              </p>
+            </div>
+            {/* Stacked, what's included follows the form instead. */}
+            <div className="mt-8 hidden lg:block [@media(max-height:720px)]:lg:mt-5">
+              <GateSummary {...props} />
+            </div>
+          </aside>
+          <div className="px-5 py-6 sm:px-8 lg:px-10 lg:py-9 [@media(min-width:1536px)_and_(min-height:900px)]:p-14 [@media(max-height:720px)]:lg:py-5">
+            {children}
+          </div>
+          <div className="border-t border-slate-100 px-5 py-6 sm:px-8 lg:hidden">
+            <GateSummary {...props} />
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+const NEXT_LABEL: Record<Exclude<BuildScene, "gate">, string> = {
+  welcome: "Get started",
+  brand: "See it in action",
+  story: "Start my free trial",
+};
+
+/**
+ * "Build your clinic": a short walk through OpenVPM in the clinic's own name
+ * and color, ending at the card gate. Nothing is created until the gate;
+ * choices live in this browser until then.
  */
 export function BuildFlow({
   trialDays,
   monthlyPriceUsd,
   annualPriceUsd,
+  clinicLookup = false,
 }: {
   trialDays: number;
   monthlyPriceUsd: number;
   /** Null when annual billing isn't offered. */
   annualPriceUsd: number | null;
+  /** Whether clinic name suggestions are configured on this deployment. */
+  clinicLookup?: boolean;
 }) {
   const searchParams = useSearchParams();
   const acquisition = useMemo(
@@ -352,7 +449,7 @@ export function BuildFlow({
     [],
   );
   const [draft, setDraft] = useState<BuildState>(INITIAL_STATE);
-  const [index, setIndex] = useState(0);
+  const [scene, setScene] = useState<BuildScene>("welcome");
   const [restored, setRestored] = useState(false);
   const [cadence, setCadence] = useState<BillingCadence>("month");
   const [resumeError, setResumeError] = useState<string | null>(null);
@@ -361,20 +458,22 @@ export function BuildFlow({
   const [direction, setDirection] = useState(1);
   const [savedEmail, setSavedEmail] = useState<string | null>(null);
   const enteredAt = useRef(Date.now());
+  const scroller = useRef<HTMLDivElement>(null);
+  const nextButton = useAnimationControls();
 
-  const scene = BUILD_SCENES[index]!;
+  const index = BUILD_SCENES.indexOf(scene);
 
   useEffect(() => {
     const saved = restore();
     if (saved) {
       setDraft(saved.state);
-      setIndex(saved.scene);
+      setScene(saved.scene);
       setCadence(saved.cadence);
     }
     try {
       setSavedEmail(window.localStorage.getItem(`${STORAGE_KEY}_email`));
     } catch {
-      // Without storage the save card simply shows again.
+      // Without storage the save link simply shows again.
     }
     setStill(window.matchMedia("(prefers-reduced-motion: reduce)").matches);
 
@@ -396,11 +495,10 @@ export function BuildFlow({
         }
         return response.json();
       })
-      .then((body: { state?: BuildSavedState; scene?: BuildScene } | null) => {
+      .then((body: { state?: BuildSavedState; scene?: unknown } | null) => {
         if (body?.state) {
           setDraft((prev) => ({ ...prev, ...body.state, logo: prev.logo }));
-          const at = BUILD_SCENES.indexOf(body.scene ?? "practice");
-          setIndex(at >= 0 ? at : 0);
+          setScene(buildSceneFor(body.scene) ?? "welcome");
         }
       })
       .catch(() => setResumeError(
@@ -415,14 +513,14 @@ export function BuildFlow({
     try {
       window.localStorage.setItem(
         STORAGE_KEY,
-        JSON.stringify({ state: rest, scene: index, cadence }),
+        JSON.stringify({ state: rest, scene, cadence }),
       );
       if (logo) window.localStorage.setItem(LOGO_KEY, logo);
       else window.localStorage.removeItem(LOGO_KEY);
     } catch {
       // Progress saving is a convenience; private modes may refuse it.
     }
-  }, [draft, index, cadence, restored]);
+  }, [draft, scene, cadence, restored]);
 
   // Once someone saved by email, keep their saved build current as they go,
   // so the resume link and the follow-up note reflect where they stopped.
@@ -431,7 +529,15 @@ export function BuildFlow({
     void saveProgress(savedEmail, scene, draft);
     // Re-save on scene changes only, not on every keystroke.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [index, restored, savedEmail]);
+  }, [scene, restored, savedEmail]);
+
+  // Draw the eye to the way forward once a scene has shown what it has.
+  const nudge = useCallback(() => {
+    void nextButton.start({
+      scale: [1, 1.05, 1],
+      transition: { duration: 0.6, repeat: 1, repeatDelay: 0.3 },
+    });
+  }, [nextButton]);
 
   useEffect(() => {
     if (!restored) return;
@@ -442,10 +548,13 @@ export function BuildFlow({
       model: draft.practiceType,
       system: draft.currentSystem,
     });
-    window.scrollTo({ top: 0, behavior: still ? "auto" : "smooth" });
+    scroller.current?.scrollTo({ top: 0 });
+    if (scene !== "welcome" || still) return;
+    const timer = setTimeout(nudge, WELCOME_PLAY_MS);
+    return () => clearTimeout(timer);
     // Tracks entering a scene; later edits within it are not new views.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [index, restored]);
+  }, [scene, restored]);
 
   const update = useCallback(
     (patch: Partial<BuildState>) => setDraft((prev) => ({ ...prev, ...patch })),
@@ -461,52 +570,84 @@ export function BuildFlow({
     }
   }, []);
 
-  // Leaving the save step without saving: keep a typed address, otherwise
-  // check once that they meant to skip it.
-  const saveInput = useRef<HTMLInputElement>(null);
-  const [askedToSave, setAskedToSave] = useState(false);
-  const [confirmingSkip, setConfirmingSkip] = useState(false);
-
-  const go = (next: number, skipSaveCheck = false) => {
-    if (scene === "book" && next > index && !savedEmail && !skipSaveCheck) {
-      const typed = saveInput.current?.value.trim().toLowerCase() ?? "";
-      if (EMAIL_PATTERN.test(typed)) {
-        void saveProgress(typed, scene, draft).then((ok) => {
-          if (ok) rememberEmail(typed);
-        });
-      } else if (!askedToSave) {
-        setAskedToSave(true);
-        setConfirmingSkip(true);
-        saveInput.current?.focus();
-        return;
-      }
-    }
-    setConfirmingSkip(false);
-    if (next > index) {
+  const go = (to: number) => {
+    const next = BUILD_SCENES[Math.max(0, Math.min(BUILD_SCENES.length - 1, to))]!;
+    if (next === scene) return;
+    const forward = BUILD_SCENES.indexOf(next) > index;
+    if (forward) {
       trackFunnelEvent(FUNNEL_EVENTS.buildSceneCompleted, {
         scene,
         model: draft.practiceType,
         system: draft.currentSystem,
-        services: draft.services.filter((s) => s.on).length,
         ms: Math.min(Date.now() - enteredAt.current, 60 * 60 * 1000),
       });
     }
-    setDirection(next > index ? 1 : -1);
-    setIndex(Math.max(0, Math.min(BUILD_SCENES.length - 1, next)));
+    setDirection(forward ? 1 : -1);
+    setScene(next);
   };
 
-  const copy = COPY[scene];
-  const Stage = STAGES[scene];
-  const Controls = CONTROLS[scene];
-  const props: SceneProps = { draft, update, playId, still };
+  const props: SceneProps = {
+    draft,
+    update,
+    playId,
+    still,
+    onContinue: () => go(index + 1),
+    clinicLookup,
+  };
   const isGate = scene === "gate";
-  const ready = canContinue(scene, draft);
+  const named = draft.clinicName.trim().length > 0;
+
+  let content: ReactNode;
+  if (scene === "welcome") {
+    content = (
+      <Columns
+        text={<WelcomeText trialDays={trialDays} />}
+        picture={{ stage: <WelcomeStage {...props} /> }}
+      />
+    );
+  } else if (scene === "brand") {
+    content = (
+      <Columns
+        text={
+          <div>
+            <h1 className={HEADING}>Make it yours.</h1>
+            <p className={cn(LEAD, "[@media(max-height:720px)]:lg:hidden")}>
+              Your name and color show up everywhere your clients do.
+            </p>
+            <div className="mt-6 [@media(max-height:720px)]:mt-4">
+              <BrandControls {...props} />
+            </div>
+          </div>
+        }
+        picture={{ stage: <BrandStage {...props} /> }}
+      />
+    );
+  } else if (scene === "story") {
+    content = <StoryScene props={props} onFinished={nudge} />;
+  } else {
+    content = (
+      <GateScene props={props} trialDays={trialDays} onBack={() => go(index - 1)}>
+        <GateForm
+          draft={draft}
+          update={update}
+          savedEmail={savedEmail}
+          onSaved={rememberEmail}
+          trialDays={trialDays}
+          monthlyPriceUsd={monthlyPriceUsd}
+          annualPriceUsd={annualPriceUsd}
+          acquisition={acquisition}
+          cadence={cadence}
+          setCadence={setCadence}
+        />
+      </GateScene>
+    );
+  }
 
   return (
     <MotionConfig reducedMotion="user">
     <main
       id="main-content"
-      className="flex min-h-screen flex-col justify-center px-3 py-4 text-slate-900 sm:px-6 sm:py-8"
+      className="flex h-screen h-[100dvh] flex-col p-2 text-slate-900 sm:p-4 lg:p-5"
       style={
         {
           "--b": draft.brandColor,
@@ -514,16 +655,20 @@ export function BuildFlow({
         } as CSSProperties
       }
     >
-      <div className="mx-auto flex w-full max-w-6xl flex-col overflow-hidden rounded-2xl border border-slate-200 bg-white">
-        <header className="flex h-16 items-center gap-6 border-b border-slate-100 px-5 sm:px-8">
+      <div className="mx-auto flex min-h-0 w-full max-w-[1760px] flex-1 flex-col overflow-hidden rounded-2xl border border-slate-200 bg-white lg:my-auto lg:max-h-[1040px]">
+        <header className="flex h-14 shrink-0 items-center gap-5 border-b border-slate-100 px-4 sm:px-8 lg:px-10 xl:px-12">
           <div className="flex min-w-0 items-center gap-2.5">
-            <ClinicMark name={displayName(draft)} logo={draft.logo} size={28} />
-            <span className="truncate font-heading text-[15px] font-semibold">
-              {brandName(draft)}
+            {named || scene !== "welcome" ? (
+              <ClinicMark name={brandName(draft)} logo={draft.logo} size={28} />
+            ) : (
+              <BrandBadge className="h-7 w-7" />
+            )}
+            <span className="truncate font-heading text-base font-semibold">
+              {named || scene !== "welcome" ? brandName(draft) : "OpenVPM"}
             </span>
           </div>
           <div
-            className="ml-auto hidden max-w-md flex-1 gap-1 sm:flex"
+            className="ml-auto flex w-28 gap-1 sm:w-56"
             role="progressbar"
             aria-valuemin={1}
             aria-valuemax={BUILD_SCENES.length}
@@ -533,98 +678,47 @@ export function BuildFlow({
             {BUILD_SCENES.map((id, i) => (
               <span
                 key={id}
-                className="h-1 flex-1 rounded-full transition-colors duration-500"
+                className="h-1.5 flex-1 rounded-full transition-colors duration-500"
                 style={{ background: i <= index ? "var(--b)" : "#e2e8f0" }}
               />
             ))}
           </div>
-          <span className="ml-auto whitespace-nowrap text-xs text-slate-500 sm:ml-0">
+          <span className="hidden whitespace-nowrap text-sm text-slate-500 sm:block">
             {index + 1} of {BUILD_SCENES.length} · {BUILD_SCENE_LABELS[scene]}
           </span>
         </header>
 
         {resumeError ? (
-          <p role="alert" className="border-b border-amber-200 bg-amber-50 px-5 py-3 text-sm text-amber-900 sm:px-8">
+          <p role="alert" className="shrink-0 border-b border-amber-200 bg-amber-50 px-5 py-3 text-sm text-amber-900 sm:px-8 lg:px-10 xl:px-12">
             {resumeError}
           </p>
         ) : null}
-        <AnimatePresence mode="wait" initial={false} custom={direction}>
-          <motion.div
-            key={scene}
-            custom={direction}
-            initial={still ? false : { opacity: 0, x: 24 * direction }}
-            animate={{ opacity: 1, x: 0 }}
-            exit={still ? undefined : { opacity: 0, x: -24 * direction }}
-            transition={{ duration: 0.28, ease: [0.22, 1, 0.36, 1] }}
-            className="grid gap-8 px-5 py-6 sm:px-8 sm:py-8 lg:min-h-[630px] lg:grid-cols-[minmax(0,5fr)_minmax(0,7fr)] lg:gap-12"
-          >
-            <section className="min-w-0 lg:pt-1">
-              <h1 className="font-heading text-[28px] font-semibold leading-[1.15] tracking-tight sm:text-[32px]">
-                {copy.title(draft)}
-              </h1>
-              <p className="mt-3 text-[15px] leading-7 text-slate-600">
-                {copy.lead(draft)}
-              </p>
-              {copy.points ? (
-                <div className="mt-6">
-                  <ScenePoints points={copy.points(draft)} />
-                </div>
-              ) : null}
-              {copy.note ? (
-                <p className="mt-5 text-sm leading-6 text-slate-500">{copy.note}</p>
-              ) : null}
-              {Controls ? (
-                <div className="mt-7">
-                  <Controls {...props} />
-                </div>
-              ) : null}
-              {scene === "book" ? (
-                <SaveProgress
-                  draft={draft}
-                  savedEmail={savedEmail}
-                  onSaved={rememberEmail}
-                  inputRef={saveInput}
-                  confirmingSkip={confirmingSkip}
-                  onSkip={() => go(index + 1, true)}
-                  autoFocus={!still}
-                />
-              ) : null}
-              {copy.replay && !still ? (
-                <button
-                  type="button"
-                  onClick={() => setPlayId((id) => id + 1)}
-                  className="mt-6 inline-flex items-center gap-1.5 text-sm font-medium text-slate-500 hover:text-slate-800"
-                >
-                  <RotateCcw className="h-3.5 w-3.5" />
-                  Play it again
-                </button>
-              ) : null}
-            </section>
-            <section className="min-w-0">
-              {isGate ? (
-                <GateForm
-                  draft={draft}
-                  defaultEmail={savedEmail ?? ""}
-                  trialDays={trialDays}
-                  monthlyPriceUsd={monthlyPriceUsd}
-                  annualPriceUsd={annualPriceUsd}
-                  acquisition={acquisition}
-                  cadence={cadence}
-                  setCadence={setCadence}
-                />
-              ) : Stage ? (
-                <Stage {...props} />
-              ) : null}
-            </section>
-          </motion.div>
-        </AnimatePresence>
+        <div
+          ref={scroller}
+          className="relative min-h-0 flex-1 overflow-y-auto overflow-x-hidden lg:flex lg:overflow-hidden"
+        >
+          <AnimatePresence mode="wait" initial={false} custom={direction}>
+            <motion.div
+              key={scene}
+              custom={direction}
+              initial={still ? false : { opacity: 0, x: 24 * direction }}
+              animate={{ opacity: 1, x: 0 }}
+              exit={still ? undefined : { opacity: 0, x: -24 * direction }}
+              transition={{ duration: 0.28, ease: [0.22, 1, 0.36, 1] }}
+              className="flex min-h-full w-full flex-col lg:min-h-0 lg:flex-1"
+            >
+              {content}
+            </motion.div>
+          </AnimatePresence>
+        </div>
 
-        <footer className="flex h-[72px] items-center justify-between gap-3 border-t border-slate-100 px-5 sm:px-8">
+        {isGate ? null : (
+        <footer className="flex h-[68px] shrink-0 items-center justify-between gap-3 border-t border-slate-100 px-4 sm:px-8 lg:px-10 xl:px-12">
           {index > 0 ? (
             <button
               type="button"
               onClick={() => go(index - 1)}
-              className="inline-flex h-10 items-center gap-2 rounded-lg px-3 text-sm font-medium text-slate-600 hover:bg-slate-50"
+              className="inline-flex h-11 items-center gap-2 rounded-lg px-3 text-[15px] font-medium text-slate-600 hover:bg-slate-50"
             >
               <ArrowLeft className="h-4 w-4" />
               Back
@@ -634,22 +728,22 @@ export function BuildFlow({
               href="/login"
               className="text-sm text-slate-500 hover:text-slate-800"
             >
-              Already have an account? Sign in
+              <span className="hidden sm:inline">Already have an account? </span>
+              Sign in
             </Link>
           )}
-          {!isGate ? (
-            <button
+            <motion.button
               type="button"
-              disabled={!ready}
+              animate={nextButton}
               onClick={() => go(index + 1)}
-              className="inline-flex h-10 items-center gap-2 rounded-lg px-5 text-sm font-semibold text-white transition-[background,opacity] duration-500 disabled:opacity-40"
+              className="inline-flex h-12 items-center gap-2 whitespace-nowrap rounded-xl px-6 text-base font-semibold text-white transition-[background] duration-500"
               style={{ background: "var(--b)" }}
             >
-              {scene === "records" ? "See my clinic" : "Continue"}
-              <ArrowRight className="h-4 w-4" />
-            </button>
-          ) : null}
+              {NEXT_LABEL[scene]}
+              <ArrowRight className="h-[18px] w-[18px]" />
+            </motion.button>
         </footer>
+        )}
       </div>
     </main>
     </MotionConfig>
@@ -657,119 +751,6 @@ export function BuildFlow({
 }
 
 const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
-
-function SaveProgress({
-  draft,
-  savedEmail,
-  onSaved,
-  inputRef,
-  confirmingSkip,
-  onSkip,
-  autoFocus,
-}: {
-  draft: BuildState;
-  savedEmail: string | null;
-  onSaved: (email: string) => void;
-  inputRef: RefObject<HTMLInputElement | null>;
-  confirmingSkip: boolean;
-  onSkip: () => void;
-  autoFocus: boolean;
-}) {
-  const [email, setEmail] = useState("");
-  const [state, setState] = useState<"idle" | "saving" | "error">("idle");
-
-  // Ready to type on arrival, on devices with a keyboard; on phones the
-  // keyboard would cover the story.
-  useEffect(() => {
-    if (!autoFocus || savedEmail) return;
-    if (!window.matchMedia("(hover: hover) and (pointer: fine)").matches) return;
-    const timer = setTimeout(
-      () => inputRef.current?.focus({ preventScroll: true }),
-      350,
-    );
-    return () => clearTimeout(timer);
-  }, [autoFocus, savedEmail, inputRef]);
-
-  if (savedEmail) {
-    return (
-      <p className="mt-7 flex items-center gap-2 text-sm text-slate-600">
-        <Check className="h-4 w-4" style={{ color: "var(--b)" }} />
-        {brandName(draft)}&apos;s progress is saved for {savedEmail}.
-      </p>
-    );
-  }
-  const submit = async (event: FormEvent) => {
-    event.preventDefault();
-    const value = email.trim().toLowerCase();
-    if (!EMAIL_PATTERN.test(value)) {
-      setState("error");
-      return;
-    }
-    setState("saving");
-    if (await saveProgress(value, "book", draft)) {
-      onSaved(value);
-      setState("idle");
-    } else {
-      setState("error");
-    }
-  };
-  return (
-    <form
-      onSubmit={submit}
-      className={cn(
-        "mt-7 rounded-xl border p-4 transition-colors",
-        confirmingSkip ? "border-[var(--b)]" : "border-slate-200",
-      )}
-    >
-      <label htmlFor="build-save-email" className="text-sm font-medium text-slate-800">
-        Save {brandName(draft)}&apos;s progress
-      </label>
-      <div className="mt-3 flex gap-2">
-        <input
-          ref={inputRef}
-          id="build-save-email"
-          name="email"
-          type="email"
-          inputMode="email"
-          autoComplete="email"
-          placeholder="you@yourclinic.com"
-          value={email}
-          onChange={(event) => {
-            setEmail(event.target.value);
-            setState("idle");
-          }}
-          className="h-10 min-w-0 flex-1 rounded-lg border border-slate-200 bg-white px-3 text-sm outline-none focus:border-[var(--b)] focus:ring-2 focus:ring-[color-mix(in_srgb,var(--b)_20%,white)]"
-        />
-        <button
-          type="submit"
-          disabled={state === "saving"}
-          className="inline-flex h-10 min-w-[72px] items-center justify-center rounded-lg px-4 text-sm font-semibold text-white transition-[background,opacity] duration-500 disabled:opacity-60"
-          style={{ background: "var(--b)" }}
-        >
-          {state === "saving" ? <Loader2 className="h-4 w-4 animate-spin" /> : "Save"}
-        </button>
-      </div>
-      <p className="mt-2 text-xs leading-5 text-slate-500">
-        {state === "error"
-          ? "That didn't save. Check the address and try again."
-          : BUILD_SAVE_DISCLOSURE_TEXT}
-      </p>
-      {confirmingSkip ? (
-        <p className="mt-3 border-t border-slate-100 pt-3 text-sm leading-6 text-slate-700" role="status">
-          Continue without saving? {brandName(draft)} will only live in this
-          browser.{" "}
-          <button
-            type="button"
-            onClick={onSkip}
-            className="font-medium text-slate-500 underline underline-offset-4 hover:text-slate-800"
-          >
-            Continue anyway
-          </button>
-        </p>
-      ) : null}
-    </form>
-  );
-}
 
 function PlanOption({
   selected,
@@ -795,7 +776,7 @@ function PlanOption({
       aria-checked={selected}
       onClick={onSelect}
       className={cn(
-        "relative rounded-xl border p-3.5 text-left transition-colors",
+        "relative rounded-xl border px-3.5 py-3 text-left transition-colors",
         selected
           ? "border-[var(--b)] bg-[color-mix(in_srgb,var(--b)_5%,white)] ring-1 ring-[var(--b)]"
           : "border-slate-200 hover:border-slate-300",
@@ -805,7 +786,7 @@ function PlanOption({
         <span className="text-sm font-medium text-slate-900">{name}</span>
         {badge ? (
           <span
-            className="rounded-full px-2 py-0.5 text-[11px] font-medium"
+            className="shrink-0 whitespace-nowrap rounded-full px-2 py-0.5 text-[11px] font-medium"
             style={{
               background: "color-mix(in srgb, var(--b) 12%, white)",
               color: "color-mix(in srgb, var(--b) 80%, black)",
@@ -815,20 +796,24 @@ function PlanOption({
           </span>
         ) : null}
       </span>
-      <span className="mt-2 block">
+      <span className="mt-1 block">
         <span className="font-heading text-2xl font-semibold tabular-nums">
           ${price.toLocaleString("en-US")}
         </span>
         <span className="text-sm text-slate-500">{interval}</span>
       </span>
-      <span className="mt-0.5 block text-xs text-slate-500">{detail}</span>
+      <span className="block text-xs text-slate-500 [@media(max-height:720px)]:lg:hidden">
+        {detail}
+      </span>
     </button>
   );
 }
 
 function GateForm({
   draft,
-  defaultEmail,
+  update,
+  savedEmail,
+  onSaved,
   trialDays,
   monthlyPriceUsd,
   annualPriceUsd,
@@ -837,7 +822,10 @@ function GateForm({
   setCadence,
 }: {
   draft: BuildState;
-  defaultEmail: string;
+  update: (patch: Partial<BuildState>) => void;
+  /** The address this build is already saved under, if any. */
+  savedEmail: string | null;
+  onSaved: (email: string) => void;
   trialDays: number;
   monthlyPriceUsd: number;
   annualPriceUsd: number | null;
@@ -845,10 +833,18 @@ function GateForm({
   cadence: BillingCadence;
   setCadence: (value: BillingCadence) => void;
 }) {
-  const [email, setEmail] = useState(defaultEmail);
+  const [email, setEmail] = useState(savedEmail ?? "");
   const [password, setPassword] = useState("");
   const [country, setCountry] = useState<ClinicRegionCode | "">("");
   const [error, setError] = useState("");
+  // Naming the clinic earlier is optional, so the account form asks for a
+  // name only when it arrived without one. It then sits beside the country
+  // (the clinic), above the email and password (the account).
+  const [askName] = useState(() => draft.clinicName.trim().length < 2);
+  const [saving, setSaving] = useState<"idle" | "saving" | "error">("idle");
+  // Saving for later stays out of the way until someone asks for it.
+  const [saveOpen, setSaveOpen] = useState(false);
+  const emailRef = useRef<HTMLInputElement>(null);
   const annual = annualPriceUsd !== null && cadence === "year";
   const trialEnds = useMemo(
     () =>
@@ -888,8 +884,30 @@ function GateForm({
     onError: (err) => setError(err.message),
   });
 
+  // Not ready for the trial: keep the build and send a link back to it.
+  const saveForLater = async () => {
+    const value = email.trim().toLowerCase();
+    if (!EMAIL_PATTERN.test(value)) {
+      setError("Enter your work email and we'll send you a link.");
+      emailRef.current?.focus();
+      return;
+    }
+    setError("");
+    setSaving("saving");
+    if (await saveProgress(value, "gate", draft)) {
+      onSaved(value);
+      setSaving("idle");
+    } else {
+      setSaving("error");
+    }
+  };
+
   const submit = (event: FormEvent) => {
     event.preventDefault();
+    if (draft.clinicName.trim().length < 2) {
+      setError("Enter your clinic's name.");
+      return;
+    }
     if (!EMAIL_PATTERN.test(email.trim())) {
       setError("Enter your work email.");
       return;
@@ -928,14 +946,10 @@ function GateForm({
   };
 
   const field =
-    "h-10 w-full rounded-lg border border-slate-200 bg-white px-3 text-sm outline-none focus:border-[var(--b)] focus:ring-2 focus:ring-[color-mix(in_srgb,var(--b)_20%,white)]";
+    "h-12 w-full rounded-xl border border-slate-200 bg-white px-3.5 text-[15px] outline-none transition-colors placeholder:text-slate-400 focus:border-[var(--b)] focus:ring-2 focus:ring-[color-mix(in_srgb,var(--b)_20%,white)]";
 
   return (
-    <form
-      onSubmit={submit}
-      noValidate
-      className="rounded-2xl border border-slate-200 p-5 sm:p-6"
-    >
+    <form onSubmit={submit} noValidate>
       {annualPriceUsd !== null ? (
         <div role="radiogroup" aria-label="Plan" className="grid grid-cols-2 gap-2.5">
           <PlanOption
@@ -963,51 +977,54 @@ function GateForm({
         </div>
       )}
 
-      <div className="mt-4 rounded-lg bg-slate-50 px-3.5 py-3 text-sm">
-        <div className="flex items-center justify-between">
-          <span className="font-medium text-slate-800">{trialDays}-day free trial</span>
-          <span className="font-semibold tabular-nums">$0.00 today</span>
-        </div>
-        <p className="mt-0.5 text-xs text-slate-500">
-          Then {then} per location from {trialEnds}. Cancel before then and
-          you won&apos;t be charged.
-        </p>
-      </div>
-
-      <div className="mt-5 space-y-2.5">
+      <div className="mt-4 grid gap-2.5 sm:grid-cols-2 [@media(max-height:720px)]:lg:mt-3">
         {error ? (
           <p
             role="alert"
-            className="rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-sm text-red-700"
+            className="rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-sm text-red-700 sm:col-span-2"
           >
             {error}
           </p>
         ) : null}
+        {askName ? (
+          <input
+            type="text"
+            required
+            autoComplete="organization"
+            placeholder="Clinic name"
+            maxLength={120}
+            value={draft.clinicName}
+            onChange={(event) => update({ clinicName: event.target.value })}
+            className={cn(field, "sm:order-1")}
+            aria-label="Clinic name"
+          />
+        ) : null}
         <input
+          ref={emailRef}
           type="email"
           required
           autoComplete="email"
           placeholder="Work email"
           value={email}
           onChange={(event) => setEmail(event.target.value)}
-          className={field}
+          className={cn(field, askName ? "sm:order-3" : "sm:col-span-2")}
           aria-label="Work email"
         />
         <input
           type="password"
           required
           autoComplete="new-password"
-          placeholder="Create a password (8+ characters)"
+          placeholder="Password (8+ characters)"
           value={password}
           onChange={(event) => setPassword(event.target.value)}
-          className={field}
+          className={cn(field, askName && "sm:order-4")}
           aria-label="Password"
         />
         <select
           required
           value={country}
           onChange={(event) => setCountry(event.target.value as ClinicRegionCode)}
-          className={cn(field, !country && "text-slate-400")}
+          className={cn(field, !country && "text-slate-400", askName && "sm:order-2")}
           aria-label="Clinic country"
         >
           <option value="">Clinic country</option>
@@ -1020,7 +1037,7 @@ function GateForm({
         {country && country !== "US" ? (
           <div
             role="note"
-            className="flex gap-2 rounded-lg border border-amber-200 bg-amber-50 p-3 text-left text-xs leading-5 text-amber-950"
+            className="flex gap-2 rounded-lg border border-amber-200 bg-amber-50 p-3 text-left text-xs leading-5 text-amber-950 sm:order-5 sm:col-span-2"
           >
             <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />
             <p>
@@ -1033,10 +1050,45 @@ function GateForm({
         ) : null}
       </div>
 
+      {/* What the trial costs, and when: today, then the first charge. */}
+      <dl className="mt-4 space-y-2 rounded-xl bg-slate-50 px-4 py-3.5 text-sm [@media(max-height:720px)]:lg:mt-3 [@media(max-height:720px)]:lg:space-y-1 [@media(max-height:720px)]:lg:py-2.5">
+        <div className="flex items-baseline justify-between gap-3">
+          <dt className="flex min-w-0 flex-wrap items-baseline gap-x-2.5">
+            <span
+              className="h-2 w-2 shrink-0 -translate-y-px rounded-full"
+              style={{ background: "var(--b)" }}
+              aria-hidden="true"
+            />
+            <span className="font-semibold text-slate-900">Today</span>
+            <span className="w-full pl-[18px] text-slate-500 sm:w-auto sm:pl-0">
+              {trialDays}-day free trial starts
+            </span>
+          </dt>
+          <dd className="shrink-0 font-semibold tabular-nums text-slate-900">
+            $0.00
+          </dd>
+        </div>
+        <div className="flex items-baseline justify-between gap-3">
+          <dt className="flex min-w-0 flex-wrap items-baseline gap-x-2.5">
+            <span
+              className="h-2 w-2 shrink-0 -translate-y-px rounded-full border-[1.5px] border-slate-300 bg-white"
+              aria-hidden="true"
+            />
+            <span className="whitespace-nowrap font-medium text-slate-700">
+              {trialEnds}
+            </span>
+            <span className="w-full pl-[18px] text-slate-500 sm:w-auto sm:pl-0">
+              unless you cancel first
+            </span>
+          </dt>
+          <dd className="shrink-0 tabular-nums text-slate-600">{then}</dd>
+        </div>
+      </dl>
+
       <button
         type="submit"
         disabled={register.isPending}
-        className="mt-4 inline-flex h-11 w-full items-center justify-center gap-2 rounded-lg text-sm font-semibold text-white transition-[background,opacity] duration-500 disabled:opacity-60"
+        className="mt-4 inline-flex h-[54px] w-full items-center justify-center gap-2 rounded-xl text-[17px] font-semibold text-white shadow-[0_10px_24px_-12px_var(--b)] transition-[background,opacity] duration-500 hover:opacity-95 disabled:opacity-60 [@media(max-height:720px)]:lg:mt-3 [@media(max-height:720px)]:lg:h-12"
         style={{ background: "var(--b)" }}
       >
         {register.isPending ? (
@@ -1051,11 +1103,11 @@ function GateForm({
           </>
         )}
       </button>
-      <p className="mt-3 flex items-center justify-center gap-1.5 text-xs text-slate-500">
-        <Lock className="h-3.5 w-3.5" />
+      <p className="mt-3 flex items-center gap-1.5 text-[13px] text-slate-600">
+        <Lock className="h-3.5 w-3.5 shrink-0" />
         Card details are collected securely by Stripe.
       </p>
-      <p className="mt-3 text-center text-[11px] leading-[17px] text-slate-400">
+      <p className="mt-2 text-[11px] leading-[17px] text-slate-400">
         After your {trialDays}-day trial, {then.replace("/", " USD/")} per
         active location, plus applicable taxes
         {annual ? "" : " and usage overages"}. Billing starts automatically.
@@ -1070,6 +1122,41 @@ function GateForm({
         </Link>
         .
       </p>
+      <div className="mt-4 border-t border-slate-100 pt-3.5 [@media(max-height:720px)]:lg:mt-2 [@media(max-height:720px)]:lg:border-0 [@media(max-height:720px)]:lg:pt-0">
+        {savedEmail ? (
+          <p role="status" className="flex items-center gap-2 text-sm text-slate-600">
+            <Check className="h-4 w-4 shrink-0" style={{ color: "var(--b)" }} />
+            Saved. We&apos;ll email {savedEmail} a link to pick this up.
+          </p>
+        ) : saveOpen ? (
+          <div>
+            <p className="text-[13px] leading-5 text-slate-600">
+              {saving === "error"
+                ? "That didn't save. Check the address and try again."
+                : BUILD_SAVE_DISCLOSURE_TEXT}
+            </p>
+            <button
+              type="button"
+              onClick={() => void saveForLater()}
+              disabled={saving === "saving"}
+              className="mt-2 inline-flex h-9 items-center gap-2 rounded-lg border border-slate-300 px-3.5 text-sm font-medium text-slate-800 hover:border-slate-400 disabled:opacity-60"
+            >
+              {saving === "saving" ? (
+                <Loader2 className="h-3.5 w-3.5 animate-spin" />
+              ) : null}
+              Email me my link
+            </button>
+          </div>
+        ) : (
+          <button
+            type="button"
+            onClick={() => setSaveOpen(true)}
+            className="text-sm font-medium text-slate-600 underline-offset-4 hover:text-slate-900 hover:underline"
+          >
+            Not ready yet? Email me a link to finish later
+          </button>
+        )}
+      </div>
     </form>
   );
 }
