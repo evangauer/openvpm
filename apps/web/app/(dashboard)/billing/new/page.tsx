@@ -1,5 +1,6 @@
 "use client";
 
+import { useUnsavedChangesGuard, leaveGuardedPage } from "@/lib/use-unsaved-changes-guard";
 import { browserUuid } from "@/lib/browser-uuid";
 
 import { quantityLineTotalCents } from "@/lib/quantity";
@@ -199,6 +200,9 @@ function NewInvoiceForm({
 }) {
   const router = useRouter();
 
+  const searchParams = useSearchParams();
+  const [saved, setSaved] = useState(false);
+
   // Client search
   const [clientSearch, setClientSearch] = useState("");
   const [selectedClient, setSelectedClient] = useState<{
@@ -219,13 +223,19 @@ function NewInvoiceForm({
   const [itemUnitPrice, setItemUnitPrice] = useState("");
 
   // Estimate toggle
-  const [isEstimate, setIsEstimate] = useState(false);
+  const [isEstimate, setIsEstimate] = useState(searchParams.get("estimate") === "true");
 
   // Due date
   const [dueDate, setDueDate] = useState("");
   const [dueDateTouched, setDueDateTouched] = useState(false);
   const trimmedClientSearch = clientSearch.trim();
   const canSearchClients = isClientSearchInputValid(clientSearch);
+
+  const dirty = !saved && (selectedClient?.id !== initialClient?.id || selectedPatientId !== initialPatientId || clientSearch.length > 0 || selectedServiceId.length > 0 || itemQuantity !== 1 || items.length > 0 || itemDescription.length > 0 || itemUnitPrice.length > 0 || dueDateTouched);
+  useUnsavedChangesGuard(dirty, "Discard this unsaved invoice or estimate and leave?");
+  function leaveComposer() {
+    if (!dirty || window.confirm("Discard this unsaved invoice or estimate and leave?")) leaveGuardedPage("/billing");
+  }
 
   // Queries
   const clientResults = trpc.clients.search.useQuery(
@@ -280,9 +290,10 @@ function NewInvoiceForm({
   const utils = trpc.useUtils();
   const createInvoice = trpc.billing.createInvoice.useMutation({
     onSuccess: () => {
-      toast.success("Invoice created");
+      setSaved(true);
+      toast.success(isEstimate ? "Estimate created" : "Invoice created");
       utils.billing.listInvoices.invalidate();
-      router.push("/billing");
+      leaveGuardedPage("/billing");
     },
     onError: (err) => {
       toast.error(err.message);
@@ -391,7 +402,7 @@ function NewInvoiceForm({
         variant="ghost"
         size="sm"
         className="mb-4"
-        onClick={() => router.push("/billing")}
+        onClick={leaveComposer}
       >
         <ArrowLeft className="mr-1 h-4 w-4" />
         Back to Billing
@@ -772,7 +783,7 @@ function NewInvoiceForm({
               ? "Create Estimate"
               : "Create Invoice"}
           </Button>
-          <Button variant="outline" onClick={() => router.push("/billing")}>
+          <Button variant="outline" onClick={leaveComposer}>
             Cancel
           </Button>
         </div>

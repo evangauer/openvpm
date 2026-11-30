@@ -6,7 +6,7 @@ afterEach(() => {
   vi.resetModules();
 });
 
-it("removes only one history entry when saving runs effect cleanup and the clean effect", async () => {
+it.each([false,true])("cleans the sentinel once without rewinding a completed navigation (navigated=%s)", async (navigated) => {
   // Drive the React effect lifecycle while leaving history.back asynchronous,
   // as in a real browser. Two back calls can leave a newly opened chart.
   let effect: (() => void | (() => void)) | undefined;
@@ -18,7 +18,7 @@ it("removes only one history entry when saving runs effect cleanup and the clean
     },
   }));
   const back = vi.fn();
-  const history = { state: {}, pushState: vi.fn(), back };
+  const history = { state: {} as Record<string, unknown>, pushState: vi.fn((state: Record<string,unknown>)=>{history.state=state;}), back };
   const windowEvents = new EventTarget();
   vi.stubGlobal("window", {
     history,
@@ -33,8 +33,9 @@ it("removes only one history entry when saving runs effect cleanup and the clean
   useUnsavedChangesGuard(true);
   const cleanup = effect!();
   expect(history.pushState).toHaveBeenCalledOnce();
+  if (navigated) {history.state={nextRouter:true};window.location.href="http://localhost/billing";}
   if (typeof cleanup === "function") cleanup();
   useUnsavedChangesGuard(false);
   effect!();
-  expect(back).toHaveBeenCalledOnce();
+  expect(back).toHaveBeenCalledTimes(navigated ? 0 : 1);
 });

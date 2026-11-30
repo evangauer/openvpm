@@ -45,6 +45,7 @@ import {
   RecordingStatus,
   ScribePlanNotice,
 } from "@/components/scribe/recorder-parts";
+import { scribeInputRevision, scribeDraftIsCopied } from "@/lib/scribe/revision";
 import { useUnsavedChangesGuard } from "@/lib/use-unsaved-changes-guard";
 
 export default function ScribePage() {
@@ -180,7 +181,7 @@ function ScribeWorkspace() {
           <button
             type="button"
             className="underline underline-offset-2 hover:text-foreground disabled:opacity-50"
-            onClick={() => setEnabled.mutate({ enabled: false })}
+            onClick={() => { if (window.confirm("Turning off Scribe closes the workspace and discards any recording, transcript and note still on this page. Continue?")) setEnabled.mutate({ enabled: false }); }}
             disabled={setEnabled.isPending}
           >
             Turn it off
@@ -217,13 +218,18 @@ function ScribeTool({
   const [copied, setCopied] = useState<string | null>(null);
   // The full note as last copied, to know when leaving would lose nothing.
   const [copiedNote, setCopiedNote] = useState<string | null>(null);
+  const [draftRevision, setDraftRevision] = useState<string | null>(null);
+  const [copiedRevision, setCopiedRevision] = useState<string | null>(null);
+  const inputRevision = scribeInputRevision({ patientName, species, transcript });
+  const staleDraft = draft !== null && draftRevision !== inputRevision;
   const [consentOpen, setConsentOpen] = useState(false);
   const fileInputRef = useRef<HTMLInputElement>(null);
   // Set when a recording is stopped: write the note once its text is all in.
   const [draftWhenReady, setDraftWhenReady] = useState(false);
 
   const draftNote = trpc.scribe.draftFromTranscript.useMutation({
-    onSuccess: (result) => {
+    onSuccess: (result, input) => {
+      setDraftRevision(scribeInputRevision(input));
       setDraft(result);
       setEdited(false);
     },
@@ -278,12 +284,14 @@ function ScribeTool({
     !draftNote.isPending &&
     !recorder.busy;
 
-  // The page keeps nothing once you leave, so warn before work is lost.
-  // Once the whole note has been copied out (and not changed since), leaving
-  // loses nothing, so the warning would only get in the way.
-  const copiedFullNote = copiedNote !== null && draft !== null && copiedNote === formatScribeNote(draft);
+  // Copying an earlier note does not acknowledge later source or identity edits.
+  const copiedFullNote = scribeDraftIsCopied({
+    draft, copiedNote, inputRevision, draftRevision, copiedRevision,
+  });
+  const hasUnsavedWork = recorder.busy || draftNote.isPending ||
+    ((transcriptLength > 0 || draft !== null) && !copiedFullNote);
   useUnsavedChangesGuard(
-    recorder.busy || ((transcriptLength > 0 || draft !== null) && !copiedFullNote),
+    hasUnsavedWork,
     "This recording, transcript and note are not saved anywhere. Leave without copying them?",
   );
 
@@ -348,6 +356,7 @@ function ScribeTool({
   }
 
   function startOver() {
+    if (hasUnsavedWork && !window.confirm("Discard this recording, transcript and note and start over?")) return;
     recorder.reset();
     recordingKeyRef.current = null;
     setDraftWhenReady(false);
@@ -359,6 +368,8 @@ function ScribeTool({
     setEdited(false);
     setCopied(null);
     setCopiedNote(null);
+    setCopiedRevision(null);
+    setDraftRevision(null);
     draftNote.reset();
   }
 
@@ -625,6 +636,12 @@ function ScribeTool({
           aria-label="Draft note"
           className="space-y-4 rounded-lg border border-border bg-card p-4 sm:p-6"
         >
+          {staleDraft ? (
+            <p role="alert" className="rounded-md border border-warning bg-warning/10 p-3 text-sm">
+              The transcript or patient details changed after this draft was generated.
+              Review the source above and draft again before copying this note.
+            </p>
+          ) : null}
           <div className="flex flex-wrap items-start justify-between gap-3">
             <div>
               <h2 className="font-heading text-lg font-semibold">Draft note</h2>
@@ -637,10 +654,10 @@ function ScribeTool({
               onClick={() => {
                 const note = formatScribeNote(draft);
                 void copy("all", note).then((ok) => {
-                  if (ok) setCopiedNote(note);
+                  if (ok) { setCopiedNote(note); setCopiedRevision(inputRevision); }
                 });
               }}
-              disabled={formatScribeNote(draft).length === 0}
+              disabled={staleDraft || draftNote.isPending || formatScribeNote(draft).length === 0}
             >
               {copied === "all" ? (
                 <Check className="mr-2 h-4 w-4" />
@@ -663,7 +680,7 @@ function ScribeTool({
                   variant="ghost"
                   size="sm"
                   onClick={() => copy(key, draft[key].trim())}
-                  disabled={draft[key].trim().length === 0}
+                  disabled={staleDraft || draftNote.isPending || draft[key].trim().length === 0}
                   aria-label={`Copy ${label}`}
                 >
                   {copied === key ? (

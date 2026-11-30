@@ -7,6 +7,7 @@ const HISTORY_SENTINEL_KEY = "__openvpmUnsavedGuard";
 let listenersAttached = false;
 let originalPushState: History["pushState"] | null = null;
 let sentinelActive = false;
+let sentinelHref: string | null = null;
 let bypassBeforeUnload = false;
 let pendingPopAction: "leave" | "restore" | "cleanup" | null = null;
 
@@ -236,6 +237,7 @@ function pushSentinel() {
     window.location.href,
   );
   sentinelActive = true;
+  sentinelHref = window.location.href;
 }
 
 function attachListeners() {
@@ -258,12 +260,20 @@ function detachListenersIfIdle() {
   ) {
     return;
   }
-  if (sentinelActive) {
+  if (sentinelActive && window.history.state?.[HISTORY_SENTINEL_KEY] && window.location.href === sentinelHref) {
     pendingPopAction = "cleanup";
     window.history.back();
     return;
   }
+  sentinelActive = false;
+  sentinelHref = null;
   removeListeners();
+}
+
+/** Navigate after an explicit discard or an acknowledged save, without racing history cleanup. */
+export function leaveGuardedPage(href: string) {
+  bypassBeforeUnload = true;
+  window.location.assign(href);
 }
 
 /**
