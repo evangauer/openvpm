@@ -71,6 +71,10 @@ import {
   prescriptions,
   problemList,
   practices,
+  receptionistConfigs,
+  receptionistCalls,
+  receptionistEvents,
+  receptionistActivity,
   procedures,
   products,
   purchaseOrders,
@@ -162,6 +166,13 @@ export const PRACTICE_EXPORT_SYSTEM_EXCLUSIONS = {
 } as const;
 
 export const PRACTICE_EXPORT_AUDIT_ONLY_SECTIONS = {
+  receptionistConfigs:
+    "Disabled receptionist configuration for clinic audit; ordinary restore must not enable phone routing.",
+  receptionistCalls:
+    "Call history without live provider identity, worker leases or allowance authority; restored only through trusted owner-maintenance disaster recovery.",
+  receptionistActivity: "Staff follow-up notes and actor history for clinic audit; retained separately from provider evidence.",
+  receptionistEvents:
+    "Receptionist transcripts and messages for clinic audit; ordinary restore must not recreate live provider call authority.",
   smsSendAttempts:
     "Provider dispatch authority; exported for audit but restored only through trusted owner-maintenance disaster recovery.",
   smsSendAttemptEvents:
@@ -263,6 +274,10 @@ export const PRACTICE_EXPORT_SECTIONS = [
   "historicalDocuments",
   "controlledSubstanceLog",
   "communications",
+  "receptionistConfigs",
+  "receptionistCalls",
+  "receptionistEvents",
+  "receptionistActivity",
 ] as const;
 
 export type PracticeExportSection = (typeof PRACTICE_EXPORT_SECTIONS)[number];
@@ -321,7 +336,25 @@ const PRACTICE_EXPORT_OPTIONAL_RESTORE_SECTIONS = [
   // compatible only for older backups that have no dependent consent refs.
   "consentForms",
   "signedConsentEvidence",
+  "receptionistConfigs",
+  "receptionistCalls",
+  "receptionistEvents",
+  "receptionistActivity",
 ] as const satisfies readonly PracticeExportSection[];
+
+const RECEPTIONIST_AUDIT_SECTIONS: readonly PracticeExportSection[] = [
+  "receptionistConfigs", "receptionistCalls", "receptionistEvents",
+];
+
+/** Additive audit-only sections: existing v9 files have neither these sections nor their counts. */
+function predatesReceptionistActivity(record: Record<string, unknown>): boolean {
+  return record.receptionistActivity === undefined && (!isRecord(record.counts) || record.counts.receptionistActivity === undefined);
+}
+
+function predatesReceptionistAudit(record: Record<string, unknown>): boolean {
+  return RECEPTIONIST_AUDIT_SECTIONS.every((section) => record[section] === undefined &&
+    (!isRecord(record.counts) || record.counts[section] === undefined));
+}
 
 export type PracticeExport = {
   formatVersion: number;
@@ -424,6 +457,18 @@ export function sanitizePracticeExportRows(
           ...row,
           changes: redactSecrets(row.changes),
         };
+      case "receptionistConfigs": {
+        const { testCallerNumber, testExpiresAt, testRevision, approvedCallId, approvedRevision, approvedAt, approvedBy, publishedBy, ...history } = row;
+        return { ...history, enabled: false };
+      }
+      case "receptionistCalls": {
+        const { leaseHash, workerId, leaseExpiresAt, providerCallId, webhookEventId, calledNumber, budgetSeconds, reservedSeconds, periodMonth, ...history } = row;
+        return history;
+      }
+      case "receptionistEvents": {
+        const { eventId, ...history } = row;
+        return history;
+      }
       case "smsSendAttempts":
         return row.requestedByActorType === "platform_operator"
           ? {
@@ -728,6 +773,8 @@ export function summarizePracticeExport(data: unknown): {
   const record = isRecord(data) ? data : {};
   const missingSections = PRACTICE_EXPORT_SECTIONS.filter((section) => {
     if (Array.isArray(record[section])) return false;
+    if (RECEPTIONIST_AUDIT_SECTIONS.includes(section) && predatesReceptionistAudit(record)) return false;
+    if (section === "receptionistActivity" && predatesReceptionistActivity(record)) return false;
     const isBackwardCompatibleAbsence =
       !Object.prototype.hasOwnProperty.call(record, section) &&
       record.formatVersion !== PRACTICE_EXPORT_FORMAT_VERSION &&
@@ -1046,6 +1093,7 @@ export function validatePracticeExportRestore(data: unknown): {
   // Additive v9 section: pre-field backups have neither rows nor a count.
   const predatesOfflineField = exportRecord.offlineFieldBatches === undefined &&
     (!isRecord(exportRecord.counts) || exportRecord.counts.offlineFieldBatches === undefined);
+  const predatesReceptionist = predatesReceptionistAudit(exportRecord);
   if (
     typeof exportRecord.formatVersion === "number" &&
     exportRecord.formatVersion > PRACTICE_EXPORT_FORMAT_VERSION
@@ -1087,7 +1135,7 @@ export function validatePracticeExportRestore(data: unknown): {
       const countKeys = Object.keys(exportRecord.counts);
       const missingCountKeys = PRACTICE_EXPORT_SECTIONS.filter(
         (section) =>
-          !Object.prototype.hasOwnProperty.call(exportRecord.counts, section) && !(section === "offlineFieldBatches" && predatesOfflineField),
+          !Object.prototype.hasOwnProperty.call(exportRecord.counts, section) && !(section === "offlineFieldBatches" && predatesOfflineField) && !(predatesReceptionist && RECEPTIONIST_AUDIT_SECTIONS.includes(section)) && !(section === "receptionistActivity" && predatesReceptionistActivity(exportRecord)),
       );
       const unknownCountKeys = countKeys.filter(
         (key) => !PRACTICE_EXPORT_SECTIONS.includes(key as never),
@@ -1104,6 +1152,8 @@ export function validatePracticeExportRestore(data: unknown): {
       }
       for (const section of PRACTICE_EXPORT_SECTIONS) {
         if (section === "offlineFieldBatches" && predatesOfflineField) continue;
+        if (predatesReceptionist && RECEPTIONIST_AUDIT_SECTIONS.includes(section)) continue;
+        if (section === "receptionistActivity" && predatesReceptionistActivity(exportRecord)) continue;
         const count = exportRecord.counts[section];
         if (!Number.isSafeInteger(count) || (count as number) < 0) {
           pushError(
@@ -3138,6 +3188,10 @@ export async function exportPracticeData(
     allCommunicationRows,
     allConsentFormRows,
     signedConsentEvidenceRows,
+    receptionistConfigRows,
+    receptionistCallRows,
+    receptionistEventRows,
+    receptionistActivityRows,
   ] = await Promise.all([
     allPracticeRows(db, locations, practiceId),
     activeRows(db, locationMessaging, practiceId),
@@ -3212,6 +3266,10 @@ export async function exportPracticeData(
     allPracticeRows(db, communications, practiceId),
     allPracticeRows(db, consentForms, practiceId),
     sealedSignedConsentEvidenceRows(db, practiceId),
+    allPracticeRows(db, receptionistConfigs, practiceId),
+    allPracticeRows(db, receptionistCalls, practiceId),
+    allPracticeRows(db, receptionistEvents, practiceId),
+    allPracticeRows(db, receptionistActivity, practiceId),
   ]);
 
   const referencedHistoricalFileIds = [
@@ -3532,6 +3590,10 @@ export async function exportPracticeData(
   );
 
   const sections: Record<PracticeExportSection, unknown[]> = {
+    receptionistConfigs: sanitizePracticeExportRows("receptionistConfigs", receptionistConfigRows),
+    receptionistCalls: sanitizePracticeExportRows("receptionistCalls", receptionistCallRows),
+    receptionistEvents: sanitizePracticeExportRows("receptionistEvents", receptionistEventRows),
+    receptionistActivity: sanitizePracticeExportRows("receptionistActivity", receptionistActivityRows),
     locations: locationRows,
     locationMessaging: sanitizePracticeExportRows(
       "locationMessaging",
@@ -4312,6 +4374,13 @@ async function restorePracticeDataRows(
   restored.smsDeliveryEventHistory = 0;
   restored.smsSendAttempts = 0;
   restored.smsSendAttemptEvents = 0;
+  // The portable projection owns clinic call history but carries no live
+  // routing/worker/usage authority. Operational recovery uses the database
+  // maintenance path with the practice held and calls reconciled first.
+  restored.receptionistConfigs = 0;
+  restored.receptionistCalls = 0;
+  restored.receptionistEvents = 0;
+  restored.receptionistActivity = 0;
 
   return {
     restored,

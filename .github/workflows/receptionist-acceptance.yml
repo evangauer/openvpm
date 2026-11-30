@@ -1,0 +1,82 @@
+name: Receptionist acceptance
+
+on:
+  pull_request:
+    paths:
+      - "apps/receptionist/**"
+      - "apps/web/**"
+      - "packages/**"
+      - "scripts/receptionist-*"
+      - "e2e/receptionist-*.spec.ts"
+      - "playwright.receptionist.config.ts"
+      - "pnpm-lock.yaml"
+      - ".github/workflows/receptionist-acceptance.yml"
+  push:
+    branches: [main]
+    paths:
+      - "apps/receptionist/**"
+      - "apps/web/**"
+      - "packages/**"
+      - "scripts/receptionist-*"
+      - "e2e/receptionist-*.spec.ts"
+      - "playwright.receptionist.config.ts"
+      - "pnpm-lock.yaml"
+      - ".github/workflows/receptionist-acceptance.yml"
+
+permissions:
+  contents: read
+
+jobs:
+  receptionist:
+    name: Receptionist setup and management
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    env:
+      RECEPTIONIST_E2E_PG_BIN: /usr/lib/postgresql/16/bin
+      NEXT_TELEMETRY_DISABLED: "1"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@0977fd99725f1db4007ccb2928dbb4e90d06cc86 # v6
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7
+        with:
+          node-version-file: .nvmrc
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: sudo apt-get update && sudo apt-get install -y postgresql-16
+      - run: pnpm exec playwright install --with-deps chromium
+      - name: Create isolated synthetic practices
+        run: |
+          node scripts/receptionist-release.mjs prepare > /tmp/receptionist-acceptance.json
+          node --input-type=module <<'NODE'
+          import { readFileSync, appendFileSync } from 'node:fs';
+          import path from 'node:path';
+          const { fixture } = JSON.parse(readFileSync('/tmp/receptionist-acceptance.json', 'utf8'));
+          appendFileSync(process.env.GITHUB_ENV, `RECEPTIONIST_E2E_FIXTURE=${fixture}\nRECEPTIONIST_E2E_ARTIFACTS=${path.dirname(fixture)}/browser-results\n`);
+          NODE
+      - name: Verify tenant, admission, usage and recovery transactions
+        env:
+          RECEPTIONIST_DB_INTEGRATION: "1"
+          RECEPTIONIST_TEST_DATABASE_URL: postgresql://receptionist_release_test@127.0.0.1:55484/postgres
+        run: pnpm --filter @openpims/web exec vitest run lib/receptionist/__tests__/database.integration.test.ts
+      - name: Verify voice runtime failure handling
+        run: pnpm --filter @openpims/receptionist-runtime test
+      - name: Exercise setup, publishing and staff follow-up in the browser
+        run: pnpm exec playwright test -c playwright.receptionist.config.ts
+      - name: Build the persistent worker container
+        run: docker build -f apps/receptionist/Dockerfile -t openvpm-receptionist-acceptance .
+      - name: Smoke-test bundled maintenance commands
+        run: |
+          docker run --rm openvpm-receptionist-acceptance node apps/receptionist/dist/inspect-cli.js --help
+          docker run --rm openvpm-receptionist-acceptance node apps/receptionist/dist/reconcile-cli.js --help
+      - name: Retain failed synthetic browser evidence
+        if: failure() && env.RECEPTIONIST_E2E_ARTIFACTS != ''
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: receptionist-browser-evidence
+          path: ${{ env.RECEPTIONIST_E2E_ARTIFACTS }}
+          retention-days: 3
+      - name: Stop isolated PostgreSQL
+        if: always() && env.RECEPTIONIST_E2E_FIXTURE != ''
+        run: node scripts/receptionist-release.mjs stop "$RECEPTIONIST_E2E_FIXTURE"

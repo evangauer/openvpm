@@ -18,6 +18,7 @@ import {
   FlaskConical,
   Archive,
   NotebookPen,
+  PhoneCall,
 } from "lucide-react";
 import { SCRIBE_PATH } from "./scribe/availability";
 
@@ -60,6 +61,12 @@ const baseItems: {
   { href: "/billing", label: "Billing", icon: Receipt, roles: allRoles },
   { href: "/inventory", label: "Inventory", icon: Package, roles: allRoles },
   { href: "/inbox", label: "Inbox", icon: MessageSquare, roles: allRoles },
+  {
+    href: "/receptionist",
+    label: "AI Receptionist",
+    icon: PhoneCall,
+    roles: ["admin", "veterinarian", "technician", "front_desk"],
+  },
   {
     href: "/recalls",
     label: "Recalls",
@@ -120,6 +127,7 @@ const descriptions: Record<string, string> = {
   "/records": "Clinical notes and patient records",
   "/lab-results": "Review incoming laboratory results",
   "/inventory": "Stock, products and supplies",
+  "/receptionist": "Practice calls, messages and appointment requests",
   "/recalls": "Vaccination recalls and follow-ups",
   "/care-reminders": "Upcoming preventive care",
   "/migration-archive": "Records imported from another system",

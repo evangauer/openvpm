@@ -1,0 +1,2 @@
+ALTER TABLE "receptionist_events" DROP CONSTRAINT "receptionist_events_type_check";--> statement-breakpoint
+ALTER TABLE "receptionist_events" ADD CONSTRAINT "receptionist_events_type_check" CHECK ("receptionist_events"."type" in ('transcript','message','appointment_request','transfer','usage','reconciliation'));

@@ -46,7 +46,7 @@ export const trainings: Training[] = [
         title: "Check out",
         guides: ["capture-visit-charges", "create-and-present-an-invoice", "take-a-payment", "place-a-balance-in-accounts-receivable"],
       },
-      { title: "Help clients", guides: ["give-client-portal-access", "manage-appointment-requests", "send-a-client-message", "send-vaccine-recalls"] },
+      { title: "Help clients", guides: ["give-client-portal-access", "manage-appointment-requests", "ai-receptionist", "send-a-client-message", "send-vaccine-recalls"] },
     ],
   },
   {
@@ -68,7 +68,7 @@ export const trainings: Training[] = [
     summary: "Set up the clinic, manage staff, money, and your data.",
     sections: [
       { title: "Get oriented", guides: ["your-first-day", "understand-team-roles"] },
-      { title: "Set up the clinic", guides: ["set-up-your-clinic", "invite-and-manage-staff", "send-appointment-reminders", "run-a-solo-practice"] },
+      { title: "Set up the clinic", guides: ["set-up-your-clinic", "invite-and-manage-staff", "ai-receptionist", "send-appointment-reminders", "run-a-solo-practice"] },
       { title: "Money", guides: ["set-up-client-card-payments"] },
       { title: "Your data", guides: ["import-your-data", "export-and-back-up-your-data"] },
     ],

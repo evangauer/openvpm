@@ -14,7 +14,7 @@ const {
 const nextConfig = {
   output: "standalone",
   poweredByHeader: false,
-  transpilePackages: ["@openpims/api", "@openpims/db", "@openpims/email"],
+  transpilePackages: ["@openpims/api", "@openpims/db", "@openpims/email", "@openpims/receptionist"],
   async headers() {
     return [
       {

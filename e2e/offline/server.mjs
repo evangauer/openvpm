@@ -64,6 +64,7 @@ Object.assign(env, {
 const admin = postgres(adminUrl, { max: 1 });
 let created = false;
 let child;
+let standaloneServer;
 let proxy;
 let control;
 let cleanupPromise;
@@ -117,7 +118,13 @@ try {
     execFileSync("pnpm", ["--filter", "@openpims/web", "build"], {
       cwd: root, env, stdio: "pipe", timeout: 240_000, maxBuffer: 16 * 1024 * 1024,
     });
-    const standalone = path.join(root, "apps/web/.next/standalone/apps/web");
+    // Next's tracing root can sit above the repository in a worktree. Use the
+    // build's own layout for both assets and startup instead of assuming CI's.
+    const { relativeAppDir } = JSON.parse(await readFile(path.join(root, "apps/web/.next/required-server-files.json"), "utf8"));
+    if (typeof relativeAppDir !== "string") throw new Error("Production build is missing its relative app directory.");
+    const standalone = path.join(root, "apps/web/.next/standalone", relativeAppDir);
+    standaloneServer = path.join(standalone, "server.js");
+    await access(standaloneServer);
     await cp(path.join(root, "apps/web/public"), path.join(standalone, "public"), { recursive: true });
     await cp(path.join(root, "apps/web/.next/static"), path.join(standalone, ".next/static"), { recursive: true });
     env.HOSTNAME = "127.0.0.1";
@@ -219,7 +226,7 @@ try {
     });
   }
   const serverArguments = production
-    ? [path.join(root, "apps/web/.next/standalone/apps/web/server.js")]
+    ? [standaloneServer]
     : [webRequire.resolve("next/dist/bin/next"), "dev", "--hostname", "127.0.0.1", "--port", "3458"];
   child = spawn(process.execPath, serverArguments, {
     cwd: path.join(root, "apps/web"), env, stdio: "inherit",

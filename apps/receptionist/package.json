@@ -1,0 +1,33 @@
+{
+  "name": "@openpims/receptionist-runtime",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "node --env-file-if-exists=../../.env --import tsx src/main.ts",
+    "build": "tsc --noEmit && esbuild src/main.ts src/inspect-cli.ts src/reconcile-cli.ts --bundle --platform=node --target=node24 --format=esm --external:ws --outdir=dist",
+    "start": "node dist/main.js",
+    "type-check": "tsc --noEmit",
+    "test": "vitest run",
+    "lint": "tsc --noEmit",
+    "inspect": "node --import tsx src/inspect-cli.ts",
+    "reconcile": "node dist/reconcile-cli.js"
+  },
+  "dependencies": {
+    "@openpims/receptionist": "workspace:*",
+    "ws": "8.23.1",
+    "zod": "^4.6.6"
+  },
+  "devDependencies": {
+    "@openpims/config": "workspace:*",
+    "@types/node": "^20.0.0",
+    "@types/ws": "^8.18.1",
+    "esbuild": "0.28.2",
+    "tsx": "^4.23.12",
+    "typescript": "^5.5.0",
+    "vitest": "^4.1.12"
+  },
+  "engines": {
+    "node": ">=24.22.1 <25"
+  }
+}

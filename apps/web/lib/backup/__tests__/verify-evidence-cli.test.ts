@@ -20,6 +20,8 @@ function evidenceFixture(
   options: {
     omitVersion?: boolean;
     beforeLabReports?: boolean;
+    beforeReceptionist?: boolean;
+    partialReceptionist?: boolean;
     providerNullVersion?: boolean;
     formatVersion?: number;
   } = {},
@@ -34,6 +36,13 @@ function evidenceFixture(
   if (options.beforeLabReports) {
     delete sections.labReportReceipts;
     delete sections.labReportDecisions;
+  }
+  if (options.beforeReceptionist) {
+    delete sections.receptionistConfigs;
+    delete sections.receptionistCalls;
+    delete sections.receptionistEvents;
+  } else if (options.partialReceptionist) {
+    delete sections.receptionistEvents;
   }
   sections.clients = [{ id: "client-1" }, { id: "client-2" }];
   sections.patients = [
@@ -116,6 +125,18 @@ afterEach(() => {
 });
 
 describe("backup recovery evidence CLI", () => {
+  it("accepts an intact v9 backup from before receptionist audit sections existed", () => {
+    const result = run(evidenceFixture({ beforeReceptionist: true }));
+    expect(result.status).toBe(0);
+    expect(JSON.parse(result.stdout).status).toBe("artifact_integrity_verified");
+  });
+
+  it("rejects a partially missing receptionist audit projection", () => {
+    const result = run(evidenceFixture({ partialReceptionist: true }));
+    expect(result.status).toBe(1);
+    expect(result.stderr).toContain("missing canonical sections: receptionistEvents");
+  });
+
   it("accepts an intact v8 backup created before lab-report intake sections existed", () => {
     const result = run(evidenceFixture({ beforeLabReports: true }));
     expect(result.status).toBe(0);

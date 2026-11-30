@@ -92,8 +92,13 @@ const PRACTICE_EXPORT_SECTIONS = [
   "historicalDocuments",
   "controlledSubstanceLog",
   "communications",
+  "receptionistConfigs",
+  "receptionistCalls",
+  "receptionistEvents",
+  "receptionistActivity",
 ];
 const ADDITIVE_REPORT_SECTIONS = ["offlineFieldBatches", "labReportReceipts", "labReportDecisions"];
+const RECEPTIONIST_AUDIT_SECTIONS = ["receptionistConfigs", "receptionistCalls", "receptionistEvents"];
 const SHA256_PATTERN = /^[a-f0-9]{64}$/;
 const DATE_PATTERN = /^\d{4}-\d{2}-\d{2}$/;
 const UUID_PATTERN =
@@ -143,6 +148,12 @@ function validateCanonicalCounts(value, label) {
     ...Object.fromEntries(
       ADDITIVE_REPORT_SECTIONS.map((section) => [section, 0]),
     ),
+    // Existing v9 catalogs predate the entire audit projection. A partly
+    // missing projection is still an error, rather than silently zeroed.
+    ...(!Object.hasOwn(value, "receptionistActivity") ? { receptionistActivity: 0 } : {}),
+    ...(RECEPTIONIST_AUDIT_SECTIONS.every((section) => !Object.hasOwn(value, section))
+      ? Object.fromEntries(RECEPTIONIST_AUDIT_SECTIONS.map((section) => [section, 0]))
+      : {}),
     ...value,
   };
   const keys = Object.keys(value);
@@ -295,6 +306,11 @@ export function verifyBackupEvidence(input) {
     throw new Error("backup object counts do not match the catalog");
   }
   for (const section of PRACTICE_EXPORT_SECTIONS) {
+    if (
+      (section === "receptionistActivity" && backup[section] === undefined && !Object.hasOwn(backup.counts, section)) ||
+      RECEPTIONIST_AUDIT_SECTIONS.includes(section) &&
+      RECEPTIONIST_AUDIT_SECTIONS.every((key) => backup[key] === undefined && !Object.hasOwn(backup.counts, key))
+    ) continue;
     if (
       ADDITIVE_REPORT_SECTIONS.includes(section) &&
       backup[section] === undefined &&

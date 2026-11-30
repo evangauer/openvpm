@@ -1,0 +1,1 @@
+ALTER TABLE "receptionist_configs" ADD COLUMN "published_phone_numbers" jsonb DEFAULT '[]'::jsonb NOT NULL;
