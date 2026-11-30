@@ -652,7 +652,7 @@ integration("Scribe in a visit", () => {
         used: 603,
         limit: 600,
         overageUnits: 3,
-        overageUsd: 0.06,
+        overageUsd: 0.09,
       });
     } finally {
       vi.unstubAllEnvs();

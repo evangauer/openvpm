@@ -261,3 +261,27 @@ describe("agent router rate limits", () => {
     });
   });
 });
+
+describe("agent run failures", () => {
+  it("keeps the provider's own error text away from the clinic", async () => {
+    const logged = vi.spyOn(console, "error").mockImplementation(() => undefined);
+    mocks.runAgent.mockRejectedValueOnce(
+      new Error(
+        "This API method requires billing to be enabled. Please enable billing on project #example-project by visiting https://console.example.test/billing",
+      ),
+    );
+
+    await expect(
+      caller().run({
+        instruction: "Summarize today's schedule",
+        allowWrites: false,
+      }),
+    ).rejects.toMatchObject({
+      code: "INTERNAL_SERVER_ERROR",
+      message: "OpenVPM AI could not answer just now. Try again in a moment.",
+    });
+    // The detail still reaches the operator's logs.
+    expect(logged).toHaveBeenCalledWith("[agent] run failed", expect.any(Error));
+    logged.mockRestore();
+  });
+});

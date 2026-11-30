@@ -99,9 +99,11 @@ export const CLOUD_USAGE_PRICING: Record<UsageUnit, UsageUnitPricing> = {
     label: "Scribe minutes",
     noun: { one: "Scribe minute", other: "Scribe minutes" },
     includedPerLocation: 300,
-    overagePriceUsd: 0.02,
+    overagePriceUsd: 0.03,
     trialCap: 300,
-    estimatedCostUsd: 0.004,
+    // Transcription on Gemini Flash (about $0.0075 a minute) plus the note
+    // draft spread over a visit.
+    estimatedCostUsd: 0.0085,
   },
   text_segment: {
     unit: "text_segment",
