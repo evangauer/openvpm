@@ -68,7 +68,8 @@
     "superjson": "^2.2.0",
     "tailwind-merge": "^3.5.0",
     "twilio": "^5.13.0",
-    "zod": "^4.6.6"
+    "zod": "^4.6.6",
+    "@openpims/receptionist": "workspace:*"
   },
   "devDependencies": {
     "@openpims/config": "workspace:*",

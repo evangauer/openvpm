@@ -24,6 +24,7 @@ describe("personal sidebar tools", () => {
       "/billing",
       "/inventory",
       "/inbox",
+      "/receptionist",
       "/recalls",
       "/care-reminders",
       "/migration-archive",

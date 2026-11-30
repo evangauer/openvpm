@@ -39,6 +39,8 @@ the new site yet.
   webhooks, then verify payment capture, balances, and refunds.
 - [Set up SMS](self-hosted-sms.md). Understand provider setup, location
   activation, callbacks, consent, and current onboarding limits.
+- [Set up the AI receptionist](ai-receptionist.md). Connect a practice phone
+  number, configure reception, and review messages and appointment requests.
 
 ## For your clients
 

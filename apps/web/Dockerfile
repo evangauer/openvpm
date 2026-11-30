@@ -6,6 +6,8 @@ FROM base AS deps
 WORKDIR /app
 COPY pnpm-lock.yaml pnpm-workspace.yaml package.json ./
 COPY apps/web/package.json apps/web/package.json
+COPY apps/receptionist/package.json apps/receptionist/package.json
+COPY packages/receptionist/package.json packages/receptionist/package.json
 COPY packages/db/package.json packages/db/package.json
 COPY packages/api/package.json packages/api/package.json
 COPY packages/config/package.json packages/config/package.json
@@ -19,6 +21,7 @@ WORKDIR /app
 COPY --from=deps /app/node_modules ./node_modules
 COPY --from=deps /app/apps/web/node_modules ./apps/web/node_modules
 COPY --from=deps /app/packages/db/node_modules ./packages/db/node_modules
+COPY --from=deps /app/packages/receptionist/node_modules ./packages/receptionist/node_modules
 COPY . .
 
 ENV NEXT_TELEMETRY_DISABLED=1

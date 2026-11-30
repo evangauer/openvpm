@@ -1,0 +1,315 @@
+import { createHmac } from "node:crypto";
+import { mkdtemp, readdir, readFile, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import type { InternalRequest, InternalResponse, RuntimeConfig } from "@openpims/receptionist";
+import { readEnvironment, type RuntimeEnvironment } from "../src/config.js";
+import { HttpOpenVpmClient, type OpenVpmClient } from "../src/openvpm.js";
+import { DiskOutbox } from "../src/outbox.js";
+import { XaiVoiceProvider, type ProviderEvent, type VoiceConnection, type VoiceProvider } from "../src/provider.js";
+import { createReceptionistServer } from "../src/server.js";
+import { CallSession } from "../src/session.js";
+import { CallSupervisor } from "../src/supervisor.js";
+import { sipPhoneNumber, verifyIncomingCall, type IncomingCall } from "../src/webhook.js";
+
+const phone = "+12025550123";
+const secret = `whsec_${Buffer.alloc(32, 17).toString("base64")}`;
+const call: IncomingCall = { providerCallId: "provider_call_1", calledNumber: phone, callerNumber: "+12025550124", webhookEventId: "webhook_1" };
+const callId = "11111111-1111-4111-8111-111111111111";
+const leaseToken = "a".repeat(64);
+const config: RuntimeConfig = { practiceName: "Example Veterinary Clinic", locationName: "Main clinic", timezone: "America/New_York", hours: "Monday through Friday 9 to 5", greeting: "How can I help?", instructions: "We provide routine veterinary appointments.", transferNumber: "+12025550125", maxCallSeconds: 60, voice: "Eve" };
+const admission = () => ({ status: "admitted" as const, callId, leaseToken, leaseExpiresAt: new Date(Date.now() + 90000).toISOString(), startedAt: new Date().toISOString(), config });
+
+class FakeClient implements OpenVpmClient {
+  requests: InternalRequest[] = [];
+  admitted = false;
+  failEvents = false;
+  failComplete = false;
+  heartbeatStatus: "continue" | "stop" = "continue";
+  deny = false;
+  recovery: Extract<InternalResponse, { status: "recovery" }>["calls"] = [];
+  async request(payload: InternalRequest): Promise<InternalResponse> {
+    this.requests.push(payload);
+    if (payload.action === "admit") {
+      if (this.deny) return { status: "denied", reason: "disabled" };
+      if (this.admitted) return { status: "duplicate" };
+      this.admitted = true; return admission();
+    }
+    if (payload.action === "event") {
+      if (this.failEvents) throw new Error("temporary outage");
+      return { status: "recorded" };
+    }
+    if (payload.action === "complete") {
+      if (this.failComplete) throw new Error("temporary outage");
+      return { status: "completed" };
+    }
+    if (payload.action === "heartbeat") return this.heartbeatStatus === "continue" ? { status: "continue", leaseExpiresAt: new Date(Date.now() + 90000).toISOString() } : { status: "stop", reason: "disabled" };
+    return { status: "recovery", calls: this.recovery };
+  }
+}
+
+class FakeProvider implements VoiceProvider {
+  sent: Record<string, unknown>[] = [];
+  connections = 0;
+  hangups: string[] = [];
+  transfers: Array<[string, string]> = [];
+  transferResult: "connected" | "failed" | "unknown" = "failed";
+  terminated = true;
+  handlers?: { event: (event: ProviderEvent) => void; closed: () => void; failed: () => void };
+  async connect(_id: string, handlers: NonNullable<FakeProvider["handlers"]>): Promise<VoiceConnection> {
+    this.connections++; this.handlers = handlers;
+    return { send: (event) => this.sent.push(event), close: () => handlers.closed() };
+  }
+  async hangup(id: string): Promise<boolean> { this.hangups.push(id); return this.terminated; }
+  async transfer(id: string, number: string): Promise<"connected" | "failed" | "unknown"> { this.transfers.push([id, number]); return this.transferResult; }
+  emit(event: ProviderEvent): void { this.handlers?.event(event); }
+}
+
+const cleanup: Array<() => Promise<unknown>> = [];
+afterEach(async () => { for (const run of cleanup.splice(0).reverse()) await run(); vi.useRealTimers(); });
+
+async function fixture() {
+  const directory = await mkdtemp(join(tmpdir(), "openvpm-receptionist-test-"));
+  cleanup.push(() => rm(directory, { recursive: true, force: true }));
+  const outbox = new DiskOutbox(directory); await outbox.initialize();
+  const client = new FakeClient(); const provider = new FakeProvider(); const report = vi.fn();
+  const supervisor = new CallSupervisor(client, provider, outbox, report);
+  cleanup.push(() => supervisor.shutdown());
+  return { directory, outbox, client, provider, report, supervisor };
+}
+
+function signedPayload(number = phone, key = secret) {
+  const body = Buffer.from(JSON.stringify({ type: "realtime.call.incoming", data: { call_id: call.providerCallId, sip_headers: [{ name: "To", value: number }, { name: "From", value: call.callerNumber }] } }));
+  const id = "webhook_1"; const timestamp = String(Math.floor(Date.now() / 1000));
+  const signature = createHmac("sha256", Buffer.from(key.slice(6), "base64")).update(Buffer.concat([Buffer.from(`${id}.${timestamp}.`), body])).digest("base64");
+  return { body, headers: { id, timestamp, signature: `v1,${signature}` } };
+}
+
+describe("webhook trust boundary", () => {
+  it("verifies raw bytes, timestamp, and the exact destination's signing secret", () => {
+    const { body, headers } = signedPayload();
+    expect(verifyIncomingCall(body, headers, { [phone]: [secret] })).toEqual(call);
+    expect(() => verifyIncomingCall(Buffer.concat([body, Buffer.from(" ")]), headers, { [phone]: [secret] })).toThrow();
+    expect(() => verifyIncomingCall(body, headers, { [phone]: [secret] }, Date.now() + 301000)).toThrow();
+    expect(() => verifyIncomingCall(body, headers, { [phone]: [secret] }, Date.now() - 301000)).toThrow();
+    const different = signedPayload("+12025550199");
+    expect(() => verifyIncomingCall(different.body, different.headers, { [phone]: [secret] })).toThrow();
+    const otherSecret = `whsec_${Buffer.alloc(32, 25).toString("base64")}`;
+    expect(() => verifyIncomingCall(body, headers, { [phone]: [otherSecret], "+12025550199": [secret] })).toThrow();
+    expect(verifyIncomingCall(body, { ...headers, signature: `v1,invalid ${headers.signature}` }, { [phone]: [otherSecret, secret] })).toEqual(call);
+  });
+  it("parses E.164 and SIP headers, but not arbitrary local numbers", () => {
+    expect(sipPhoneNumber('"Caller" <sip:+12025550123@carrier.example;user=phone>;tag=a')).toBe(phone);
+    expect(sipPhoneNumber("tel:+12025550123;user=phone")).toBe(phone);
+    expect(sipPhoneNumber("202-555-0123")).toBeNull();
+  });
+  it("rejects ambiguous To headers even with a valid signature", () => {
+    const input = signedPayload();
+    const parsed = JSON.parse(input.body.toString()); parsed.data.sip_headers.push({ name: "to", value: phone });
+    const raw = Buffer.from(JSON.stringify(parsed));
+    const signature = createHmac("sha256", Buffer.from(secret.slice(6), "base64")).update(Buffer.concat([Buffer.from(`${input.headers.id}.${input.headers.timestamp}.`), raw])).digest("base64");
+    expect(() => verifyIncomingCall(raw, { ...input.headers, signature: `v1,${signature}` }, { [phone]: [secret] })).toThrow("Ambiguous");
+  });
+});
+
+describe("environment", () => {
+  const env = { OPENVPM_URL: "https://clinic.example", RECEPTIONIST_INTERNAL_TOKEN: "s".repeat(32), RECEPTIONIST_XAI_API_KEY: "x".repeat(32), RECEPTIONIST_XAI_WEBHOOK_SECRET: secret, RECEPTIONIST_XAI_PHONE_NUMBER: phone, RECEPTIONIST_STATE_DIR: "/tmp/private-state" };
+  it("binds every key to a number and requires explicit insecure transport opt-in", () => {
+    expect(readEnvironment(env).webhookSecrets).toEqual({ [phone]: [secret] });
+    expect(() => readEnvironment({ ...env, RECEPTIONIST_XAI_PHONE_NUMBER: undefined })).toThrow();
+    expect(() => readEnvironment({ ...env, OPENVPM_URL: "http://web:3000" })).toThrow();
+    expect(readEnvironment({ ...env, OPENVPM_URL: "http://web:3000", RECEPTIONIST_ALLOW_HTTP: "true" }).openVpmUrl).toBe("http://web:3000");
+    expect(() => readEnvironment({ ...env, OPENVPM_URL: "https://user:password@clinic.example" })).toThrow();
+    expect(() => readEnvironment({ ...env, OPENVPM_URL: "https://clinic.example/other" })).toThrow();
+  });
+});
+
+describe("synthetic telephone flow", () => {
+  it("verifies HTTP ingress, admits once, persists a message before confirming it, and handles a failed staff handoff", async () => {
+    const f = await fixture();
+    const env: RuntimeEnvironment = { port: 3011, openVpmUrl: "https://example.invalid", internalToken: "s".repeat(32), apiKey: "x".repeat(32), stateDir: f.directory, webhookSecrets: { [phone]: [secret] } };
+    const server = createReceptionistServer(env, f.supervisor);
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+    cleanup.push(() => new Promise<void>((resolve) => server.close(() => resolve())));
+    const address = server.address(); if (!address || typeof address === "string") throw new Error("Missing test address");
+    const url = `http://127.0.0.1:${address.port}/webhooks/xai`;
+    const { body, headers } = signedPayload();
+    const request = () => fetch(url, { method: "POST", headers: { "content-type": "application/json", "webhook-id": headers.id, "webhook-timestamp": headers.timestamp, "webhook-signature": headers.signature }, body: body.toString() });
+    expect((await request()).status).toBe(200);
+    expect((await request()).status).toBe(200);
+    expect(f.provider.connections).toBe(1);
+    f.provider.emit({ type: "session.updated" });
+    const session = f.supervisor.sessions.get(call.providerCallId)!;
+    await session.drain();
+    expect(JSON.stringify(f.provider.sent)).toContain("AI receptionist");
+    const message = { type: "response.function_call_arguments.done", call_id: "tool_1", name: "take_message", arguments: JSON.stringify({ callerName: "Alex", callbackNumber: "+12025550124", petName: "Milo", body: "Please call back about an appointment." }) };
+    f.provider.emit(message); await session.drain();
+    const recorded = f.client.requests.filter((r) => r.action === "event");
+    expect(recorded.some((r) => r.action === "event" && r.event.type === "message")).toBe(true);
+    expect(JSON.stringify(f.provider.sent)).toContain('\\"saved\\":true');
+    f.provider.emit(message); await session.drain();
+    expect(f.client.requests.filter((r) => r.action === "event" && r.event.type === "message")).toHaveLength(1);
+    f.provider.emit({ type: "response.function_call_arguments.done", call_id: "tool_2", name: "transfer_to_staff", arguments: "{}" });
+    f.provider.emit({ type: "response.done", response: {} }); await session.drain();
+    expect(f.provider.transfers).toEqual([[call.providerCallId, config.transferNumber]]);
+    expect(f.client.requests.some((r) => r.action === "event" && r.event.type === "transfer" && r.event.state === "failed")).toBe(true);
+    expect(f.provider.sent.filter((item) => item.type === "response.create")).toHaveLength(1);
+    await session.stop("completed");
+    expect(f.client.requests.some((r) => r.action === "complete" && r.providerTerminated)).toBe(true);
+    expect(await f.outbox.pendingCount()).toBe(0);
+  });
+
+  it("hangs up disabled calls without opening a paid websocket", async () => {
+    const f = await fixture(); f.client.deny = true;
+    expect(await f.supervisor.receive(call)).toBe("denied");
+    expect(f.provider.connections).toBe(0); expect(f.provider.hangups).toEqual([call.providerCallId]);
+  });
+
+  it("never acknowledges an unpersisted message and retains a recoverable outbox on delivery failure", async () => {
+    const f = await fixture(); await f.supervisor.receive(call);
+    const session = f.supervisor.sessions.get(call.providerCallId)!;
+    f.client.failEvents = true;
+    f.provider.emit({ type: "response.function_call_arguments.done", call_id: "message_1", name: "take_message", arguments: JSON.stringify({ callerName: "Alex", callbackNumber: null, petName: null, body: "Please call me back." }) });
+    await session.drain(); await session.stop("failed");
+    expect(f.provider.sent.filter((item) => item.type === "conversation.item.create")).toHaveLength(0);
+    expect(f.provider.hangups).toContain(call.providerCallId);
+    expect(await f.outbox.pendingCount()).toBe(1);
+    const files = await readdir(f.directory); const state = await readFile(join(f.directory, files.find((name) => name.endsWith(".json"))!), "utf8");
+    expect(state).toContain("Please call me back.");
+    f.client.failEvents = false;
+    f.client.recovery = [{ callId, leaseToken: "b".repeat(64), providerCallId: call.providerCallId, startedAt: admission().startedAt, maxCallSeconds: 60 }];
+    await f.supervisor.recover();
+    expect(f.client.requests.some((r) => r.action === "event" && r.leaseToken === "b".repeat(64))).toBe(true);
+    expect(f.client.requests.some((r) => r.action === "complete" && r.reason === "failed" && r.providerTerminated)).toBe(true);
+    expect(await f.outbox.pendingCount()).toBe(0);
+  });
+
+  it("does not claim a transfer completed without provider confirmation or accept a model-selected destination", async () => {
+    const f = await fixture(); await f.supervisor.receive(call);
+    const session = f.supervisor.sessions.get(call.providerCallId)!;
+    f.provider.emit({ type: "response.function_call_arguments.done", call_id: "unsafe_1", name: "transfer_to_staff", arguments: '{"number":"+19005550123"}' });
+    await session.drain(); expect(f.provider.transfers).toHaveLength(0);
+    f.provider.transferResult = "unknown";
+    f.provider.emit({ type: "response.function_call_arguments.done", call_id: "uncertain_1", name: "transfer_to_staff", arguments: "{}" });
+    await session.drain(); await session.stop("failed");
+    expect(f.client.requests.some((r) => r.action === "event" && r.event.type === "transfer" && r.event.state === "unknown")).toBe(true);
+    expect(f.client.requests.some((r) => r.action === "event" && r.event.type === "transfer" && r.event.state === "connected")).toBe(false);
+  });
+
+  it("records a confirmed transfer without hanging up the new human leg", async () => {
+    const f = await fixture(); f.provider.transferResult = "connected";
+    await f.supervisor.receive(call); const session = f.supervisor.sessions.get(call.providerCallId)!;
+    f.provider.emit({ type: "response.function_call_arguments.done", call_id: "transfer_1", name: "transfer_to_staff", arguments: "{}" });
+    await session.drain(); await session.stop("completed");
+    expect(f.provider.hangups).toHaveLength(0);
+    expect(f.client.requests.some((r) => r.action === "complete" && r.reason === "transferred")).toBe(true);
+  });
+
+  it("omits unheard assistant text after interruption, including a late transcript event", async () => {
+    const f = await fixture(); await f.supervisor.receive(call); const session = f.supervisor.sessions.get(call.providerCallId)!;
+    f.provider.emit({ type: "response.output_audio_transcript.done", event_id: "transcript_1", item_id: "item_1", transcript: "A sentence the caller may not hear." });
+    f.provider.emit({ type: "conversation.item.truncated", event_id: "truncate_1", item_id: "item_1", audio_end_ms: 500 });
+    f.provider.emit({ type: "response.output_audio_transcript.done", event_id: "late_1", item_id: "item_1", transcript: "An unheard final sentence." });
+    await session.drain();
+    const events = f.client.requests.filter((r) => r.action === "event" && r.event.type === "transcript");
+    expect(events).toHaveLength(2);
+    const last = events[1]; expect(last.action === "event" && last.event.type === "transcript" && last.event.text).toContain("Interrupted");
+  });
+
+  it("stops on entitlement revocation, and never releases the reservation when hangup is unconfirmed", async () => {
+    const f = await fixture(); await f.supervisor.receive(call); const session = f.supervisor.sessions.get(call.providerCallId)!;
+    f.client.heartbeatStatus = "stop"; f.provider.terminated = false;
+    await session.heartbeat();
+    expect(f.provider.hangups).toContain(call.providerCallId);
+    expect(f.client.requests.filter((r) => r.action === "complete")).toHaveLength(0);
+    expect(await f.outbox.pendingCount()).toBe(1);
+  });
+
+  it("uses the original admission deadline rather than granting a new duration on reconnect", async () => {
+    const f = await fixture();
+    const admit = { ...admission(), startedAt: new Date(Date.now() - 61000).toISOString() };
+    await f.outbox.create(callId, call.providerCallId, admit.startedAt);
+    const session = new CallSession(call.providerCallId, admit, "worker", f.client, f.provider, f.outbox, () => undefined, f.report);
+    await session.start();
+    expect(f.provider.connections).toBe(0);
+    expect(f.client.requests.some((r) => r.action === "complete" && r.reason === "duration_limit")).toBe(true);
+  });
+
+  it("drains already received transcripts and message tools when the caller disconnects", async () => {
+    const f = await fixture(); await f.supervisor.receive(call); const session = f.supervisor.sessions.get(call.providerCallId)!;
+    f.provider.emit({ type: "conversation.item.input_audio_transcription.completed", event_id: "final_text", item_id: "final_item", transcript: "Please ask the team to call me." });
+    f.provider.emit({ type: "response.function_call_arguments.done", call_id: "final_message", name: "take_message", arguments: JSON.stringify({ callerName: "Alex", callbackNumber: null, petName: null, body: "Please call back." }) });
+    f.provider.emit({ type: "response.function_call_arguments.done", call_id: "too_late_transfer", name: "transfer_to_staff", arguments: "{}" });
+    await session.stop("completed");
+    expect(f.client.requests.some((r) => r.action === "event" && r.event.type === "transcript")).toBe(true);
+    expect(f.client.requests.some((r) => r.action === "event" && r.event.type === "message")).toBe(true);
+    expect(f.provider.transfers).toHaveLength(0);
+    const completionIndex = f.client.requests.findIndex((r) => r.action === "complete");
+    expect(f.client.requests.slice(completionIndex).every((r) => r.action !== "event")).toBe(true);
+  });
+
+  it("recovers transferred-call delivery without hanging up the staff leg, with a stable worker identity", async () => {
+    const f = await fixture(); await f.supervisor.receive(call); const session = f.supervisor.sessions.get(call.providerCallId)!;
+    vi.spyOn(f.provider, "transfer").mockImplementation(async () => { f.client.failEvents = true; return "connected"; });
+    f.provider.emit({ type: "response.function_call_arguments.done", call_id: "connected_then_outage", name: "transfer_to_staff", arguments: "{}" });
+    await session.drain(); await session.stop("failed");
+    expect(f.provider.hangups).toHaveLength(0);
+    expect((await f.outbox.terminalFor(callId))?.reason).toBe("transferred");
+    const restartedOutbox = new DiskOutbox(f.directory); await restartedOutbox.initialize();
+    const restarted = new CallSupervisor(f.client, f.provider, restartedOutbox, f.report);
+    expect(restarted.workerId).toBe(f.supervisor.workerId);
+    f.client.failEvents = false;
+    f.client.recovery = [{ callId, providerCallId: call.providerCallId, leaseToken: "b".repeat(64), startedAt: admission().startedAt, maxCallSeconds: 60 }];
+    await restarted.recover();
+    expect(f.provider.hangups).toHaveLength(0);
+    expect(await f.outbox.pendingCount()).toBe(0);
+  });
+
+  it("retries a lost completion acknowledgement from disk even if the server no longer lists the call for recovery", async () => {
+    const f = await fixture(); await f.supervisor.receive(call); const session = f.supervisor.sessions.get(call.providerCallId)!;
+    f.client.failComplete = true;
+    await session.stop("completed");
+    expect(await f.outbox.pendingCount()).toBe(1);
+    f.client.failComplete = false;
+    const restartedOutbox = new DiskOutbox(f.directory); await restartedOutbox.initialize();
+    const restarted = new CallSupervisor(f.client, f.provider, restartedOutbox, f.report);
+    await restarted.recover();
+    expect(await f.outbox.pendingCount()).toBe(0);
+    expect(f.client.requests.filter((r) => r.action === "complete")).toHaveLength(2);
+    expect(f.provider.hangups).toHaveLength(1);
+  });
+});
+
+describe("xAI call control", () => {
+  it("uses only allowlisted telephone destinations, and never retries an uncertain REFER", async () => {
+    const fetcher = vi.fn(async (_input: string | URL | Request, _init?: RequestInit) => new Response("{}", { status: 200 }));
+    const provider = new XaiVoiceProvider("synthetic-key", fetcher as typeof fetch);
+    expect(await provider.transfer("call_1", phone)).toBe("connected");
+    expect(JSON.parse(fetcher.mock.calls[0][1]!.body as string)).toEqual({ target_uri: `tel:${phone}` });
+    await expect(provider.transfer("call_1", "sip:attacker.example")).rejects.toThrow();
+    fetcher.mockImplementation(async () => new Response("", { status: 504 }));
+    expect(await provider.transfer("call_1", phone)).toBe("unknown");
+    expect(fetcher).toHaveBeenCalledTimes(2);
+    fetcher.mockImplementation(async () => new Response("", { status: 502 }));
+    expect(await provider.transfer("call_1", phone)).toBe("failed");
+  });
+});
+
+describe("OpenVPM delivery transport", () => {
+  it("retries identical identities, forbids credential-bearing redirects, and validates response contracts", async () => {
+    const fetcher = vi.fn(async (_input: string | URL | Request, _init?: RequestInit) => new Response('{"status":"recorded"}', { status: 200 }));
+    fetcher.mockResolvedValueOnce(new Response("temporarily unavailable", { status: 503 }));
+    const client = new HttpOpenVpmClient("https://clinic.example", "synthetic-internal-token", fetcher as typeof fetch);
+    const request: InternalRequest = { action: "event", callId, leaseToken, workerId: "worker", eventId: "transcript_1", event: { type: "transcript", role: "caller", text: "Hello", itemId: "item_1" } };
+    expect(await client.request(request)).toEqual({ status: "recorded" });
+    expect(fetcher).toHaveBeenCalledTimes(2);
+    const first = fetcher.mock.calls[0][1]!; const second = fetcher.mock.calls[1][1]!;
+    expect(first.body).toBe(second.body);
+    expect(first.redirect).toBe("error");
+    expect(first.signal).toBeInstanceOf(AbortSignal);
+    fetcher.mockResolvedValue(new Response('{"status":"admitted","callId":"not-valid"}', { status: 200 }));
+    await expect(client.request(request)).rejects.toThrow("OpenVPM delivery failed");
+    expect(fetcher).toHaveBeenCalledTimes(3);
+  });
+});

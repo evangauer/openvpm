@@ -1,0 +1,35 @@
+# Opt-in overlay; see docs/help/ai-receptionist.md. Run with the base Compose file.
+services:
+  web:
+    environment:
+      RECEPTIONIST_ENABLED: "${RECEPTIONIST_ENABLED:-false}"
+      RECEPTIONIST_INTERNAL_TOKEN: "${RECEPTIONIST_INTERNAL_TOKEN:?Set a new shared receptionist service token}"
+      RECEPTIONIST_PHONE_BINDINGS: "${RECEPTIONIST_PHONE_BINDINGS:-[]}"
+      RECEPTIONIST_HOSTED_INCLUDED_SECONDS: "${RECEPTIONIST_HOSTED_INCLUDED_SECONDS:-}"
+
+  receptionist:
+    build:
+      context: ..
+      dockerfile: apps/receptionist/Dockerfile
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:3011:3011"
+    environment:
+      PORT: "3011"
+      OPENVPM_URL: "http://web:3000"
+      # Internal Compose network only. Keep the public webhook behind TLS.
+      RECEPTIONIST_ALLOW_HTTP: "true"
+      RECEPTIONIST_INTERNAL_TOKEN: "${RECEPTIONIST_INTERNAL_TOKEN:?Set a new shared receptionist service token}"
+      RECEPTIONIST_XAI_API_KEY: "${RECEPTIONIST_XAI_API_KEY:?Set your xAI API key}"
+      RECEPTIONIST_XAI_WEBHOOK_SECRETS: "${RECEPTIONIST_XAI_WEBHOOK_SECRETS:-}"
+      RECEPTIONIST_XAI_WEBHOOK_SECRET: "${RECEPTIONIST_XAI_WEBHOOK_SECRET:-}"
+      RECEPTIONIST_XAI_PHONE_NUMBER: "${RECEPTIONIST_XAI_PHONE_NUMBER:-}"
+      RECEPTIONIST_STATE_DIR: "/var/lib/openvpm-receptionist"
+    volumes:
+      - receptionist_state:/var/lib/openvpm-receptionist
+    depends_on:
+      web:
+        condition: service_started
+
+volumes:
+  receptionist_state:

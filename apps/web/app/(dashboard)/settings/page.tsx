@@ -1,6 +1,7 @@
 "use client";
 
 import { ImportRowIssues } from "@/components/settings/import-row-issues";
+import Link from "next/link";
 
 import { useState, useCallback, useEffect, useRef, Suspense } from "react";
 import { useSession } from "next-auth/react";
@@ -37,6 +38,7 @@ import {
   Compass,
   ReceiptText,
   LockOpen,
+  PhoneCall,
 } from "lucide-react";
 import { trpc } from "@/lib/trpc";
 import { Button } from "@/components/ui/button";
@@ -163,6 +165,7 @@ type Tab =
   | "wellness"
   | "messaging"
   | "booking"
+  | "receptionist"
   | "billing";
 
 const tabs: { id: Tab; label: string; icon: React.ElementType }[] = [
@@ -177,6 +180,7 @@ const tabs: { id: Tab; label: string; icon: React.ElementType }[] = [
   { id: "wellness", label: "Wellness Plans", icon: HeartPulse },
   { id: "messaging", label: "Messaging", icon: MessageSquare },
   { id: "booking", label: "Online Booking", icon: Globe },
+  { id: "receptionist", label: "AI Receptionist", icon: PhoneCall },
   { id: "billing", label: "Plan & Billing", icon: CreditCard },
 ];
 
@@ -461,6 +465,13 @@ function SettingsPageInner() {
           {activeTab === "wellness" && <WellnessPlansTab />}
           {activeTab === "messaging" && <MessagingTab />}
           {activeTab === "booking" && <BookingTab />}
+          {activeTab === "receptionist" && (
+            <div className="flex max-w-2xl flex-col items-start gap-4 rounded-lg border border-border bg-card p-6">
+              <h3 className="font-heading text-lg font-semibold">AI Receptionist</h3>
+              <p className="text-sm text-muted-foreground">Configure how the receptionist answers your practice&apos;s calls, what it can say, and where it transfers callers. Review messages and appointment requests in the same workspace.</p>
+              <Button asChild><Link href="/receptionist">Open receptionist</Link></Button>
+            </div>
+          )}
           {activeTab === "billing" && <BillingTab />}
         </div>
       </div>

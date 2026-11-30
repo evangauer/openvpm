@@ -405,7 +405,7 @@ Hosted Stripe setup uses monthly and annual recurring per-location prices in `ST
 
 For hosted deployment details, see [docs/hosted-cloud-production.md](docs/hosted-cloud-production.md).
 
-For self-hosted clinic integrations, follow [Stripe payment setup](docs/help/self-hosted-payments.md) and [SMS setup](docs/help/self-hosted-sms.md). For a practice owner handling care and checkout alone, see [Run a solo practice](https://docs.openvpm.com/guides/run-a-solo-practice).
+For self-hosted clinic integrations, follow [Stripe payment setup](docs/help/self-hosted-payments.md), [SMS setup](docs/help/self-hosted-sms.md), and [AI receptionist setup](docs/help/ai-receptionist.md). The optional receptionist connects Grok SIP calls to a practice-scoped call inbox; it requires a persistent voice service and configured phone account. For a practice owner handling care and checkout alone, see [Run a solo practice](https://docs.openvpm.com/guides/run-a-solo-practice).
 
 ## Why Open Source Matters for Veterinary Medicine
 

@@ -1,6 +1,7 @@
 import { offlineFieldRouter } from "./offline-field";
 import { labReportsRouter } from "./lab-reports";
 import { createRouter } from "../trpc";
+import { receptionistRouter } from "./receptionist";
 import { authRouter } from "./auth";
 import { clientsRouter } from "./clients";
 import { patientsRouter } from "./patients";
@@ -42,6 +43,7 @@ import { migrationArchiveRouter } from "./migration-archive";
 import { visitTreatmentPlansRouter } from "./visit-treatment-plans";
 
 export const appRouter = createRouter({
+  receptionist: receptionistRouter,
   auth: authRouter,
   clients: clientsRouter,
   patients: patientsRouter,
