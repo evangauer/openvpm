@@ -3,8 +3,11 @@ import {
   BUILD_PRACTICE_PROFILES,
   BUILD_PRACTICE_TYPES,
   BUILD_SERVICE_MAX,
+  BUILD_SCENES,
   buildDraftSchema,
   buildFirstGoal,
+  buildSavedStateSchema,
+  buildSceneFor,
   builderPercent,
   inBuilderArm,
 } from "@/lib/build/catalog";
@@ -55,6 +58,41 @@ describe("build catalog", () => {
     expect(buildFirstGoal("shepherd")).toBe("import_records");
     expect(buildFirstGoal("paper")).toBe("run_visit");
     expect(buildFirstGoal("other")).toBe("run_visit");
+    // The walkthrough no longer asks; setup offers the import instead.
+    expect(buildFirstGoal(undefined)).toBe("run_visit");
+  });
+
+  it("accepts drafts that do not name a current system", () => {
+    const draft = {
+      practiceType: "companion",
+      brandColor: "#2563eb",
+      services: [{ name: "Wellness Exam", price: 65 }],
+    };
+    expect(buildDraftSchema.safeParse(draft).success).toBe(true);
+    expect(
+      buildSavedStateSchema.safeParse({
+        ...draft,
+        clinicName: "",
+        services: [{ name: "Wellness Exam", price: 65, on: true }],
+      }).success,
+    ).toBe(true);
+  });
+
+  it("maps scenes from the earlier walkthrough onto the current ones", () => {
+    for (const scene of BUILD_SCENES) expect(buildSceneFor(scene)).toBe(scene);
+    expect(buildSceneFor("practice")).toBe("welcome");
+    expect(buildSceneFor("services")).toBe("brand");
+    for (const scene of ["book", "remind", "visit", "paid", "records"]) {
+      expect(buildSceneFor(scene)).toBe("story");
+    }
+    // Older browser drafts kept a position in the nine-step order.
+    expect(buildSceneFor(0)).toBe("welcome");
+    expect(buildSceneFor(1)).toBe("brand");
+    expect(buildSceneFor(5)).toBe("story");
+    expect(buildSceneFor(8)).toBe("gate");
+    for (const unknown of ["nowhere", "toString", 9, -1, 1.5, null, undefined]) {
+      expect(buildSceneFor(unknown)).toBeNull();
+    }
   });
 
   it("splits visitors independently of the preview experiment", () => {

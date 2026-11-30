@@ -4,8 +4,8 @@ import { db } from "@openpims/db/client";
 import { billingEnforced } from "@/lib/billing/plans";
 import {
   BUILD_SAVE_DISCLOSURE_VERSION,
-  BUILD_SCENES,
   buildSavedStateSchema,
+  buildSceneFor,
 } from "@/lib/build/catalog";
 import { saveBuildProgress } from "@/lib/build/progress";
 import { normalizeLeadEmail } from "@/lib/growth/leads";
@@ -27,7 +27,18 @@ const saveSchema = z
   .object({
     email: z.string().trim().toLowerCase().email().max(255),
     anonymousId: z.string().guid().optional(),
-    scene: z.enum(BUILD_SCENES),
+    // A tab opened before a release may still send an earlier scene id.
+    scene: z
+      .string()
+      .max(32)
+      .transform((value, ctx) => {
+        const scene = buildSceneFor(value);
+        if (!scene) {
+          ctx.addIssue({ code: "custom", message: "Unknown scene" });
+          return z.NEVER;
+        }
+        return scene;
+      }),
     state: buildSavedStateSchema,
     disclosureVersion: z.literal(BUILD_SAVE_DISCLOSURE_VERSION),
   })

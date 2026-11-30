@@ -118,7 +118,8 @@ describe("/api/funnel-event", () => {
           name: "build_scene_completed",
           path: "/start",
           props: {
-            scene: "records",
+            scene: "story",
+            chapter: "visit",
             system: "shepherd",
             model: "mobile",
             ms: 12_345,
@@ -134,7 +135,8 @@ describe("/api/funnel-event", () => {
       expect.objectContaining({
         eventName: "build_scene_completed",
         metadata: {
-          scene: "records",
+          scene: "story",
+          chapter: "visit",
           system: "shepherd",
           model: "mobile",
           ms: 12_345,
@@ -151,6 +153,7 @@ describe("/api/funnel-event", () => {
           name: "build_scene_viewed",
           props: {
             scene: "not-a-scene",
+            chapter: "not-a-chapter",
             system: "made-up",
             ms: -5,
             services: 1.5,
