@@ -72,15 +72,15 @@ export default async function ClinicFitPage({
     <div className="min-h-screen bg-slate-50 text-slate-950">
       <header className="border-b border-slate-200 bg-white">
         <div className="mx-auto flex max-w-6xl items-center justify-between gap-4 px-6 py-4">
-          <Link
-            href="/register"
+          <a
+            href="https://openvpm.com"
             className="inline-flex items-center gap-2 font-semibold"
           >
             <span className="flex h-9 w-9 items-center justify-center rounded-lg bg-primary text-primary-foreground">
               <PawMark className="h-4 w-4" />
             </span>
             OpenVPM
-          </Link>
+          </a>
           <div className="flex items-center gap-2">
             <Button variant="ghost" size="sm" asChild>
               <Link href={clinicFitDemoUrl}>Open demo</Link>

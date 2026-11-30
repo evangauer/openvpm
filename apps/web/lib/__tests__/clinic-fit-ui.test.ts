@@ -20,6 +20,9 @@ describe("public clinic fit guidance", () => {
     expect(page).toContain("await searchParams");
     expect(page.match(/href={clinicFitSignupUrl}/g)).toHaveLength(3);
     expect(page.match(/href={clinicFitDemoUrl}/g)).toHaveLength(2);
+    // The logo returns visitors to the public homepage, not account signup.
+    expect(page).toContain('href="https://openvpm.com"');
+    expect(page).not.toContain('href="/register"');
   });
 
   it("keeps the fit check public without adding friction to signup", () => {
