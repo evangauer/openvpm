@@ -16,7 +16,7 @@ type PortalThemeStyle = CSSProperties & {
 export function PortalShell({ children }: { children: ReactNode }) {
   const pathname = usePathname();
   const [signingOut, setSigningOut] = useState(false);
-  const isAccessExchange = pathname.startsWith("/portal/access/");
+  const isAccessExchange = pathname.startsWith("/portal/access/") || pathname === "/portal/help";
   const client = trpc.portal.getClient.useQuery(
     {},
     {
@@ -25,7 +25,7 @@ export function PortalShell({ children }: { children: ReactNode }) {
       staleTime: 5 * 60 * 1000,
     },
   );
-  const practice = client.data?.practice;
+  const practice = isAccessExchange ? undefined : client.data?.practice;
   const brandHsl = hexToHslString(
     practice?.brandColor ?? DEFAULT_PORTAL_BRAND_COLOR,
   );
@@ -78,7 +78,7 @@ export function PortalShell({ children }: { children: ReactNode }) {
               <p className="text-sm font-medium text-primary">Pet Portal</p>
             </div>
           </div>
-          {client.data ? (
+          {!isAccessExchange && client.data ? (
             <button
               type="button"
               onClick={signOut}
