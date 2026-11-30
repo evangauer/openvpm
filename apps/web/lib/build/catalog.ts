@@ -1,3 +1,4 @@
+import { workspaceToolNextPath } from "@/lib/auth-redirect";
 /**
  * Content for "Build your clinic": the guided, pre-checkout walkthrough a new
  * hosted clinic takes before the card gate. Client-safe and data-only so the
@@ -314,6 +315,7 @@ export const BUILD_SAVE_DISCLOSURE_TEXT =
 /** The walkthrough's own state, as saved and restored. */
 export const buildSavedStateSchema = z
   .object({
+    next: z.string().max(2_048).transform(workspaceToolNextPath).optional(),
     practiceType: z.enum(BUILD_PRACTICE_TYPES),
     currentSystem: z.enum(BUILD_SYSTEMS),
     clinicName: z.string().trim().max(120),

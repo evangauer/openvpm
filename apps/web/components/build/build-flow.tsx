@@ -12,6 +12,7 @@ import {
   type RefObject,
 } from "react";
 import Link from "next/link";
+import { workspaceToolNextPath } from "@/lib/auth-redirect";
 import { useSearchParams } from "next/navigation";
 import { AnimatePresence, motion, MotionConfig } from "motion/react";
 import {
@@ -260,7 +261,7 @@ function restore(): {
     }
     const scene = Number(saved.scene);
     return {
-      state: { ...state, logo },
+      state: { ...state, next: workspaceToolNextPath(state.next), logo },
       cadence: saved.cadence === "year" ? "year" : "month",
       scene:
         Number.isInteger(scene) && scene >= 0 && scene < BUILD_SCENES.length
@@ -280,6 +281,7 @@ function canContinue(scene: BuildScene, draft: BuildState): boolean {
 
 function toSavedState(state: BuildState): BuildSavedState {
   return {
+    ...(workspaceToolNextPath(state.next) ? { next: workspaceToolNextPath(state.next) } : {}),
     practiceType: state.practiceType,
     currentSystem: state.currentSystem,
     clinicName: state.clinicName.trim(),
@@ -345,13 +347,15 @@ export function BuildFlow({
   annualPriceUsd: number | null;
 }) {
   const searchParams = useSearchParams();
+  const requestedNext = workspaceToolNextPath(searchParams.get("next"));
   const acquisition = useMemo(
     () => acquisitionFromSearchParams(searchParams),
     // Attribution is a snapshot of the landing URL.
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [],
   );
-  const [draft, setDraft] = useState<BuildState>(INITIAL_STATE);
+  const [draft, setDraft] = useState<BuildState>({ ...INITIAL_STATE, next: requestedNext });
+  const nextPath = requestedNext ?? workspaceToolNextPath(draft.next);
   const [index, setIndex] = useState(0);
   const [restored, setRestored] = useState(false);
   const [cadence, setCadence] = useState<BillingCadence>("month");
@@ -367,7 +371,7 @@ export function BuildFlow({
   useEffect(() => {
     const saved = restore();
     if (saved) {
-      setDraft(saved.state);
+      setDraft({ ...saved.state, next: requestedNext ?? saved.state.next });
       setIndex(saved.scene);
       setCadence(saved.cadence);
     }
@@ -398,7 +402,7 @@ export function BuildFlow({
       })
       .then((body: { state?: BuildSavedState; scene?: BuildScene } | null) => {
         if (body?.state) {
-          setDraft((prev) => ({ ...prev, ...body.state, logo: prev.logo }));
+          setDraft((prev) => ({ ...prev, ...body.state, next: requestedNext ?? workspaceToolNextPath(body.state?.next), logo: prev.logo }));
           const at = BUILD_SCENES.indexOf(body.scene ?? "practice");
           setIndex(at >= 0 ? at : 0);
         }
@@ -604,6 +608,7 @@ export function BuildFlow({
               {isGate ? (
                 <GateForm
                   draft={draft}
+                  nextPath={nextPath}
                   defaultEmail={savedEmail ?? ""}
                   trialDays={trialDays}
                   monthlyPriceUsd={monthlyPriceUsd}
@@ -631,7 +636,7 @@ export function BuildFlow({
             </button>
           ) : (
             <Link
-              href="/login"
+              href={nextPath ? `/login?next=${encodeURIComponent(nextPath)}` : "/login"}
               className="text-sm text-slate-500 hover:text-slate-800"
             >
               Already have an account? Sign in
@@ -828,6 +833,7 @@ function PlanOption({
 
 function GateForm({
   draft,
+  nextPath,
   defaultEmail,
   trialDays,
   monthlyPriceUsd,
@@ -837,6 +843,7 @@ function GateForm({
   setCadence,
 }: {
   draft: BuildState;
+  nextPath?: string;
   defaultEmail: string;
   trialDays: number;
   monthlyPriceUsd: number;
@@ -924,6 +931,7 @@ function GateForm({
       ),
       build,
       billingCadence: annual ? "year" : "month",
+      next: nextPath,
     });
   };
 

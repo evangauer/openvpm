@@ -7,6 +7,8 @@ import { PawMark } from "@/components/brand/paw-mark";
 import { trpc } from "@/lib/trpc";
 import { hexToHslString, initials } from "@/lib/utils";
 import { DEFAULT_PORTAL_BRAND_COLOR } from "@/lib/portal/branding";
+import { confirmDiscardGuardedChanges, leaveGuardedPage } from "@/lib/use-unsaved-changes-guard";
+import { toast } from "sonner";
 
 type PortalThemeStyle = CSSProperties & {
   "--primary"?: string;
@@ -16,7 +18,7 @@ type PortalThemeStyle = CSSProperties & {
 export function PortalShell({ children }: { children: ReactNode }) {
   const pathname = usePathname();
   const [signingOut, setSigningOut] = useState(false);
-  const isAccessExchange = pathname.startsWith("/portal/access/");
+  const isAccessExchange = pathname.startsWith("/portal/access/") || pathname === "/portal/help";
   const client = trpc.portal.getClient.useQuery(
     {},
     {
@@ -25,7 +27,7 @@ export function PortalShell({ children }: { children: ReactNode }) {
       staleTime: 5 * 60 * 1000,
     },
   );
-  const practice = client.data?.practice;
+  const practice = isAccessExchange ? undefined : client.data?.practice;
   const brandHsl = hexToHslString(
     practice?.brandColor ?? DEFAULT_PORTAL_BRAND_COLOR,
   );
@@ -35,12 +37,16 @@ export function PortalShell({ children }: { children: ReactNode }) {
   const practiceName = practice?.name ?? "OpenVPM";
 
   async function signOut() {
-    if (signingOut) return;
+    if (signingOut || !confirmDiscardGuardedChanges("Discard your unsaved changes and sign out of the portal?")) return;
     setSigningOut(true);
     try {
-      await fetch("/api/portal/session", { method: "DELETE" });
-    } finally {
-      window.location.replace("/");
+      const response = await fetch("/api/portal/session", { method: "DELETE" });
+      if (!response.ok) throw Error("Unable to sign out. Please try again.");
+      window.dispatchEvent(new Event("openvpm:portal-signed-out"));
+      leaveGuardedPage("/", { replace: true });
+    } catch {
+      toast.error("Unable to sign out. Please try again.");
+      setSigningOut(false);
     }
   }
 
@@ -78,12 +84,12 @@ export function PortalShell({ children }: { children: ReactNode }) {
               <p className="text-sm font-medium text-primary">Pet Portal</p>
             </div>
           </div>
-          {client.data ? (
+          {!isAccessExchange && client.data ? (
             <button
               type="button"
               onClick={signOut}
               disabled={signingOut}
-              className="shrink-0 text-sm font-medium text-gray-500 hover:text-gray-800 disabled:opacity-60"
+              className="min-h-11 shrink-0 px-1 text-sm font-medium text-gray-500 hover:text-gray-800 disabled:opacity-60"
             >
               {signingOut ? "Signing out…" : "Sign out"}
             </button>

@@ -1,3 +1,4 @@
+import { bookingIntakeSubmissions, ownerRequests, ownerDocumentShares } from "@openpims/db";
 import { z } from "zod";
 import {
   eq,
@@ -268,6 +269,9 @@ function mergeIdentitySnapshot(patient: MergePatientIdentity) {
 }
 
 type MergeBlockerCounts = {
+  bookingIntake: number;
+  ownerRequests: number;
+  ownerDocumentShares: number;
   differentClient: number;
   sourceHasIncomingAliases: number;
   sourceWasPreviouslyMerged: number;
@@ -319,7 +323,10 @@ function retainedPatientHistoryPredicate(
   patientId: string,
 ) {
   return sql<boolean>`
-    exists (
+    exists (select 1 from ${ownerDocumentShares} where ${ownerDocumentShares.practiceId} = ${practiceId} and ${ownerDocumentShares.patientId} = ${patientId})
+    or exists (select 1 from ${bookingIntakeSubmissions} where ${bookingIntakeSubmissions.practiceId} = ${practiceId} and ${bookingIntakeSubmissions.patientId} = ${patientId})
+    or exists (select 1 from ${ownerRequests} where ${ownerRequests.practiceId} = ${practiceId} and ${ownerRequests.patientId} = ${patientId})
+    or exists (
       select 1
       from ${prescriptionEvents}
       where ${prescriptionEvents.practiceId} = ${practiceId}
@@ -353,7 +360,8 @@ function immutableMergeHistoryPredicate(
   patientId: string | SQLWrapper,
 ) {
   return sql<boolean>`
-    exists (select 1 from ${patientWeights} where ${patientWeights.patientId} = ${patientId})
+    exists (select 1 from ${ownerDocumentShares} where ${ownerDocumentShares.practiceId} = ${practiceId} and ${ownerDocumentShares.patientId} = ${patientId})
+    or exists (select 1 from ${patientWeights} where ${patientWeights.patientId} = ${patientId})
     or exists (select 1 from ${patientAllergies} where ${patientAllergies.patientId} = ${patientId})
     or exists (select 1 from ${soapNotes} where ${soapNotes.practiceId} = ${practiceId} and ${soapNotes.patientId} = ${patientId})
     or exists (select 1 from ${vaccinationRecords} where ${vaccinationRecords.practiceId} = ${practiceId} and ${vaccinationRecords.patientId} = ${patientId})
@@ -423,6 +431,7 @@ function mergeReasons(counts: MergeBlockerCounts): string[] {
   }
 
   const immutableTotal =
+    counts.bookingIntake + counts.ownerRequests + counts.ownerDocumentShares +
     counts.weights +
     counts.allergies +
     counts.soapNotes +
@@ -497,6 +506,9 @@ async function analyzePatientMerge(
 
   const [row] = await db
     .select({
+      ownerDocumentShares: sql<number>`(select count(*)::int from ${ownerDocumentShares} where ${ownerDocumentShares.practiceId} = ${practiceId} and ${ownerDocumentShares.patientId} = ${mergeId})`,
+      ownerRequests: sql<number>`(select count(*)::int from ${ownerRequests} where ${ownerRequests.practiceId} = ${practiceId} and ${ownerRequests.patientId} = ${mergeId})`,
+      bookingIntake: sql<number>`(select count(*)::int from ${bookingIntakeSubmissions} where ${bookingIntakeSubmissions.practiceId} = ${practiceId} and ${bookingIntakeSubmissions.patientId} = ${mergeId})`,
       sourceHasIncomingAliases: sql<number>`(
         select count(*)::int from ${patientMergeEvents}
         where ${patientMergeEvents.practiceId} = ${practiceId}
@@ -622,6 +634,9 @@ async function analyzePatientMerge(
     });
   }
   const blockerCounts: MergeBlockerCounts = {
+    bookingIntake: countValue(row.bookingIntake),
+    ownerRequests: countValue(row.ownerRequests),
+    ownerDocumentShares: countValue(row.ownerDocumentShares),
     differentClient: keepPatient.clientId === mergePatient.clientId ? 0 : 1,
     sourceHasIncomingAliases: countValue(row.sourceHasIncomingAliases),
     sourceWasPreviouslyMerged: countValue(row.sourceWasPreviouslyMerged),
@@ -1269,7 +1284,7 @@ export const patientsRouter = createRouter({
           throw new TRPCError({
             code: "PRECONDITION_FAILED",
             message:
-              "This patient has retained clinical or prescription history and cannot be deleted. Mark the patient inactive or deceased instead.",
+              "This patient has retained clinical, prescription, or owner-request history and cannot be deleted. Mark the patient inactive or deceased instead.",
           });
         }
 

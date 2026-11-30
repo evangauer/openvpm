@@ -22,6 +22,8 @@ const nextConfig = {
         headers: securityHeaders,
       },
       { source: "/capture/:path*", headers: capabilityHeaders },
+      { source: "/portal/:path*", headers: capabilityHeaders },
+      { source: "/api/portal/:path*", headers: capabilityHeaders },
       { source: "/scribe-capture/:path*", headers: capabilityHeaders },
       { source: "/sign/:path*", headers: capabilityHeaders },
       { source: "/treatment-plan/:path*", headers: capabilityHeaders },

@@ -489,7 +489,7 @@ describe("portal messages", () => {
     });
 
     await expect(
-      callerWithDb(db).markMessagesRead({ token: TOKEN })
+      callerWithDb(db).markMessagesRead({ token: TOKEN, messageIds: [MESSAGE_ID] })
     ).resolves.toEqual({
       success: true,
       updated: 1,

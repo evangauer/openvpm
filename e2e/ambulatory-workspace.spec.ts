@@ -245,7 +245,7 @@ test("runs the synthetic patient-chart to field-closeout flow", async ({
     .getByRole("row")
     .filter({ has: page.getByRole("cell", { name: "Maple", exact: true }) })
     .first()
-    .getByTitle("Mark as Sent", { exact: true })
+    .getByTitle("Issue to portal", { exact: true })
     .click();
   await page
     .getByRole("button", { name: "Record Payment", exact: true })

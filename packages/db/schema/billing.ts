@@ -24,6 +24,7 @@ import { patients } from "./patients";
 import { appointments } from "./scheduling";
 import { users } from "./users";
 import { prescriptions } from "./prescriptions";
+import { estimateProposalRevisions, estimateProposalDecisions } from "./estimate-proposals";
 
 export const invoiceStatusEnum = pgEnum("invoice_status", [
   "draft",
@@ -176,6 +177,8 @@ export const invoices = pgTable(
       .default("0"),
     dueDate: date("due_date"),
     isEstimate: boolean("is_estimate").notNull().default(false),
+    acceptedEstimateRevisionId: uuid("accepted_estimate_revision_id").references(():AnyPgColumn=>estimateProposalRevisions.id),
+    acceptedEstimateDecisionId: uuid("accepted_estimate_decision_id").references(():AnyPgColumn=>estimateProposalDecisions.id),
   },
   (table) => ({
     practiceIdx: index("invoices_practice_idx").on(

@@ -92,7 +92,7 @@ export default function ClientDetailPage() {
   const utils = trpc.useUtils();
   const { data: session } = useSession();
   const [confirmRotatePortal, setConfirmRotatePortal] = useState(false);
-  const [issuedPortalToken, setIssuedPortalToken] = useState<string | null>(
+  const [issuedPortalLink, setIssuedPortalLink] = useState<{ id: string; accessToken: string; recoveryContext: string } | null>(
     null,
   );
   const canManageClientDetails = canManageClientDetailsRole(
@@ -108,7 +108,7 @@ export default function ClientDetailPage() {
   );
   const rotatePortalToken = trpc.clients.rotatePortalAccessToken.useMutation({
     onSuccess: (result) => {
-      setIssuedPortalToken(result.accessToken);
+      setIssuedPortalLink(result);
       utils.clients.getById.invalidate({ id: params.id });
       setConfirmRotatePortal(false);
       toast.success("One-time portal link created");
@@ -143,8 +143,8 @@ export default function ClientDetailPage() {
   const address = [client.address, client.city, client.state, client.zip]
     .filter(Boolean)
     .join(", ");
-  const portalPath = issuedPortalToken
-    ? `/portal/access/${issuedPortalToken}`
+  const portalPath = issuedPortalLink?.id === params.id
+    ? `/portal/access/${issuedPortalLink.accessToken}?clinic=${encodeURIComponent(issuedPortalLink.recoveryContext)}`
     : null;
 
   const copyPortalLink = async () => {

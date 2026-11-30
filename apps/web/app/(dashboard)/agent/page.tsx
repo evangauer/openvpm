@@ -16,6 +16,27 @@ import {
 } from "lucide-react";
 import { trpc } from "@/lib/trpc";
 import { cn } from "@/lib/utils";
+import { AgentMarkdown } from "@/components/common/agent-markdown";
+import { AgentObservations } from "@/components/common/agent-observations";
+import {
+  projectAgentObservations,
+  type AgentObservation,
+} from "@/lib/agent/observations";
+import {
+  EMPTY_AGENT_CONTEXT,
+  AGENT_HISTORY_MESSAGE_MAX_LENGTH,
+  type AgentConversationContext,
+  type AgentEntity,
+} from "@/lib/agent/context";
+import {
+  AGENT_CONVERSATION_CLEARED,
+  AGENT_ABSOLUTE_MS,
+  AGENT_IDLE_MS,
+  clearAgentConversation,
+  readAgentConversation,
+  writeAgentConversation,
+} from "@/lib/agent/conversation";
+import { useUnsavedChangesGuard } from "@/lib/use-unsaved-changes-guard";
 import { Button } from "@/components/ui/button";
 import { EmptyState } from "@/components/common/empty-state";
 import {
@@ -34,13 +55,19 @@ const SUGGESTIONS = [
   "Pull a clinical summary for the next patient checked in.",
 ];
 
-type ToolCall = { name: string; input: unknown; error?: string | null };
+type ToolCall = {
+  name: string;
+  input: unknown;
+  result?: unknown;
+  error?: string | null;
+};
 type ChatMessage = {
   id: number;
   role: "user" | "assistant";
   content: string;
   toolCalls?: ToolCall[];
   isError?: boolean;
+  observations?: AgentObservation[];
 };
 
 function canRunAgentRole(role?: string | null): boolean {
@@ -78,13 +105,44 @@ export default function AgentPage() {
     );
   }
 
-  return <AgentRunner isAdmin={session?.user?.role === "admin"} />;
+  return (
+    <AgentRunner
+      key={`${session?.user?.id}:${session?.user?.practiceId}:${session?.user?.sessionVersion}:${session?.user?.agentSessionId}`}
+      isAdmin={session?.user?.role === "admin"}
+    />
+  );
 }
 
 function AgentRunner({ isAdmin }: { isAdmin: boolean }) {
   const router = useRouter();
+  const { data: currentSession } = useSession();
+  const currentUser = currentSession?.user;
+  const expectedScope = currentUser?.agentSessionId
+    ? `${currentUser.practiceId}:${currentUser.id}:${currentUser.sessionVersion ?? 0}:${currentUser.agentSessionId}`
+    : null;
   const status = trpc.agent.status.useQuery();
   const run = trpc.agent.run.useMutation();
+  const resume = trpc.agent.resume.useQuery(
+    { sessionId: currentUser?.agentSessionId ?? null },
+    {
+      staleTime: 0,
+      gcTime: 0,
+      refetchOnMount: "always",
+      refetchOnWindowFocus: true,
+    },
+  );
+  const [conversationContext, setConversationContext] =
+    useState<AgentConversationContext>(EMPTY_AGENT_CONTEXT);
+  const [entities, setEntities] = useState<AgentEntity[]>([]);
+  const [restored, setRestored] = useState(false);
+  const [recoveryNotice, setRecoveryNotice] = useState("");
+  const [storageAvailable, setStorageAvailable] = useState(true);
+  const timestamps = useRef({
+    createdAt: Date.now(),
+    lastActivityAt: Date.now(),
+  });
+  const generation = useRef(0);
+  const activeScope = useRef<string | null>(null);
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [instruction, setInstruction] = useState("");
   const [allowWrites, setAllowWrites] = useState(false);
@@ -93,18 +151,158 @@ function AgentRunner({ isAdmin }: { isAdmin: boolean }) {
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const prefilled = useRef(false);
 
+  function clearConversation(notice = "Conversation cleared.") {
+    generation.current += 1;
+    try {
+      clearAgentConversation(window.sessionStorage);
+    } catch {
+      /* Storage unavailable. */
+    }
+    timestamps.current = { createdAt: Date.now(), lastActivityAt: Date.now() };
+    setMessages([]);
+    setInstruction("");
+    setEntities([]);
+    setConversationContext(EMPTY_AGENT_CONTEXT);
+    setAllowWrites(false);
+    setRecoveryNotice(notice);
+  }
+  function activity() {
+    timestamps.current.lastActivityAt = Date.now();
+  }
+
+  useEffect(() => {
+    const externalClear = () => {
+      clearConversation(
+        "Conversation cleared for sign out or an access change.",
+      );
+      activeScope.current = null;
+      setRestored(false);
+    };
+    window.addEventListener(AGENT_CONVERSATION_CLEARED, externalClear);
+    return () =>
+      window.removeEventListener(AGENT_CONVERSATION_CLEARED, externalClear);
+  }, []);
+
+  useEffect(() => {
+    if (!resume.data || resume.isFetching) return;
+    const scope = resume.data.scope;
+    if (scope !== expectedScope) {
+      clearConversation(
+        "Session changed. Verify access before restoring a conversation.",
+      );
+      setRestored(false);
+      return;
+    }
+    if (restored && activeScope.current === scope) return;
+    if (restored) clearConversation("Session changed. Conversation cleared.");
+    activeScope.current = scope;
+    try {
+      const saved = readAgentConversation(window.sessionStorage, scope);
+      if (saved) {
+        timestamps.current = {
+          createdAt: saved.createdAt,
+          lastActivityAt: saved.lastActivityAt,
+        };
+        setMessages(saved.messages);
+        setInstruction(saved.draft);
+        // Historical replies remain visible; current patient choices must be refreshed from the server before any new write.
+        setEntities([]);
+        setConversationContext({ ...saved.context, selectedPatientId: null });
+        idRef.current = Math.max(0, ...saved.messages.map((m) => m.id));
+        setRecoveryNotice(
+          saved.interrupted
+            ? "An earlier run was interrupted. Check the chart before repeating any write; it may already have completed."
+            : "Conversation restored for this login. Clinical facts in earlier replies may have changed; ask to refresh them.",
+        );
+      }
+    } catch {
+      setStorageAvailable(false);
+    }
+    setAllowWrites(false);
+    setRestored(true);
+  }, [resume.data, resume.isFetching, restored, expectedScope]);
+
+  useEffect(() => {
+    if (!resume.error) return;
+    clearConversation(
+      "Conversation cleared because access could not be verified.",
+    );
+    setRestored(false);
+  }, [resume.error]);
+
+  useEffect(() => {
+    if (!restored || !activeScope.current) return;
+    try {
+      setStorageAvailable(
+        writeAgentConversation(window.sessionStorage, {
+          version: 1,
+          scope: activeScope.current,
+          ...timestamps.current,
+          messages: messages
+            .slice(-20)
+            .map(({ id, role, content, isError, observations }) => ({
+              id,
+              role,
+              content: content.slice(0, AGENT_HISTORY_MESSAGE_MAX_LENGTH),
+              isError,
+              observations,
+            })),
+          draft: instruction,
+          context: conversationContext,
+          entities,
+          interrupted: run.isPending,
+        }),
+      );
+    } catch {
+      setStorageAvailable(false);
+    }
+  }, [
+    messages,
+    instruction,
+    conversationContext,
+    entities,
+    restored,
+    run.isPending,
+  ]);
+
+  useEffect(() => {
+    const timer = window.setInterval(() => {
+      if (
+        Date.now() - timestamps.current.lastActivityAt >= AGENT_IDLE_MS ||
+        Date.now() - timestamps.current.createdAt >= AGENT_ABSOLUTE_MS
+      ) {
+        clearConversation(
+          "Conversation expired and was cleared from this tab.",
+        );
+      }
+    }, 15_000);
+    return () => {
+      window.clearInterval(timer);
+      generation.current += 1;
+    };
+  }, []);
+  useUnsavedChangesGuard(
+    run.isPending ||
+      ((!storageAvailable || !resume.data?.scope) &&
+        (messages.length > 0 || instruction.length > 0)),
+    run.isPending
+      ? "An Agent run is still in progress. Leaving can lose its result. Check the chart before repeating a write."
+      : "Conversation recovery is unavailable. Leave and discard this conversation?",
+  );
+
   // One-shot ?ask= prefill (guides deep-link here with a ready question).
   // The param is stripped right away so a refresh will not re-fill.
   useEffect(() => {
-    if (prefilled.current || typeof window === "undefined") return;
+    if (!restored || prefilled.current || typeof window === "undefined") return;
     prefilled.current = true;
     const ask = new URLSearchParams(window.location.search).get("ask");
     if (ask?.trim()) {
+      activity();
       setInstruction(ask.trim().slice(0, AGENT_INSTRUCTION_MAX_LENGTH));
       router.replace("/agent");
       textareaRef.current?.focus();
     }
-  }, [router]);
+  }, [router, restored]);
 
   const statusMissing = !status.isLoading && !status.error && !status.data;
   const verifiedAgentStatus =
@@ -118,7 +316,11 @@ function AgentRunner({ isAdmin }: { isAdmin: boolean }) {
   const instructionInvalid =
     instruction.length > 0 && !isAgentInstructionValid(instruction);
   const submitDisabled =
-    !canRun || !isAgentInstructionValid(instruction) || run.isPending;
+    !canRun ||
+    !isAgentInstructionValid(instruction) ||
+    run.isPending ||
+    !restored ||
+    Boolean(resume.error);
   const hasConversation = messages.length > 0;
   const lastReplyId = [...messages]
     .reverse()
@@ -155,12 +357,18 @@ function AgentRunner({ isAdmin }: { isAdmin: boolean }) {
 
   function submit() {
     if (submitDisabled) return;
+    activity();
+    const runGeneration = generation.current;
     const text = instruction.trim();
     // Send a trailing window of the conversation for multi-turn context.
     const history = messages
       .filter((m) => !m.isError)
       .slice(-12)
-      .map((m) => ({ role: m.role, content: m.content }));
+      .filter((m) => m.content.trim())
+      .map((m) => ({
+        role: m.role,
+        content: m.content.slice(0, AGENT_HISTORY_MESSAGE_MAX_LENGTH),
+      }));
     const writes = allowWrites;
     setMessages((prev) => [
       ...prev,
@@ -172,10 +380,15 @@ function AgentRunner({ isAdmin }: { isAdmin: boolean }) {
       {
         instruction: text,
         allowWrites: writes,
+        conversationContext,
         history: history.length > 0 ? history : undefined,
       },
       {
         onSuccess: (data) => {
+          if (generation.current !== runGeneration) return;
+          activity();
+          setConversationContext(data.context);
+          setEntities(data.entities);
           setMessages((prev) => [
             ...prev,
             {
@@ -183,10 +396,13 @@ function AgentRunner({ isAdmin }: { isAdmin: boolean }) {
               role: "assistant",
               content: data.text,
               toolCalls: data.toolCalls,
+              observations: projectAgentObservations(data.toolCalls),
             },
           ]);
         },
         onError: (err) => {
+          if (generation.current !== runGeneration) return;
+          activity();
           setMessages((prev) => [
             ...prev,
             {
@@ -203,6 +419,7 @@ function AgentRunner({ isAdmin }: { isAdmin: boolean }) {
   }
 
   function pickSuggestion(text: string) {
+    activity();
     setInstruction(text);
     textareaRef.current?.focus();
   }
@@ -317,12 +534,123 @@ function AgentRunner({ isAdmin }: { isAdmin: boolean }) {
       </div>
 
       {statusBanner}
+      <div className="mb-3 space-y-2 text-xs text-muted-foreground">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <details className="max-w-full">
+            <summary className="min-h-11 cursor-pointer py-3">
+              Conversation recovery
+            </summary>
+            <p>
+              Recoverable in this tab for 30 minutes of inactivity (4 hours
+              maximum). Cleared on sign out. This browser stores only the
+              bounded conversation and displayed sources, not full chart
+              results.
+            </p>
+          </details>
+          <Button
+            variant="outline"
+            size="sm"
+            className="min-h-11"
+            onClick={() => {
+              if (
+                window.confirm(
+                  run.isPending
+                    ? "Clear this conversation? The in-progress run may still complete; check the chart before repeating it."
+                    : "Clear this conversation and draft?",
+                )
+              )
+                clearConversation();
+            }}
+          >
+            Clear conversation
+          </Button>
+        </div>
+        {recoveryNotice && <p role="status">{recoveryNotice}</p>}
+        {!storageAvailable || (restored && !resume.data?.scope) ? (
+          <p role="status">
+            Recovery is unavailable for this login or browser. You will be
+            warned before leaving.
+          </p>
+        ) : null}
+        {resume.error ? (
+          <p role="alert">
+            Could not verify conversation access.{" "}
+            <button
+              className="underline min-h-11"
+              onClick={() => void resume.refetch()}
+            >
+              Retry access check
+            </button>
+          </p>
+        ) : null}
+        {restored &&
+        !resume.error &&
+        entities.some((entity) => entity.kind === "patient") ? (
+          <fieldset className="rounded-lg border p-2">
+            <legend className="px-1 font-medium">Patient for this run</legend>
+            <div className="flex max-h-40 flex-wrap gap-2 overflow-y-auto">
+              {entities
+                .filter((entity) => entity.kind === "patient")
+                .map((entity) => (
+                  <button
+                    key={entity.id}
+                    type="button"
+                    aria-pressed={
+                      conversationContext.selectedPatientId === entity.id
+                    }
+                    disabled={run.isPending}
+                    className={cn(
+                      "min-h-11 rounded-lg border px-3 py-2 text-left",
+                      conversationContext.selectedPatientId === entity.id &&
+                        "border-primary bg-primary/10 text-foreground",
+                    )}
+                    onClick={() => {
+                      activity();
+                      setAllowWrites(false);
+                      setConversationContext((prev) => ({
+                        ...prev,
+                        selectedPatientId: entity.id,
+                      }));
+                    }}
+                  >
+                    <span className="block font-medium">
+                      {entity.label} · {entity.species}
+                    </span>
+                    <span>{entity.ownerName}</span>
+                  </button>
+                ))}
+              {conversationContext.selectedPatientId && (
+                <button
+                  className="min-h-11 underline"
+                  disabled={run.isPending}
+                  onClick={() => {
+                    activity();
+                    setAllowWrites(false);
+                    setConversationContext((prev) => ({
+                      ...prev,
+                      selectedPatientId: null,
+                    }));
+                  }}
+                >
+                  Clear selection
+                </button>
+              )}
+            </div>
+          </fieldset>
+        ) : null}
+      </div>
 
       {/* Conversation */}
       <div ref={scrollRef} className="min-h-0 flex-1 overflow-y-auto">
-        {!hasConversation ? (
-          <div className="flex h-full flex-col items-center justify-center px-4 text-center">
-            <div className="flex h-12 w-12 items-center justify-center rounded-2xl bg-primary/10 text-primary">
+        {!restored || resume.error ? (
+          <p className="p-4 text-sm text-muted-foreground">
+            {resume.error
+              ? "Conversation hidden until access is verified."
+              : "Checking conversation access…"}
+          </p>
+        ) : !hasConversation ? (
+          <div className="flex min-h-full flex-col items-center justify-center px-4 py-4 text-center">
+            <div className="flex h-12 w-12 shrink-0 items-center justify-center rounded-2xl bg-primary/10 text-primary">
               <Sparkles className="h-6 w-6" />
             </div>
             <h2 className="mt-4 font-heading text-xl font-semibold">
@@ -373,6 +701,7 @@ function AgentRunner({ isAdmin }: { isAdmin: boolean }) {
             ref={textareaRef}
             value={instruction}
             onChange={(e) => {
+              activity();
               setInstruction(e.target.value);
               const el = e.target;
               el.style.height = "auto";
@@ -384,6 +713,7 @@ function AgentRunner({ isAdmin }: { isAdmin: boolean }) {
                 submit();
               }
             }}
+            aria-label="Message the Agent"
             rows={1}
             maxLength={AGENT_INSTRUCTION_MAX_LENGTH}
             aria-invalid={instructionInvalid || undefined}
@@ -403,8 +733,14 @@ function AgentRunner({ isAdmin }: { isAdmin: boolean }) {
                 type="checkbox"
                 checked={allowWrites}
                 onChange={(e) => setAllowWrites(e.target.checked)}
-                disabled={!canRun || run.isPending}
-                className="h-3.5 w-3.5 rounded border-border"
+                disabled={
+                  !canRun ||
+                  run.isPending ||
+                  !conversationContext.selectedPatientId ||
+                  !restored ||
+                  Boolean(resume.error)
+                }
+                className="h-4 w-3.5 rounded border-border"
               />
               Allow writes: appointments and patient vitals
             </label>
@@ -414,7 +750,7 @@ function AgentRunner({ isAdmin }: { isAdmin: boolean }) {
               onClick={submit}
               disabled={submitDisabled}
               aria-label="Send"
-              className="h-8 w-8 rounded-full"
+              className="h-11 w-11 shrink-0 rounded-full"
             >
               {run.isPending ? (
                 <Loader2 className="h-4 w-4 animate-spin" />
@@ -424,6 +760,12 @@ function AgentRunner({ isAdmin }: { isAdmin: boolean }) {
             </Button>
           </div>
         </div>
+        {!conversationContext.selectedPatientId ? (
+          <p className="mt-2 text-xs text-muted-foreground">
+            Ask to find a patient, then select the correct pet before enabling
+            writes.
+          </p>
+        ) : null}
         {allowWrites ? (
           <div className="mt-2 flex items-start gap-2 rounded-lg border border-amber-200 bg-amber-50 p-3 text-xs text-amber-900">
             <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
@@ -454,7 +796,16 @@ function MessageBubble({ message }: { message: ChatMessage }) {
               : "bg-muted text-foreground",
         )}
       >
-        <div className="whitespace-pre-wrap">{message.content}</div>
+        {isUser || message.isError ? (
+          <div className="whitespace-pre-wrap break-words [overflow-wrap:anywhere]">
+            {message.content}
+          </div>
+        ) : (
+          <AgentMarkdown text={message.content} />
+        )}
+        {message.observations?.map((observation, index) => (
+          <AgentObservations key={index} result={observation} />
+        ))}
 
         {message.toolCalls && message.toolCalls.length > 0 ? (
           <div className="mt-3 border-t border-border/60 pt-2">

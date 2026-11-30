@@ -562,6 +562,7 @@ export default function PublicBookingPage() {
 
           <PrevisitIntakeFields
             enabledFieldKeys={data.intakeFieldKeys}
+            requiredFieldKeys={data.requiredIntakeFieldKeys}
             value={intake}
             onChange={setIntake}
             disabled={book.isPending}

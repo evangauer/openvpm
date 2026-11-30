@@ -1,5 +1,7 @@
 "use client";
 
+import { confirmDiscardGuardedChanges } from "@/lib/use-unsaved-changes-guard";
+import { OwnerRequestAction, OwnerRequestHistory } from "@/components/portal/owner-requests";
 import { useState } from "react";
 import { useParams } from "next/navigation";
 import Link from "next/link";
@@ -194,11 +196,10 @@ export default function PetDetailPage() {
         <div>
           <h1 className="text-2xl font-bold text-gray-900">{data.name}</h1>
           <p className="text-gray-500">
-            {data.breed || data.species} &middot; {data.color || ""} &middot;{" "}
-            {calculatePortalAge(data.dob)}
+            {[data.breed || data.species,data.color,data.dob ? calculatePortalAge(data.dob) : "Birth date not recorded"].filter(Boolean).join(" · ")}
           </p>
           <p className="text-sm text-gray-400 capitalize">
-            {data.sex?.replace("_", " ")}
+            {data.sex ? data.sex.replace(/_/g, " ") : "Sex not recorded"}
           </p>
         </div>
       </div>
@@ -236,12 +237,15 @@ export default function PetDetailPage() {
 
       {/* Tabs */}
       <div className="border-b border-gray-200 mb-6">
-        <nav className="flex gap-6">
+        <nav role="tablist" aria-label="Pet records" className="flex gap-4 overflow-x-auto">
           {tabs.map((tab) => (
             <button
               key={tab.key}
-              onClick={() => setActiveTab(tab.key)}
-              className={`pb-3 text-sm font-medium border-b-2 transition-colors ${
+              role="tab"
+              aria-selected={activeTab === tab.key}
+              aria-label={`${tab.label}${tab.count > 0 ? ` (${tab.count})` : ""}`}
+              onClick={() => { if (tab.key !== activeTab && confirmDiscardGuardedChanges()) setActiveTab(tab.key); }}
+              className={`min-h-11 shrink-0 pb-3 text-sm font-medium border-b-2 transition-colors ${
                 activeTab === tab.key
                   ? "border-primary text-primary"
                   : "border-transparent text-gray-500 hover:text-gray-700"
@@ -277,7 +281,7 @@ export default function PetDetailPage() {
             />
           ) : (
             <div className="overflow-x-auto">
-              <table className="w-full text-sm">
+              <table className="w-full min-w-[560px] text-sm [&_th]:pr-4 [&_td]:pr-4">
                 <thead>
                   <tr className="border-b border-gray-200 text-left text-gray-500">
                     <th className="pb-2 font-medium">Vaccine</th>
@@ -309,7 +313,7 @@ export default function PetDetailPage() {
                             type="button"
                             onClick={() => void downloadVaccinationCertificate(v)}
                             disabled={certificatePendingId !== null}
-                            className="inline-flex items-center gap-1.5 rounded-lg border border-primary/30 px-3 py-1.5 text-xs font-medium text-primary transition-colors hover:border-primary/50 hover:bg-primary/5 disabled:cursor-not-allowed disabled:opacity-60"
+                            className="inline-flex min-h-11 items-center gap-1.5 rounded-lg border border-primary/30 px-3 py-1.5 text-xs font-medium text-primary transition-colors hover:border-primary/50 hover:bg-primary/5 disabled:cursor-not-allowed disabled:opacity-60"
                           >
                             <Download className="h-3.5 w-3.5" aria-hidden="true" />
                             {certificatePendingId === v.id
@@ -338,7 +342,7 @@ export default function PetDetailPage() {
             />
           ) : (
             <div className="overflow-x-auto">
-              <table className="w-full text-sm">
+              <table className="w-full min-w-[560px] text-sm [&_th]:pr-4 [&_td]:pr-4">
                 <thead>
                   <tr className="border-b border-gray-200 text-left text-gray-500">
                     <th className="pb-2 font-medium">Medication</th>
@@ -378,6 +382,11 @@ export default function PetDetailPage() {
           )}
         </div>
       )}
+
+      {activeTab === "prescriptions" && <section className="space-y-4">
+        {data.prescriptions.map(rx=><div key={rx.id} className="rounded-xl border p-4"><h3 className="font-medium">{data.name} · {rx.medicationName}</h3><OwnerRequestAction key={petId + rx.id} patientId={petId} patientName={data.name} targetId={rx.id} kind="refill" timezone={practiceTimeZone} disabledReason={rx.refillsRemaining > 0 ? null : "No remaining refills. Contact the clinic for review."} /></div>)}
+        <OwnerRequestHistory patientId={petId} kind="refill" timezone={practiceTimeZone} />
+      </section>}
 
       {/* Weight History Tab */}
       {activeTab === "weights" && (

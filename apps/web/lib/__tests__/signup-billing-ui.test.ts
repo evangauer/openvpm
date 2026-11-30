@@ -46,7 +46,7 @@ describe("signup billing copy", () => {
     // logo link prefetches "/" while logged out, so the router cache holds a
     // redirect to /login and router.push would bounce fresh accounts there.
     expect(registerSource).toContain("window.location.assign(nextPath)");
-    expect(registerSource).toContain("safeAuthNextPath");
+    expect(registerSource).toContain("workspaceToolNextPath");
     expect(registerSource).not.toContain('router.push("/");');
   });
 });

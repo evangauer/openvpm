@@ -18,6 +18,10 @@ const CONTENT_WIDTH = PAGE_WIDTH - PAGE_MARGIN * 2;
 // Helpers
 // ---------------------------------------------------------------------------
 
+function identityText(value: string): string {
+  return value.replace(/\s+/g, " ").trim();
+}
+
 function hexToRgb(hex: string): [number, number, number] {
   const h = hex.replace("#", "");
   return [
@@ -82,6 +86,8 @@ function drawPawMark(doc: jsPDF, x: number, y: number, size: number) {
 // ---------------------------------------------------------------------------
 
 export interface InvoiceData {
+  publicationLabel?: string;
+  isEstimate?: boolean;
   practiceName: string;
   practiceAddress?: string;
   practicePhone?: string;
@@ -113,40 +119,30 @@ export function generateInvoicePdf(data: InvoiceData): jsPDF {
   const doc = new jsPDF();
   let y = PAGE_MARGIN;
 
-  // --- Header: Practice info -------------------------------------------------
-  doc.setFont(FONT, "bold");
-  doc.setFontSize(20);
-  setColor(doc, COLOR_TEAL);
-  doc.text(data.practiceName, PAGE_MARGIN, y);
-  y += 7;
-
-  doc.setFont(FONT, "normal");
-  doc.setFontSize(9);
-  setColor(doc, COLOR_GRAY);
-  if (data.practiceAddress) {
-    doc.text(data.practiceAddress, PAGE_MARGIN, y);
-    y += 4;
-  }
-  if (data.practicePhone) {
-    doc.text(data.practicePhone, PAGE_MARGIN, y);
-    y += 4;
-  }
-  if (data.practiceEmail) {
-    doc.text(data.practiceEmail, PAGE_MARGIN, y);
-    y += 4;
-  }
+  const continuation=()=>{
+    doc.addPage();y=PAGE_MARGIN;doc.setFont(FONT,"bold");doc.setFontSize(10);setColor(doc,COLOR_DARK);
+    for(const text of [data.practiceName,`${data.isEstimate?"Estimate":"Invoice"}${data.publicationLabel?` · ${data.publicationLabel}`:""}`,`Owner: ${data.clientName}${data.patientName?` | Patient: ${data.patientName}`:""}`]){const lines=doc.splitTextToSize(identityText(text),CONTENT_WIDTH);doc.text(lines,PAGE_MARGIN,y);y+=lines.length*5;}
+    y+=5;doc.setFont(FONT,"normal");doc.setFontSize(9);
+  };
+  const bottom=doc.internal.pageSize.getHeight()-25;
+  const identitySpace = (height: number) => {
+    if (y + height <= bottom) return;
+    const font = doc.getFont(), size = doc.getFontSize(), color = doc.getTextColor();
+    continuation();
+    doc.setFont(font.fontName, font.fontStyle); doc.setFontSize(size); doc.setTextColor(color);
+  };
 
   // --- INVOICE title (right-aligned) -----------------------------------------
   doc.setFont(FONT, "bold");
   doc.setFontSize(28);
   setColor(doc, COLOR_DARK);
-  doc.text("INVOICE", PAGE_WIDTH - PAGE_MARGIN, PAGE_MARGIN, {
+  doc.text(data.isEstimate ? "ESTIMATE" : "INVOICE", PAGE_WIDTH - PAGE_MARGIN, PAGE_MARGIN, {
     align: "right",
   });
 
   // Status badge
   doc.setFontSize(10);
-  const statusLabel = data.status.toUpperCase();
+  const statusLabel = data.isEstimate ? "PROPOSAL" : data.status.toUpperCase();
   const statusWidth = doc.getTextWidth(statusLabel) + 8;
   const statusX = PAGE_WIDTH - PAGE_MARGIN - statusWidth;
   const statusY = PAGE_MARGIN + 6;
@@ -166,44 +162,51 @@ export function generateInvoicePdf(data: InvoiceData): jsPDF {
   doc.text(`Date: ${data.invoiceDate}`, PAGE_WIDTH - PAGE_MARGIN, dateY, {
     align: "right",
   });
-  if (data.dueDate) {
+  if (data.dueDate && data.status !== "void") {
     dateY += 4;
-    doc.text(`Due: ${data.dueDate}`, PAGE_WIDTH - PAGE_MARGIN, dateY, {
+    doc.text(`${data.isEstimate ? "Valid until" : "Due"}: ${data.dueDate}`, PAGE_WIDTH - PAGE_MARGIN, dateY, {
       align: "right",
     });
   }
 
+  if(data.publicationLabel){dateY+=5;doc.text(data.publicationLabel,PAGE_WIDTH-PAGE_MARGIN,dateY,{align:"right"});}
+  // --- Header: Practice info -------------------------------------------------
+  doc.setFont(FONT, "bold");
+  doc.setFontSize(20);
+  setColor(doc, COLOR_TEAL);
+  const practiceLines = doc.splitTextToSize(identityText(data.practiceName), CONTENT_WIDTH * 0.53);
+  for (const line of practiceLines) { identitySpace(8); doc.text(line, PAGE_MARGIN, y); y += 8; }
+
+  doc.setFont(FONT, "normal");
+  doc.setFontSize(9);
+  setColor(doc, COLOR_GRAY);
+  for (const contact of [data.practiceAddress, data.practicePhone, data.practiceEmail]) {
+    if (!contact) continue;
+    const lines = doc.splitTextToSize(identityText(contact), CONTENT_WIDTH * 0.53);
+    for (const line of lines) { identitySpace(4); doc.text(line, PAGE_MARGIN, y); y += 4; }
+  }
+
+  identitySpace(16);
   y = Math.max(y, dateY) + 8;
   drawLine(doc, y);
   y += 8;
 
   // --- Bill To ---------------------------------------------------------------
+  identitySpace(20);
   doc.setFont(FONT, "bold");
   doc.setFontSize(10);
   setColor(doc, COLOR_DARK);
-  doc.text("BILL TO", PAGE_MARGIN, y);
+  doc.text(data.isEstimate?"PREPARED FOR":"BILL TO", PAGE_MARGIN, y);
   y += 5;
 
   doc.setFont(FONT, "normal");
   doc.setFontSize(10);
   setColor(doc, COLOR_GRAY);
-  doc.text(data.clientName, PAGE_MARGIN, y);
-  y += 5;
-  if (data.clientAddress) {
-    doc.text(data.clientAddress, PAGE_MARGIN, y);
-    y += 5;
-  }
-  if (data.clientEmail) {
-    doc.text(data.clientEmail, PAGE_MARGIN, y);
-    y += 5;
-  }
-  if (data.patientName) {
-    y += 2;
-    doc.setFont(FONT, "italic");
-    setColor(doc, COLOR_DARK);
-    doc.text(`Patient: ${data.patientName}`, PAGE_MARGIN, y);
-    y += 5;
-  }
+  const identityLine=(value:string)=>{const lines=doc.splitTextToSize(identityText(value),CONTENT_WIDTH);for(const line of lines){identitySpace(5);doc.text(line,PAGE_MARGIN,y);y+=5;}};
+  identityLine(data.clientName);
+  if(data.clientAddress)identityLine(data.clientAddress);
+  if(data.clientEmail)identityLine(data.clientEmail);
+  if(data.patientName){y+=2;doc.setFont(FONT,"italic");setColor(doc,COLOR_DARK);identityLine(`Patient: ${data.patientName}`);}
 
   y += 6;
 
@@ -215,37 +218,31 @@ export function generateInvoicePdf(data: InvoiceData): jsPDF {
     total: PAGE_WIDTH - PAGE_MARGIN,
   };
 
-  // Table header
-  const [lr, lg, lb] = hexToRgb(COLOR_LIGHT_GRAY);
-  doc.setFillColor(lr, lg, lb);
-  doc.rect(PAGE_MARGIN, y - 4, CONTENT_WIDTH, 8, "F");
-  doc.setFont(FONT, "bold");
-  doc.setFontSize(9);
-  setColor(doc, COLOR_DARK);
-  doc.text("Description", colX.desc + 2, y);
-  doc.text("Qty", colX.qty, y, { align: "center" });
-  doc.text("Unit Price", colX.unit, y, { align: "center" });
-  doc.text("Total", colX.total - 2, y, { align: "right" });
-  y += 8;
-
-  // Table rows
-  doc.setFont(FONT, "normal");
-  doc.setFontSize(9);
-  setColor(doc, COLOR_DARK);
-  for (const item of data.items) {
-    y = ensureSpace(doc, y, 8);
-    doc.text(item.description, colX.desc + 2, y);
-    doc.text(String(item.quantity), colX.qty, y, { align: "center" });
-    doc.text(item.unitPrice, colX.unit, y, { align: "center" });
-    doc.text(item.total, colX.total - 2, y, { align: "right" });
-    y += 6;
+  const tableHeader=()=>{
+    const [lr,lg,lb]=hexToRgb(COLOR_LIGHT_GRAY);doc.setFillColor(lr,lg,lb);doc.rect(PAGE_MARGIN,y-4,CONTENT_WIDTH,8,"F");
+    doc.setFont(FONT,"bold");doc.setFontSize(9);setColor(doc,COLOR_DARK);
+    doc.text("Description",colX.desc+2,y);doc.text("Qty",colX.qty,y,{align:"center"});doc.text("Unit Price",colX.unit,y,{align:"center"});doc.text("Total",colX.total-2,y,{align:"right"});y+=8;
+    doc.setFont(FONT,"normal");
+  };
+  if(y+20>bottom)continuation();
+  tableHeader();
+  for(const item of data.items){
+    doc.setFont(FONT,"normal");doc.setFontSize(9);setColor(doc,COLOR_DARK);
+    const lines:string[]=doc.splitTextToSize(item.description,colX.qty-colX.desc-17);
+    let offset=0;
+    while(offset<lines.length){
+      if(y+8>bottom){continuation();tableHeader();}
+      const available=Math.max(1,Math.floor((bottom-y-3)/4.5));
+      const chunk=lines.slice(offset,offset+available);
+      doc.text(chunk,colX.desc+2,y);
+      if(offset===0){doc.text(String(item.quantity),colX.qty,y,{align:"center"});doc.text(item.unitPrice,colX.unit,y,{align:"center"});doc.text(item.total,colX.total-2,y,{align:"right"});}
+      y+=Math.max(6,chunk.length*4.5+3);offset+=chunk.length;
+      if(offset<lines.length){continuation();tableHeader();}
+    }
   }
-
-  // Keep the entire totals block together and clear of the footer.
-  y = ensureSpace(doc, y, 66);
-  y += 4;
-  drawLine(doc, y);
-  y += 8;
+  // Keep authoritative totals together, preserving identity if they need a new page.
+  if(y+66>bottom)continuation();
+  y+=4;drawLine(doc,y);y+=8;
 
   // --- Totals ----------------------------------------------------------------
   const totalsX = PAGE_WIDTH - PAGE_MARGIN - 80;
@@ -276,6 +273,7 @@ export function generateInvoicePdf(data: InvoiceData): jsPDF {
   doc.setFont(FONT, "normal");
   doc.setFontSize(10);
   setColor(doc, COLOR_GRAY);
+  if (!data.isEstimate) {
   doc.text("Paid:", totalsX, y);
   doc.text(data.paidAmount, totalsValX, y, { align: "right" });
   y += 6;
@@ -287,20 +285,21 @@ export function generateInvoicePdf(data: InvoiceData): jsPDF {
   // Use the server's ledger balance; never parse localized currency strings.
   doc.setFont(FONT, "bold");
   setColor(doc, COLOR_TEAL);
-  doc.text("Balance Due:", totalsX, y);
+  doc.text(data.status === "void" ? "Historical balance:" : "Balance Due:", totalsX, y);
   doc.text(data.balanceDue, totalsValX, y, { align: "right" });
+  if(data.status === "void"){y+=7;doc.text("VOID - DO NOT PAY",PAGE_MARGIN,y);}
 
-  // --- Footer ----------------------------------------------------------------
-  const pageHeight = doc.internal.pageSize.getHeight();
-  doc.setFont(FONT, "italic");
-  doc.setFontSize(9);
-  setColor(doc, COLOR_GRAY);
-  doc.text(
-    "Thank you for trusting us with your pet's care",
-    PAGE_WIDTH / 2,
-    pageHeight - 15,
-    { align: "center" },
-  );
+  } else {
+    doc.text("Proposal only. No payment is due until invoiced.", PAGE_MARGIN, y);
+  }
+
+  // Repeated page identity and page counts remain visible on printed copies.
+  const pageHeight=doc.internal.pageSize.getHeight(),pages=doc.getNumberOfPages();
+  for(let page=1;page<=pages;page++){
+    doc.setPage(page);doc.setFont(FONT,"normal");doc.setFontSize(8);setColor(doc,COLOR_GRAY);
+    doc.text(data.isEstimate?"Estimate / proposal":"Invoice",PAGE_MARGIN,pageHeight-15);
+    doc.text(`Page ${page} of ${pages}`,PAGE_WIDTH-PAGE_MARGIN,pageHeight-15,{align:"right"});
+  }
 
   return doc;
 }
@@ -970,62 +969,66 @@ export function generateVaccinationCertificatePdf(
   doc.setFont(FONT, "bold");
   doc.setFontSize(20);
   setColor(doc, COLOR_TEAL);
-  doc.text(data.practiceName || "Veterinary Practice", PAGE_MARGIN, y);
-  y += 7;
+  const practiceLines = doc.splitTextToSize(identityText(data.practiceName) || "Veterinary Practice", CONTENT_WIDTH);
+  for (const line of practiceLines) {
+    y = ensureSpace(doc, y, 8);
+    doc.text(line, PAGE_MARGIN, y);
+    y += 8;
+  }
 
   doc.setFont(FONT, "normal");
   doc.setFontSize(9);
   setColor(doc, COLOR_GRAY);
-  if (data.practiceAddress) {
-    doc.text(data.practiceAddress, PAGE_MARGIN, y);
-    y += 4;
-  }
-  if (data.practicePhone) {
-    doc.text(data.practicePhone, PAGE_MARGIN, y);
-    y += 4;
-  }
-  if (data.practiceEmail) {
-    doc.text(data.practiceEmail, PAGE_MARGIN, y);
-    y += 4;
+  for (const contact of [data.practiceAddress, data.practicePhone, data.practiceEmail]) {
+    if (!contact) continue;
+    for (const line of doc.splitTextToSize(identityText(contact), CONTENT_WIDTH)) {
+      y = ensureSpace(doc, y, 4);
+      doc.text(line, PAGE_MARGIN, y);
+      y += 4;
+    }
   }
 
+  y = ensureSpace(doc, y, 25);
   doc.setFont(FONT, "bold");
   doc.setFontSize(16);
   setColor(doc, COLOR_DARK);
-  doc.text("VACCINATION CERTIFICATE", PAGE_WIDTH - PAGE_MARGIN, PAGE_MARGIN, {
-    align: "right",
-  });
-
-  y = Math.max(y, PAGE_MARGIN + 14) + 4;
+  y += 6;
+  doc.text("VACCINATION CERTIFICATE", PAGE_MARGIN, y);
+  y += 9;
   drawLine(doc, y);
   y += 10;
 
-  doc.setFont(FONT, "bold");
-  doc.setFontSize(12);
-  setColor(doc, COLOR_TEAL);
-  doc.text("Patient", PAGE_MARGIN, y);
-  doc.text("Owner", PAGE_MARGIN + CONTENT_WIDTH / 2, y);
-  y += 6;
-
   doc.setFont(FONT, "normal");
   doc.setFontSize(10);
-  setColor(doc, COLOR_DARK);
-  const patientLines = [
+  const patientLines: string[] = [
     data.patientName,
     [data.breed, data.species].filter(Boolean).join(" / "),
     data.sex,
     data.dob ? `DOB: ${data.dob}` : undefined,
     data.color ? `Color: ${data.color}` : undefined,
-  ].filter(Boolean) as string[];
-  doc.text(patientLines, PAGE_MARGIN, y);
-  doc.text(data.clientName, PAGE_MARGIN + CONTENT_WIDTH / 2, y);
-  y += Math.max(patientLines.length, 1) * 5 + 10;
-
-  doc.setFont(FONT, "bold");
-  doc.setFontSize(12);
-  setColor(doc, COLOR_TEAL);
-  doc.text("Vaccination Record", PAGE_MARGIN, y);
-  y += 6;
+  ].filter((value): value is string => Boolean(value)).flatMap(value => doc.splitTextToSize(identityText(value), CONTENT_WIDTH / 2 - 6));
+  const ownerLines: string[] = doc.splitTextToSize(identityText(data.clientName), CONTENT_WIDTH / 2 - 6);
+  const identityHeading = () => {
+    y = ensureSpace(doc, y, 12);
+    doc.setFont(FONT, "bold");
+    doc.setFontSize(12);
+    setColor(doc, COLOR_TEAL);
+    doc.text("Patient", PAGE_MARGIN, y);
+    doc.text("Owner", PAGE_MARGIN + CONTENT_WIDTH / 2, y);
+    y += 6;
+    doc.setFont(FONT, "normal");
+    doc.setFontSize(10);
+    setColor(doc, COLOR_DARK);
+  };
+  identityHeading();
+  for (let index = 0; index < Math.max(patientLines.length, ownerLines.length); index++) {
+    const next = ensureSpace(doc, y, 5);
+    if (next !== y) { y = next; identityHeading(); }
+    if (patientLines[index]) doc.text(patientLines[index]!, PAGE_MARGIN, y);
+    if (ownerLines[index]) doc.text(ownerLines[index]!, PAGE_MARGIN + CONTENT_WIDTH / 2, y);
+    y += 5;
+  }
+  y += 10;
 
   const rows: [string, string | undefined][] = [
     ["Vaccine", data.vaccineName],
@@ -1034,39 +1037,48 @@ export function generateVaccinationCertificatePdf(
     ["Manufacturer", data.manufacturer],
     ["Lot number", data.lotNumber],
   ];
-
+  const wrappedRows = rows.filter((row): row is [string, string] => Boolean(row[1]))
+    .map(([label, value]) => [label, doc.splitTextToSize(identityText(value), CONTENT_WIDTH - 36) as string[]] as const);
+  // Keep the heading and its first complete row together.
+  y = ensureSpace(doc, y, 6 + (wrappedRows[0]?.[1].length ?? 1) * 5 + 2);
+  doc.setFont(FONT, "bold");
+  doc.setFontSize(12);
+  setColor(doc, COLOR_TEAL);
+  doc.text("Vaccination Record", PAGE_MARGIN, y);
+  y += 6;
   doc.setFontSize(10);
-  for (const [label, value] of rows) {
-    if (!value) continue;
-    y = ensureSpace(doc, y, 8);
+  for (const [label, lines] of wrappedRows) {
+    y = ensureSpace(doc, y, lines.length * 5 + 2);
     doc.setFont(FONT, "bold");
     setColor(doc, COLOR_DARK);
     doc.text(`${label}:`, PAGE_MARGIN, y);
     doc.setFont(FONT, "normal");
-    doc.text(value, PAGE_MARGIN + 36, y);
-    y += 7;
+    doc.text(lines, PAGE_MARGIN + 36, y);
+    y += lines.length * 5 + 2;
   }
-
-  y += 8;
-  drawLine(doc, y);
-  y += 8;
 
   doc.setFont(FONT, "normal");
   doc.setFontSize(9);
   setColor(doc, COLOR_GRAY);
-  const note =
-    "This certificate reflects the vaccination record currently available in the client portal.";
-  doc.text(doc.splitTextToSize(note, CONTENT_WIDTH), PAGE_MARGIN, y);
+  const note = doc.splitTextToSize(
+    "This certificate reflects the vaccination record currently available in the client portal.", CONTENT_WIDTH);
+  y = ensureSpace(doc, y, 16 + note.length * 4);
+  y += 8;
+  drawLine(doc, y);
+  y += 8;
+  doc.text(note, PAGE_MARGIN, y);
 
   const generatedDate = data.generatedDate ?? formatGeneratedDateUtc();
   const pageHeight = doc.internal.pageSize.getHeight();
-  doc.setFont(FONT, "italic");
-  doc.setFontSize(8);
-  setColor(doc, COLOR_GRAY);
-  doc.text(`Generated on ${generatedDate}`, PAGE_WIDTH / 2, pageHeight - 10, {
-    align: "center",
-  });
-
+  const count = doc.getNumberOfPages();
+  for (let page = 1; page <= count; page++) {
+    doc.setPage(page);
+    doc.setFont(FONT, "italic");
+    doc.setFontSize(8);
+    setColor(doc, COLOR_GRAY);
+    doc.text(`Generated on ${generatedDate}`, PAGE_MARGIN, pageHeight - 10);
+    doc.text(`Page ${page} of ${count}`, PAGE_WIDTH - PAGE_MARGIN, pageHeight - 10, { align: "right" });
+  }
   return doc;
 }
 
@@ -1550,8 +1562,10 @@ export function generateReportPdf(data: ReportPdfData): jsPDF {
 // ---------------------------------------------------------------------------
 
 export interface DischargeInstructionsData {
+  publicationLabel?: string;
   practiceName: string;
   practicePhone?: string;
+  practiceEmail?: string;
   patientName: string;
   species: string;
   clientName: string;
@@ -1571,220 +1585,66 @@ export interface DischargeInstructionsData {
   emergencyNotes?: string;
 }
 
-export function generateDischargeInstructions(
-  data: DischargeInstructionsData,
-): jsPDF {
+export function generateDischargeInstructions(data: DischargeInstructionsData): jsPDF {
   const doc = new jsPDF();
+  const bottom = doc.internal.pageSize.getHeight() - 28;
   let y = PAGE_MARGIN;
-
-  // Header
-  doc.setFont(FONT, "bold");
-  doc.setFontSize(16);
-  setColor(doc, COLOR_TEAL);
-  doc.text(data.practiceName || "Veterinary Practice", PAGE_MARGIN, y);
-  y += 6;
-
-  if (data.practicePhone) {
-    doc.setFont(FONT, "normal");
-    doc.setFontSize(9);
-    setColor(doc, COLOR_GRAY);
-    doc.text(data.practicePhone, PAGE_MARGIN, y);
-    y += 4;
-  }
-  y += 4;
-
-  // Title
-  doc.setFont(FONT, "bold");
-  doc.setFontSize(18);
-  setColor(doc, COLOR_DARK);
-  doc.text("DISCHARGE INSTRUCTIONS", PAGE_MARGIN, y);
-  y += 10;
-  drawLine(doc, y);
-  y += 8;
-
-  // Patient & Visit Info
-  doc.setFontSize(10);
-  doc.setFont(FONT, "bold");
-  setColor(doc, COLOR_DARK);
-  doc.text("Patient:", PAGE_MARGIN, y);
-  doc.setFont(FONT, "normal");
-  doc.text(`${data.patientName} (${data.species})`, PAGE_MARGIN + 22, y);
-
-  doc.setFont(FONT, "bold");
-  doc.text("Owner:", PAGE_WIDTH / 2, y);
-  doc.setFont(FONT, "normal");
-  doc.text(data.clientName, PAGE_WIDTH / 2 + 20, y);
-  y += 6;
-
-  doc.setFont(FONT, "bold");
-  doc.text("Visit Date:", PAGE_MARGIN, y);
-  doc.setFont(FONT, "normal");
-  doc.text(data.visitDate, PAGE_MARGIN + 28, y);
-
-  if (data.doctorName) {
-    doc.setFont(FONT, "bold");
-    doc.text("Doctor:", PAGE_WIDTH / 2, y);
-    doc.setFont(FONT, "normal");
-    doc.text(data.doctorName, PAGE_WIDTH / 2 + 20, y);
-  }
-  y += 10;
-
-  // Diagnosis
-  if (data.diagnosis) {
-    drawLine(doc, y);
-    y += 6;
-    doc.setFont(FONT, "bold");
-    doc.setFontSize(12);
-    setColor(doc, COLOR_DARK);
-    doc.text("Diagnosis", PAGE_MARGIN, y);
-    y += 6;
-    doc.setFont(FONT, "normal");
-    doc.setFontSize(10);
-    const diagLines = doc.splitTextToSize(data.diagnosis, CONTENT_WIDTH);
-    doc.text(diagLines, PAGE_MARGIN, y);
-    y += diagLines.length * 5 + 6;
-  }
-
-  // Medications
-  if (data.medications.length > 0) {
-    y = ensureSpace(doc, y, 30);
-    drawLine(doc, y);
-    y += 6;
-    doc.setFont(FONT, "bold");
-    doc.setFontSize(12);
-    setColor(doc, COLOR_DARK);
-    doc.text("Medications", PAGE_MARGIN, y);
-    y += 8;
-
+  const header = () => {
+    doc.setFont(FONT, "bold"); doc.setFontSize(11); setColor(doc, COLOR_TEAL);
+    const clinicLines = doc.splitTextToSize(identityText(data.practiceName) || "Veterinary Practice", CONTENT_WIDTH);
+    doc.text(clinicLines, PAGE_MARGIN, PAGE_MARGIN);
+    y = PAGE_MARGIN + clinicLines.length * 5;
+    doc.setFont(FONT, "normal"); doc.setFontSize(9); setColor(doc, COLOR_DARK);
+    const identity = doc.splitTextToSize(`Patient: ${identityText(data.patientName)}${data.species ? ` (${identityText(data.species)})` : ""} | Owner: ${identityText(data.clientName)}`, CONTENT_WIDTH);
+    doc.text(identity, PAGE_MARGIN, y); y += identity.length * 4.5;
+    if (data.publicationLabel) { doc.text(identityText(data.publicationLabel), PAGE_MARGIN, y); y += 5; }
+    drawLine(doc, y); y += 8;
+  };
+  const space = (height: number) => {
+    if (y + height <= bottom) return;
+    const font = doc.getFont(); const size = doc.getFontSize(); const color = doc.getTextColor();
+    doc.addPage(); header(); doc.setFont(font.fontName, font.fontStyle); doc.setFontSize(size); doc.setTextColor(color);
+  };
+  const paragraph = (text: string, indent = 0) => {
+    const lines: string[] = doc.splitTextToSize(text, CONTENT_WIDTH - indent);
+    for (const line of lines) { space(5); doc.text(line, PAGE_MARGIN + indent, y); y += 5; }
+    y += 2;
+  };
+  const heading = (text: string, warning = false) => {
+    space(18); y += 3; doc.setFont(FONT, "bold"); doc.setFontSize(12);
+    setColor(doc, warning ? "#b91c1c" : COLOR_DARK); paragraph(text);
+    doc.setFont(FONT, "normal"); doc.setFontSize(10); setColor(doc, COLOR_DARK);
+  };
+  header();
+  doc.setFont(FONT, "bold"); doc.setFontSize(18); paragraph("DISCHARGE INSTRUCTIONS");
+  doc.setFont(FONT, "normal"); doc.setFontSize(10);
+  paragraph(`Visit: ${data.visitDate}`);
+  if (data.doctorName) paragraph(`Clinician: ${data.doctorName}`);
+  if (data.practicePhone) paragraph(`Clinic phone: ${data.practicePhone}`);
+  if (data.practiceEmail) paragraph(`Clinic email: ${data.practiceEmail}`);
+  if (data.diagnosis) { heading("Diagnosis"); paragraph(data.diagnosis); }
+  if (data.medications.length) {
+    heading("Medications");
     for (const med of data.medications) {
-      y = ensureSpace(doc, y, 20);
-      doc.setFont(FONT, "bold");
-      doc.setFontSize(10);
-      doc.text(`${med.name} — ${med.dosage}`, PAGE_MARGIN + 4, y);
-      y += 5;
-      doc.setFont(FONT, "normal");
-      setColor(doc, COLOR_GRAY);
-      doc.text(`Frequency: ${med.frequency}`, PAGE_MARGIN + 4, y);
-      y += 5;
-      if (med.instructions) {
-        const instrLines = doc.splitTextToSize(
-          med.instructions,
-          CONTENT_WIDTH - 8,
-        );
-        setColor(doc, COLOR_DARK);
-        doc.text(instrLines, PAGE_MARGIN + 4, y);
-        y += instrLines.length * 5;
-      }
-      y += 4;
+      space(15); doc.setFont(FONT, "bold"); paragraph(`${med.name} — ${med.dosage}`, 4);
+      doc.setFont(FONT, "normal"); paragraph(`Frequency: ${med.frequency}`, 4);
+      if (med.instructions) paragraph(med.instructions, 4);
+      y += 2;
     }
   }
-
-  // Care Instructions
-  if (data.instructions.length > 0) {
-    y = ensureSpace(doc, y, 20);
-    drawLine(doc, y);
-    y += 6;
-    doc.setFont(FONT, "bold");
-    doc.setFontSize(12);
-    setColor(doc, COLOR_DARK);
-    doc.text("Care Instructions", PAGE_MARGIN, y);
-    y += 8;
-
-    doc.setFont(FONT, "normal");
-    doc.setFontSize(10);
-    for (const instruction of data.instructions) {
-      y = ensureSpace(doc, y, 10);
-      const lines = doc.splitTextToSize(`• ${instruction}`, CONTENT_WIDTH - 4);
-      doc.text(lines, PAGE_MARGIN + 4, y);
-      y += lines.length * 5 + 2;
-    }
-    y += 4;
-  }
-
-  // Restrictions
-  if (data.restrictions && data.restrictions.length > 0) {
-    y = ensureSpace(doc, y, 20);
-    drawLine(doc, y);
-    y += 6;
-    doc.setFont(FONT, "bold");
-    doc.setFontSize(12);
-    setColor(doc, COLOR_DARK);
-    doc.text("Restrictions", PAGE_MARGIN, y);
-    y += 8;
-
-    doc.setFont(FONT, "normal");
-    doc.setFontSize(10);
-    for (const restriction of data.restrictions) {
-      y = ensureSpace(doc, y, 10);
-      const lines = doc.splitTextToSize(`• ${restriction}`, CONTENT_WIDTH - 4);
-      doc.text(lines, PAGE_MARGIN + 4, y);
-      y += lines.length * 5 + 2;
-    }
-    y += 4;
-  }
-
-  // Follow-up
+  if (data.instructions.length) { heading("Care Instructions"); for (const instruction of data.instructions) paragraph(`• ${instruction}`, 4); }
+  if (data.restrictions?.length) { heading("Restrictions"); for (const restriction of data.restrictions) paragraph(`• ${restriction}`, 4); }
   if (data.followUpDate || data.followUpNotes) {
-    y = ensureSpace(doc, y, 20);
-    drawLine(doc, y);
-    y += 6;
-    doc.setFont(FONT, "bold");
-    doc.setFontSize(12);
-    setColor(doc, COLOR_DARK);
-    doc.text("Follow-Up", PAGE_MARGIN, y);
-    y += 7;
-
-    doc.setFontSize(10);
-    if (data.followUpDate) {
-      doc.setFont(FONT, "bold");
-      doc.text("Scheduled:", PAGE_MARGIN + 4, y);
-      doc.setFont(FONT, "normal");
-      doc.text(data.followUpDate, PAGE_MARGIN + 30, y);
-      y += 6;
-    }
-    if (data.followUpNotes) {
-      doc.setFont(FONT, "normal");
-      const lines = doc.splitTextToSize(data.followUpNotes, CONTENT_WIDTH - 8);
-      doc.text(lines, PAGE_MARGIN + 4, y);
-      y += lines.length * 5;
-    }
-    y += 6;
+    heading("Follow-Up");
+    if (data.followUpDate) paragraph(data.followUpDate, 4);
+    if (data.followUpNotes) paragraph(data.followUpNotes, 4);
   }
-
-  // Emergency notes
-  if (data.emergencyNotes) {
-    y = ensureSpace(doc, y, 25);
-    drawLine(doc, y);
-    y += 6;
-    const [r, g, b] = hexToRgb("#dc2626");
-    doc.setTextColor(r, g, b);
-    doc.setFont(FONT, "bold");
-    doc.setFontSize(11);
-    doc.text("WHEN TO SEEK EMERGENCY CARE", PAGE_MARGIN, y);
-    y += 7;
-    doc.setFont(FONT, "normal");
-    doc.setFontSize(10);
-    setColor(doc, COLOR_DARK);
-    const emergLines = doc.splitTextToSize(data.emergencyNotes, CONTENT_WIDTH);
-    doc.text(emergLines, PAGE_MARGIN, y);
+  if (data.emergencyNotes) { heading("WHEN TO SEEK EMERGENCY CARE", true); paragraph(data.emergencyNotes); }
+  const total = doc.getNumberOfPages();
+  for (let page = 1; page <= total; page++) {
+    doc.setPage(page); doc.setFont(FONT, "normal"); doc.setFontSize(8); setColor(doc, COLOR_GRAY);
+    doc.text(data.practicePhone ? `Clinic: ${identityText(data.practicePhone)}` : "Questions or concerns? Please contact your clinic.", PAGE_MARGIN, bottom + 10);
+    doc.text(`Page ${page} of ${total}`, PAGE_WIDTH - PAGE_MARGIN, bottom + 10, { align: "right" });
   }
-
-  // Footer
-  const pageHeight = doc.internal.pageSize.getHeight();
-  doc.setFont(FONT, "italic");
-  doc.setFontSize(8);
-  setColor(doc, COLOR_GRAY);
-  doc.text(
-    "If you have any questions or concerns, please contact our office.",
-    PAGE_WIDTH / 2,
-    pageHeight - 15,
-    { align: "center" },
-  );
-  if (data.practicePhone) {
-    doc.text(data.practicePhone, PAGE_WIDTH / 2, pageHeight - 10, {
-      align: "center",
-    });
-  }
-
   return doc;
 }

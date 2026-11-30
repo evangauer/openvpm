@@ -1,5 +1,6 @@
 import { Suspense } from "react";
 import type { Metadata } from "next";
+import { workspaceToolNextPath } from "@/lib/auth-redirect";
 import { redirect } from "next/navigation";
 import { BuildFlow } from "@/components/build/build-flow";
 import {
@@ -24,8 +25,12 @@ export const dynamic = "force-dynamic";
  * "Build your clinic": the hosted, card-gated signup walkthrough. Self-hosted
  * deployments have no card gate, so they keep the standard registration.
  */
-export default function StartPage() {
-  if (!billingEnforced()) redirect("/register");
+export default async function StartPage({ searchParams }: { searchParams: Promise<Record<string, string | string[] | undefined>> }) {
+  if (!billingEnforced()) {
+    const params = await searchParams;
+    const next = workspaceToolNextPath(typeof params.next === "string" ? params.next : undefined);
+    redirect(next ? `/register?next=${encodeURIComponent(next)}` : "/register");
+  }
   // Offer annual only when its Stripe price is configured for new signups.
   const annualAvailable = Boolean(
     cloudCheckoutPriceIds("year", newSubscriptionBillingAccount())

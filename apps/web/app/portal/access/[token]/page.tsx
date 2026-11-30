@@ -1,12 +1,14 @@
 "use client";
 
 import { useState } from "react";
-import { useParams } from "next/navigation";
+import { useParams, useSearchParams } from "next/navigation";
 import { AlertCircle, LockKeyhole } from "lucide-react";
 import { fetchWithClientTimeout } from "@/lib/client-fetch";
 
 export default function PortalAccessPage() {
   const { token } = useParams<{ token: string }>();
+  const context = useSearchParams().get("clinic");
+  const helpPath = context && context.length <= 160 ? `/portal/help?clinic=${encodeURIComponent(context)}` : "/portal/help";
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -24,6 +26,10 @@ export default function PortalAccessPage() {
         redirectTo?: string;
         error?: string;
       };
+      if (response.status === 400 || response.status === 404) {
+        window.location.replace(helpPath);
+        return;
+      }
       if (!response.ok || body.redirectTo !== "/portal") {
         throw new Error(body.error || "Unable to open the portal");
       }
@@ -68,6 +74,7 @@ export default function PortalAccessPage() {
           <span>{error}</span>
         </div>
       ) : null}
+      <a href={helpPath} className="mt-4 inline-flex min-h-11 items-center underline">Need a new link? Contact your clinic</a>
     </section>
   );
 }

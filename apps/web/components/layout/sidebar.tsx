@@ -3,6 +3,7 @@
 import { useState } from "react";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
+import { clearAgentConversation } from "@/lib/agent/conversation";
 import { signOut, useSession } from "next-auth/react";
 import { trpc } from "@/lib/trpc";
 import { cn } from "@/lib/utils";
@@ -298,7 +299,7 @@ export function Sidebar({
               </p>
             </div>
             <button
-              onClick={() => signOut({ callbackUrl: "/login" })}
+              onClick={() => { clearAgentConversation(); void signOut({ callbackUrl: "/login" }); }}
               aria-label="Sign out"
               className="rounded-md p-1 text-muted-foreground hover:bg-accent hover:text-foreground"
             >

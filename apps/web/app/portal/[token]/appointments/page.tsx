@@ -1,5 +1,8 @@
 "use client";
+import { appointmentDisplayStatus } from "@/lib/scheduling/appointment-status";
 
+import { OwnerRequestAction, OwnerRequestHistory } from "@/components/portal/owner-requests";
+import { appointmentRequestEligibility } from "@/lib/portal/owner-request-policy";
 import { useRouter } from "next/navigation";
 import Link from "next/link";
 import {
@@ -32,15 +35,7 @@ function formatDateTime(d: string | Date, timeZone?: string | null): string {
 }
 
 function formatStatusLabel(status: string, isClientRequest: boolean): string {
-  // `scheduled` is the internal state for a request that clinic staff have
-  // not yet confirmed with the owner only when the server identified its
-  // request origin. A staff-created scheduled visit is already scheduled.
-  if (status === "scheduled" && isClientRequest) {
-    return "Requested — awaiting confirmation";
-  }
-  // Pet-owner wording: "checked out" is clinic jargon.
-  if (status === "checked_out") return "Completed";
-  return status.replace(/_/g, " ").replace(/\b\w/g, (c) => c.toUpperCase());
+  return appointmentDisplayStatus(status, isClientRequest, true);
 }
 
 export default function AppointmentsPage() {
@@ -69,7 +64,7 @@ export default function AppointmentsPage() {
     );
   }
 
-  const { upcoming, past } = splitPortalAppointments(data);
+  const { upcoming, past, cancelled } = splitPortalAppointments(data);
 
   return (
     <div>
@@ -138,9 +133,11 @@ export default function AppointmentsPage() {
             {upcoming.map((appt) => (
               <div
                 key={appt.id}
+                role="article"
+                aria-label={`${appt.patientName || "Pet"} appointment`}
                 className="rounded-xl border border-gray-200 p-4 transition-colors hover:border-primary/30"
               >
-                <div className="flex items-start justify-between gap-4">
+                <div className="flex flex-col gap-2 sm:flex-row sm:items-start sm:justify-between sm:gap-4">
                   <div>
                     <p className="font-medium text-gray-900">
                       {formatDateTime(appt.startTime, appt.timezone)}
@@ -172,26 +169,27 @@ export default function AppointmentsPage() {
                     )}
                   </div>
                   <span
-                    className={`rounded-full px-2.5 py-0.5 text-xs font-medium flex-shrink-0 ${
+                    className={`self-start rounded-full px-2.5 py-0.5 text-xs font-medium flex-shrink-0 ${
                       statusStyles[appt.status] || "bg-gray-100 text-gray-600"
                     }`}
                   >
                     {formatStatusLabel(appt.status, appt.isClientRequest)}
                   </span>
                 </div>
+                {appt.patientId && <OwnerRequestAction key={appt.patientId + appt.id} patientId={appt.patientId} patientName={appt.patientName || "Pet"} targetId={appt.id} kind="appointment" timezone={appt.timezone} disabledReason={appointmentRequestEligibility(appt.status,appt.startTime)} />}
               </div>
             ))}
           </div>
         )}
       </section>
 
-      {/* Past */}
-      <section>
+      <OwnerRequestHistory kind="appointment" timezone={data[0]?.timezone} />
+      {[{title:"Cancelled upcoming appointments",items:cancelled},{title:"Past",items:past}].filter(group=>group.title === "Past" || group.items.length > 0).map(group=><section key={group.title} className="mb-8">
         <h2 className="text-lg font-semibold text-gray-800 mb-4 flex items-center gap-2">
           <span className="h-2 w-2 rounded-full bg-gray-400" />
-          Past
+          {group.title}
         </h2>
-        {past.length === 0 ? (
+        {group.items.length === 0 ? (
           <EmptyState
             className="py-10"
             icon={History}
@@ -199,12 +197,12 @@ export default function AppointmentsPage() {
           />
         ) : (
           <div className="space-y-3">
-            {past.map((appt) => (
+            {group.items.map((appt) => (
               <div
                 key={appt.id}
                 className="rounded-xl border border-gray-100 p-4 bg-gray-50/50"
               >
-                <div className="flex items-start justify-between gap-4">
+                <div className="flex flex-col gap-2 sm:flex-row sm:items-start sm:justify-between sm:gap-4">
                   <div>
                     <p className="font-medium text-gray-700">
                       {formatDateTime(appt.startTime, appt.timezone)}
@@ -236,7 +234,7 @@ export default function AppointmentsPage() {
                     )}
                   </div>
                   <span
-                    className={`rounded-full px-2.5 py-0.5 text-xs font-medium flex-shrink-0 ${
+                    className={`self-start rounded-full px-2.5 py-0.5 text-xs font-medium flex-shrink-0 ${
                       statusStyles[appt.status] || "bg-gray-100 text-gray-600"
                     }`}
                   >
@@ -247,7 +245,7 @@ export default function AppointmentsPage() {
             ))}
           </div>
         )}
-      </section>
+      </section>)}
     </div>
   );
 }

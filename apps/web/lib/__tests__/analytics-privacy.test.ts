@@ -4,6 +4,10 @@ import { filterVercelAnalyticsEvent } from "../analytics-privacy";
 
 describe("Vercel Analytics capability privacy", () => {
   it.each([
+    "/portal",
+    "/portal/access/raw-secret-token?clinic=private-context",
+    "/portal/help?clinic=private-context",
+    "/portal/legacy-secret-token/messages",
     "https://app.openvpm.com/newsletter/confirm#token=private-token",
     "https://app.openvpm.com/capture/raw-secret-token",
     "https://app.openvpm.com/capture/raw-secret-token?source=qr",

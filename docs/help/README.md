@@ -44,6 +44,8 @@ the new site yet.
 
 ## For your clients
 
+- [Prepare discharge instructions](discharge-instructions.md). Write, review,
+  and share a take-home handout while using OpenVPM or another PIMS.
 - [Give every client a portal](client-portal.md). Pet parents see visits and
   bills without calling you.
 

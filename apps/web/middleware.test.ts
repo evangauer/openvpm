@@ -191,6 +191,10 @@ describe("middleware security headers", () => {
     const token = "a".repeat(64);
 
     for (const path of [
+      `/portal/access/${token}`,
+      `/portal/${token}/messages`,
+      "/portal/help?clinic=private-context",
+      "/api/portal/session",
       `/capture/${token}`,
       `/sign/${token}`,
       `/treatment-plan/${token}`,
@@ -297,6 +301,17 @@ describe("middleware security headers", () => {
 
   it("disables the framework powered-by response header", () => {
     expect(nextConfig.poweredByHeader).toBe(false);
+  });
+
+  it("also protects portal capabilities in the framework header configuration", async () => {
+    const headers = await nextConfig.headers();
+    for (const source of ["/portal/:path*", "/api/portal/:path*"]) {
+      expect(headers.find(entry => entry.source === source)?.headers).toEqual(expect.arrayContaining([
+        { key: "Referrer-Policy", value: "no-referrer" },
+        { key: "Cache-Control", value: "private, no-store, max-age=0" },
+        { key: "X-Robots-Tag", value: "noindex, nofollow, noarchive" },
+      ]));
+    }
   });
 
   it("keeps the CSP compatible with accepted patient photo URLs", () => {

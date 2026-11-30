@@ -223,6 +223,12 @@ afterEach(() => {
   });
 });
 
+// Booking reads once for tenant identity, locks the policy, then reads fresh terms.
+function createBookingDb(opts: Parameters<typeof createDb>[0], freshPage?: unknown[]) {
+  const [initial, ...rest] = opts?.selectResults ?? [];
+  return createDb({ ...opts, selectResults: [initial ?? [], [{ bookingPolicyLock: "page" }], freshPage ?? initial ?? [], ...rest] });
+}
+
 describe("public booking page", () => {
   it("404s unknown or unpublished slugs", async () => {
     const { db } = createDb({ selectResults: [[]] });
@@ -462,7 +468,7 @@ describe("public booking", () => {
       clientId: CLIENT_ID,
       typeId: TYPE_A,
     };
-    const { db, insertedValues, execute } = createDb({
+    const { db, insertedValues, execute } = createBookingDb({
       selectResults: [
         [pageRow({ intakeFieldKeys: ["serviceAddress"] })],
         [{ id: TYPE_A, name: "Wellness Exam", durationMinutes: 30 }],
@@ -493,7 +499,7 @@ describe("public booking", () => {
       "pg_advisory_xact_lock",
     );
 
-    const [clientValues, patientValues, apptValues, commValues] =
+    const [clientValues, patientValues, apptValues, intakeValues, commValues] =
       insertedValues as Array<Record<string, unknown>>;
     expect(clientValues).toMatchObject({
       practiceId: PRACTICE_ID,
@@ -521,6 +527,7 @@ describe("public booking", () => {
     expect(apptValues!.notes).toContain(
       "Service/farm address (owner-reported): North pasture, 10 Farm Road",
     );
+    expect(intakeValues).toMatchObject({ practiceId: PRACTICE_ID, clientId: CLIENT_ID, patientId: PATIENT_ID, appointmentId: APPOINTMENT_ID, channel: "public", answers: [{ key: "serviceAddress", label: "Service or farm address", answer: "North pasture, 10 Farm Road", required: false }] });
     expect(commValues).toMatchObject({
       practiceId: PRACTICE_ID,
       clientId: CLIENT_ID,
@@ -544,7 +551,7 @@ describe("public booking", () => {
   it("puts owner-reported service address and history in the appointment and inbox handoff", async () => {
     vi.useFakeTimers();
     vi.setSystemTime(new Date("2026-07-19T12:00:00Z"));
-    const { db, insertedValues, updateSet } = createDb({
+    const { db, insertedValues, updateSet } = createBookingDb({
       selectResults: [
         [
           pageRow({
@@ -572,7 +579,7 @@ describe("public booking", () => {
       }),
     );
 
-    const [appointment, communication] = insertedValues as Array<
+    const [appointment, intake, communication] = insertedValues as Array<
       Record<string, unknown>
     >;
     expect(appointment.notes).toContain(
@@ -601,7 +608,7 @@ describe("public booking", () => {
   it("rejects an aggregate note overflow before any persistence", async () => {
     vi.useFakeTimers();
     vi.setSystemTime(new Date("2026-07-19T12:00:00Z"));
-    const { db, insert } = createDb({
+    const { db, insert } = createBookingDb({
       selectResults: [
         [pageRow({ intakeFieldKeys: ["serviceAddress", "symptoms"] })],
       ],
@@ -629,7 +636,7 @@ describe("public booking", () => {
   it("rejects known intake fields that the clinic disabled", async () => {
     vi.useFakeTimers();
     vi.setSystemTime(new Date("2026-07-19T12:00:00Z"));
-    const { db, insert } = createDb({
+    const { db, insert } = createBookingDb({
       selectResults: [[pageRow({ intakeFieldKeys: ["serviceAddress"] })]],
     });
 
@@ -653,7 +660,7 @@ describe("public booking", () => {
   it("keeps legacy auto-confirm pages request-only", async () => {
     vi.useFakeTimers();
     vi.setSystemTime(new Date("2026-07-19T12:00:00Z"));
-    const { db, insertedValues } = createDb({
+    const { db, insertedValues } = createBookingDb({
       selectResults: [
         [pageRow({ autoConfirm: true })],
         [{ id: TYPE_A, name: "Wellness Exam", durationMinutes: 30 }],
@@ -676,7 +683,7 @@ describe("public booking", () => {
   it("rejects times that clash with an existing appointment", async () => {
     vi.useFakeTimers();
     vi.setSystemTime(new Date("2026-07-19T12:00:00Z"));
-    const { db, insert } = createDb({
+    const { db, insert } = createBookingDb({
       selectResults: [
         [pageRow()],
         [{ id: TYPE_A, name: "Wellness Exam", durationMinutes: 30 }],
@@ -701,7 +708,7 @@ describe("public booking", () => {
         },
       ],
     });
-    const { db, insert } = createDb({
+    const { db, insert } = createBookingDb({
       selectResults: [
         [pageRow()],
         [{ id: TYPE_A, durationMinutes: 30, requiresDoctor: 1 }],
@@ -720,7 +727,7 @@ describe("public booking", () => {
   it("rejects unknown clients when new clients are not allowed", async () => {
     vi.useFakeTimers();
     vi.setSystemTime(new Date("2026-07-19T12:00:00Z"));
-    const { db, insert } = createDb({
+    const { db, insert } = createBookingDb({
       selectResults: [
         [pageRow({ allowNewClients: false })],
         [{ id: TYPE_A, name: "Wellness Exam", durationMinutes: 30 }],
@@ -737,7 +744,7 @@ describe("public booking", () => {
   it("rejects types that are not offered online", async () => {
     vi.useFakeTimers();
     vi.setSystemTime(new Date("2026-07-19T12:00:00Z"));
-    const { db, insert } = createDb({
+    const { db, insert } = createBookingDb({
       selectResults: [
         [pageRow({ bookableTypeIds: [TYPE_A] })],
         [
@@ -756,7 +763,7 @@ describe("public booking", () => {
     vi.useFakeTimers();
     vi.setSystemTime(new Date("2026-07-19T12:00:00Z"));
     const closedMonday = [null, null, ...ALL_DAYS_OPEN.slice(2)];
-    const { db } = createDb({
+    const { db } = createBookingDb({
       selectResults: [
         [pageRow({ hours: closedMonday })],
         [{ id: TYPE_A, name: "Wellness Exam", durationMinutes: 30 }],
@@ -770,7 +777,7 @@ describe("public booking", () => {
   it("enforces the page lead time", async () => {
     vi.useFakeTimers();
     vi.setSystemTime(new Date("2026-07-20T08:30:00Z"));
-    const { db } = createDb({
+    const { db } = createBookingDb({
       selectResults: [
         [pageRow({ leadTimeMinutes: 120 })],
         [{ id: TYPE_A, name: "Wellness Exam", durationMinutes: 30 }],

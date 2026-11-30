@@ -28,7 +28,7 @@ describe("portal payment helpers", () => {
   });
 
   it("maps known payment statuses to client-facing banners", () => {
-    expect(portalPaymentBanner("success")).toMatchObject({ kind: "success" });
+    expect(portalPaymentBanner("success")).toMatchObject({ kind: "info" });
     expect(
       portalPaymentBanner(
         "success",
@@ -38,6 +38,17 @@ describe("portal payment helpers", () => {
     expect(portalPaymentBanner("cancelled")).toMatchObject({ kind: "info" });
     expect(portalPaymentBanner("unknown")).toBeNull();
     expect(portalPaymentBanner(null)).toBeNull();
+  });
+
+  it("does not treat a checkout redirect as evidence that money moved", () => {
+    for (const invoiceId of [undefined, "00000000-0000-0000-0000-000000000001"]) {
+      for (const status of ["success", "cancelled"]) {
+        const banner = portalPaymentBanner(status, invoiceId)!;
+        expect(banner.kind).toBe("info");
+        expect(banner.message).not.toMatch(/payment received|payment successful|no charge was made/i);
+        expect(banner.message).toContain("balance");
+      }
+    }
   });
 
   it("only accepts safe HTTPS checkout redirect URLs", () => {

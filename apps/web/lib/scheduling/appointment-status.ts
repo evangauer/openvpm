@@ -10,6 +10,12 @@ export const appointmentStatusValues = [
 
 export type AppointmentStatus = (typeof appointmentStatusValues)[number];
 
+export function appointmentDisplayStatus(status: string, isClientRequest = false, owner = false): string {
+  if (status === "scheduled" && isClientRequest) return "Requested — awaiting confirmation";
+  if (owner && status === "checked_out") return "Completed";
+  return status.replace(/_/g, " ").replace(/\b\w/g, (letter) => letter.toUpperCase());
+}
+
 const allowedAppointmentStatusTransitions: Record<
   AppointmentStatus,
   readonly AppointmentStatus[]

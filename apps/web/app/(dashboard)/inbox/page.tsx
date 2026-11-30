@@ -2,6 +2,7 @@
 
 import { useEffect, useState, useMemo, useRef } from "react";
 import Link from "next/link";
+import { OwnerRequestsPanel } from "@/components/inbox/owner-requests-panel";
 import { useSession } from "next-auth/react";
 import {
   Mail,
@@ -42,6 +43,9 @@ import {
 } from "@/lib/communications/policy";
 import { communicationStatusLabel } from "@/lib/communications/status";
 import { toast } from "sonner";
+import { browserUuid } from "@/lib/browser-uuid";
+import { confirmDiscardGuardedChanges, useUnsavedChangesGuard } from "@/lib/use-unsaved-changes-guard";
+import { useVisibleMessageRead } from "@/lib/communications/use-visible-message-read";
 
 type FilterTab = "all" | "unread" | "sent";
 type Channel = "phone" | "sms" | "email" | "portal";
@@ -176,6 +180,7 @@ function canMutateInboxRole(role?: string | null): boolean {
 
 export default function InboxPage() {
   const { data: session } = useSession();
+  const [inboxView,setInboxView] = useState<"messages"|"requests">("messages");
   const [filter, setFilter] = useState<FilterTab>("all");
   const [selectedClientId, setSelectedClientId] = useState<string | null>(null);
   const [selectedClientName, setSelectedClientName] = useState<string>("");
@@ -192,6 +197,11 @@ export default function InboxPage() {
   const [newMessageMode, setNewMessageMode] = useState(false);
   const [newClientSearch, setNewClientSearch] = useState("");
   const [smsBannerDismissed, setSmsBannerDismissed] = useState(false);
+  const [smsDetailsOpen, setSmsDetailsOpen] = useState(false);
+  const conversationRef = useRef<HTMLDivElement>(null);
+  const scrolledClient = useRef<string | null>(null);
+  const selectionVersion = useRef(0);
+  useUnsavedChangesGuard(Boolean(composeContent || composeSubject), "Discard your unsent reply and leave this conversation?");
   const trimmedNewClientSearch = newClientSearch.trim();
   const trimmedLinkClientSearch = linkClientSearch.trim();
   const canSearchNewClients = isClientSearchInputValid(newClientSearch);
@@ -220,7 +230,7 @@ export default function InboxPage() {
     error: timelineError,
   } = trpc.communications.getByClient.useQuery(
     { clientId: selectedClientId! },
-    { enabled: !!selectedClientId },
+    { enabled: !!selectedClientId, refetchInterval: 30000 },
   );
 
   const {
@@ -278,6 +288,7 @@ export default function InboxPage() {
     !timelineError &&
     !timeline;
   const timelineDisplayMissing = inboxSettingsMissing || timelineMissing;
+  const timelineReady = !timelineDisplayError && !timelineDisplayMissing && !timelineDisplayLoading;
   const searchMissing =
     canSearchNewClients && !searchLoading && !searchError && !searchResults;
   const linkClientMissing =
@@ -359,6 +370,22 @@ export default function InboxPage() {
         clientId: variables.clientId,
       });
     },
+  });
+
+  useEffect(() => {
+    const root = conversationRef.current;
+    if (!root || !selectedClientId || !timeline || !timelineReady || scrolledClient.current === selectedClientId) return;
+    const unread = root.querySelector<HTMLElement>('[data-unread="true"]');
+    root.scrollTop = unread ? unread.offsetTop : root.scrollHeight;
+    scrolledClient.current = selectedClientId;
+  }, [timeline, selectedClientId, inboxView, timelineReady]);
+  const { readError, retryRead } = useVisibleMessageRead({
+    rootRef: conversationRef, scope: selectedClientId ?? selectedUnmatched?.id ?? null,
+    enabled: canMutateInbox && inboxView === "messages" && (selectedUnmatched ? Boolean(verifiedInboxSettings) : timelineReady),
+    unreadIds: selectedUnmatched ? (isUnreadInboxMessage(selectedUnmatched) ? [selectedUnmatched.id] : []) : (timeline ?? []).filter(isUnreadInboxMessage).map(message => message.id),
+    onVisible: messageIds => selectedUnmatched
+      ? updateStatusMutation.mutateAsync({ id: selectedUnmatched.id, status: "read" })
+      : markReadMutation.mutateAsync({ clientId: selectedClientId!, messageIds }),
   });
 
   const assignMutation = trpc.communications.assignClient.useMutation({
@@ -459,26 +486,31 @@ export default function InboxPage() {
     clientName: string,
     unreadCount = 0,
   ) {
+    if (clientId !== selectedClientId && !discardCompose()) return;
     setSelectedClientId(clientId);
     setSelectedClientName(clientName);
     setSelectedUnmatched(null);
     setLinkClientSearch("");
     setNewMessageMode(false);
-    if (unreadCount > 0 && canMutateInbox) {
-      markReadMutation.mutate({ clientId });
-    }
+  }
+
+  function discardCompose() {
+    if (createMutation.isPending) { toast.info("Wait for the current message to finish sending."); return false; }
+    if ((composeContent || composeSubject) && !window.confirm("Discard your unsent reply before changing conversations?")) return false;
+    selectionVersion.current += 1;
+    setComposeContent(""); setComposeSubject(""); externalComposeRequest.current = null;
+    scrolledClient.current = null; setSmsDetailsOpen(false);
+    return true;
   }
 
   function handleSelectUnmatched(item: InboxListItem) {
+    if (!discardCompose()) return;
     setSelectedClientId(null);
     setSelectedClientName("");
     setSelectedUnmatched(item);
     setLinkClientSearch("");
     setNewMessageMode(false);
 
-    if (isUnreadInboxMessage(item) && canMutateInbox) {
-      updateStatusMutation.mutate({ id: item.id, status: "read" });
-    }
   }
 
   function handleSend() {
@@ -500,7 +532,7 @@ export default function InboxPage() {
       if (externalComposeRequest.current?.fingerprint !== fingerprint) {
         externalComposeRequest.current = {
           fingerprint,
-          requestId: crypto.randomUUID(),
+          requestId: browserUuid(),
         };
       }
       requestId = externalComposeRequest.current.requestId;
@@ -517,7 +549,7 @@ export default function InboxPage() {
   }
 
   function handleNewMessage() {
-    if (!canMutateInbox) return;
+    if (!canMutateInbox || !discardCompose()) return;
     externalComposeRequest.current = null;
     setNewMessageMode(true);
     setSelectedClientId(null);
@@ -539,6 +571,7 @@ export default function InboxPage() {
   function handleLinkUnmatchedClient(client: ClientSearchResult) {
     if (!canMutateInbox || !selectedUnmatched) return;
     const clientName = `${client.firstName} ${client.lastName}`;
+    const originalSelection = selectionVersion.current;
 
     linkCommunicationMutation.mutate(
       {
@@ -548,6 +581,7 @@ export default function InboxPage() {
       {
         onSuccess: () => {
           toast.success("Message linked to client");
+          if (selectionVersion.current !== originalSelection) return;
           setSelectedUnmatched(null);
           setSelectedClientId(client.id);
           setSelectedClientName(clientName);
@@ -564,14 +598,14 @@ export default function InboxPage() {
   ];
 
   return (
-    <div className="flex flex-col h-[calc(100vh-8rem)]">
+    <div className="flex h-full min-h-[32rem] flex-col">
       {/* Header */}
-      <div className="flex items-center justify-between mb-4">
+      <div className={cn("mb-3 flex shrink-0 items-center justify-between", selectedClientId && "hidden md:flex")}>
         <div>
           <h2 className="font-heading text-xl font-semibold">Inbox</h2>
           <p className="text-sm text-muted-foreground">Client communications</p>
         </div>
-        {canMutateInbox ? (
+        {canMutateInbox && inboxView === "messages" ? (
           <Button onClick={handleNewMessage} className="gap-2">
             <Plus className="h-4 w-4" />
             New Message
@@ -579,6 +613,12 @@ export default function InboxPage() {
         ) : null}
       </div>
 
+      <div className="mb-3 flex gap-2" role="tablist" aria-label="Inbox view"><button role="tab" aria-selected={inboxView === "messages"} className="min-h-11 rounded border px-4" onClick={()=>{ if (inboxView !== "messages" && confirmDiscardGuardedChanges()) setInboxView("messages"); }}>Messages</button><button role="tab" aria-selected={inboxView === "requests"} className="min-h-11 rounded border px-4" onClick={()=>{ if (discardCompose()) setInboxView("requests"); }}>Owner requests</button></div>
+      {inboxView === "requests" ? <OwnerRequestsPanel role={session?.user?.role} timezone={inboxTimeZone} /> : <>
+      {(selectedClientId || selectedUnmatched) && (showSmsStatusError || showSmsBanner) ? <button type="button" aria-expanded={smsDetailsOpen} className="mb-2 min-h-11 shrink-0 rounded border px-3 text-left text-sm md:hidden" onClick={() => setSmsDetailsOpen(value => !value)}>
+        {smsStatusUnavailable ? "Texting setup unavailable" : smsSummary?.title ?? "Texting setup"} · {smsDetailsOpen ? "Hide details" : "Show details"}
+      </button> : null}
+      <div className={cn("shrink-0", (selectedClientId || selectedUnmatched) && !smsDetailsOpen && "hidden md:block")}>
       {showSmsStatusError ? (
         <div className="mb-4 rounded-xl border border-destructive/30 bg-destructive/5 p-4 shadow-sm">
           <div className="flex gap-3">
@@ -659,6 +699,7 @@ export default function InboxPage() {
         </div>
       ) : null}
 
+      </div>
       {/* Two-panel layout; below md the panes swap (list OR thread) so
           neither renders into ~half a phone screen. */}
       <div className="flex flex-1 rounded-lg border border-border bg-card overflow-hidden min-h-0">
@@ -810,11 +851,12 @@ export default function InboxPage() {
             <button
               type="button"
               onClick={() => {
+                if (!discardCompose()) return;
                 setSelectedClientId(null);
                 setSelectedUnmatched(null);
                 setNewMessageMode(false);
               }}
-              className="flex items-center gap-1.5 border-b border-border px-4 py-2 text-sm text-muted-foreground hover:text-foreground md:hidden"
+              className="flex min-h-11 shrink-0 items-center gap-1.5 border-b border-border px-4 py-2 text-sm text-muted-foreground hover:text-foreground md:hidden"
             >
               <ArrowLeft className="h-4 w-4" />
               Back to conversations
@@ -886,12 +928,6 @@ export default function InboxPage() {
             <div className="flex-1 flex flex-col min-h-0">
               <div className="px-4 py-3 border-b border-border flex items-center justify-between gap-3">
                 <div className="flex min-w-0 items-center gap-2">
-                  <button
-                    onClick={() => setSelectedUnmatched(null)}
-                    className="lg:hidden p-1 hover:bg-accent rounded"
-                  >
-                    <ArrowLeft className="h-4 w-4" />
-                  </button>
                   <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-amber-100 text-amber-700">
                     <AlertCircle className="h-4 w-4" />
                   </div>
@@ -906,8 +942,9 @@ export default function InboxPage() {
                 </div>
               </div>
 
-              <div className="flex-1 overflow-y-auto p-4 space-y-4">
-                <div className="flex justify-start">
+              {readError ? <button className="min-h-11 px-2 text-sm underline" onClick={retryRead}>Retry read status</button> : null}
+              <div ref={conversationRef} className="flex-1 overflow-y-auto p-4 space-y-4">
+                <div data-message-id={selectedUnmatched.id} className="flex justify-start">
                   <div className="max-w-[70%] rounded-lg bg-muted px-3 py-2">
                     <div className="flex items-center gap-1.5 mb-1 text-muted-foreground">
                       <ArrowLeft className="h-3 w-3" />
@@ -1028,12 +1065,6 @@ export default function InboxPage() {
               {/* Conversation header */}
               <div className="px-4 py-3 border-b border-border flex items-center justify-between gap-3">
                 <div className="flex min-w-0 items-center gap-2">
-                  <button
-                    onClick={() => setSelectedClientId(null)}
-                    className="lg:hidden p-1 hover:bg-accent rounded"
-                  >
-                    <ArrowLeft className="h-4 w-4" />
-                  </button>
                   <div className="min-w-0">
                     <h3 className="truncate font-medium text-sm">
                       {selectedClientName}
@@ -1064,8 +1095,19 @@ export default function InboxPage() {
                 ) : null}
               </div>
 
+              <div className="flex shrink-0 flex-wrap justify-end border-b px-2">
+                {readError ? <button className="min-h-11 px-2 text-sm underline" onClick={retryRead}>Retry read status</button> : null}
+                {timeline?.some(isUnreadInboxMessage) ? <button className="min-h-11 px-2 text-sm underline" onClick={() => {
+                  const root = conversationRef.current, unread = root?.querySelector<HTMLElement>('[data-unread="true"]');
+                  if (root && unread) root.scrollTop = unread.offsetTop;
+                }}>First unread</button> : null}
+                <button disabled={!timelineReady} className="min-h-11 px-2 text-sm underline disabled:opacity-50" onClick={() => {
+                  const root = conversationRef.current;
+                  if (root) { scrolledClient.current = selectedClientId; root.scrollTop = root.scrollHeight; }
+                }}>Latest messages</button>
+              </div>
               {/* Messages */}
-              <div className="flex-1 overflow-y-auto p-4 space-y-3">
+              <div ref={conversationRef} aria-label="Conversation messages" className="relative min-h-0 flex-1 overflow-y-auto p-3 space-y-3">
                 {timelineDisplayError || timelineDisplayMissing ? (
                   <div className="rounded-lg border border-destructive bg-destructive/10 p-4 text-sm text-destructive">
                     {timelineDisplayError?.message ??
@@ -1085,6 +1127,8 @@ export default function InboxPage() {
                     return (
                       <div
                         key={msg.id}
+                        data-message-id={msg.id}
+                        data-unread={isUnreadInboxMessage(msg)}
                         className={cn(
                           "flex gap-2",
                           isOutbound ? "justify-end" : "justify-start",
@@ -1092,7 +1136,7 @@ export default function InboxPage() {
                       >
                         <div
                           className={cn(
-                            "max-w-[70%] rounded-lg px-3 py-2",
+                            "max-w-[90%] break-words rounded-lg px-3 py-2 md:max-w-[70%]",
                             isOutbound
                               ? "bg-primary text-primary-foreground"
                               : "bg-muted",
@@ -1167,14 +1211,15 @@ export default function InboxPage() {
               </div>
 
               {/* Compose area */}
-              <div className="border-t border-border p-3 space-y-2">
+              <fieldset disabled={createMutation.isPending} className="shrink-0 border-t border-border p-3 space-y-2">
                 <div className="flex gap-2">
                   <select
+                    aria-label="Reply channel"
                     value={composeChannel}
                     onChange={(e) =>
                       setComposeChannel(e.target.value as Channel)
                     }
-                    className="rounded-md border border-input bg-background px-3 py-1.5 text-sm"
+                    className="min-h-11 rounded-md border border-input bg-background px-3 py-1.5 text-sm"
                   >
                     <option value="sms">SMS</option>
                     <option value="portal">Portal</option>
@@ -1194,6 +1239,7 @@ export default function InboxPage() {
 
                 <div className="flex gap-2">
                   <textarea
+                    aria-label="Reply message"
                     placeholder="Type a message..."
                     value={composeContent}
                     onChange={(e) => setComposeContent(e.target.value)}
@@ -1206,7 +1252,7 @@ export default function InboxPage() {
                     onClick={handleSend}
                     disabled={!canSendCompose}
                     size="sm"
-                    className="self-end gap-1"
+                    className="min-h-11 self-end gap-1"
                   >
                     <Send className="h-3.5 w-3.5" />
                     Send
@@ -1236,7 +1282,7 @@ export default function InboxPage() {
                     replies. Marketing or promotional texting is not supported.
                   </p>
                 ) : null}
-              </div>
+              </fieldset>
             </div>
           ) : conversationGroups.length > 0 ? (
             /* Conversations exist but none is selected */
@@ -1274,6 +1320,7 @@ export default function InboxPage() {
           )}
         </div>
       </div>
+      </>}
     </div>
   );
 }

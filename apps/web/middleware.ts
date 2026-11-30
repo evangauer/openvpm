@@ -15,6 +15,8 @@ import {
 import { isSecretIndependentPath } from "./lib/secret-independent-paths";
 
 const CAPABILITY_PATH_PREFIXES = [
+  "/portal",
+  "/api/portal",
   "/newsletter/confirm",
   "/capture",
   "/scribe-capture",

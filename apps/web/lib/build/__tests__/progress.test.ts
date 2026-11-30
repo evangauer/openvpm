@@ -17,6 +17,12 @@ const state = {
 };
 
 describe("saved build progress", () => {
+  it("round-trips the tool, without carrying record or capability context", () => {
+    const saved = { state, scene: "visit", savedAt: "2026-11-05T18:00:00.000Z", disclosureVersion: "build-v2" };
+    for (const [next, expected] of [["/scribe?patientId=secret", "/scribe"], ["/settings?tab=booking&token=secret", "/settings?tab=booking"], ["/portal/secret", undefined], ["//evil.test", undefined]]) {
+      expect(parseBuildProgress({ ...saved, state: { ...state, next } })?.state.next).toBe(expected);
+    }
+  });
   it("parses what was saved and rejects anything else", () => {
     const saved = {
       state,

@@ -1,4 +1,5 @@
 "use client";
+import { appointmentDisplayStatus } from "@/lib/scheduling/appointment-status";
 
 import { Suspense, useState, useRef, useEffect, useId, useMemo } from "react";
 import { useSession } from "next-auth/react";
@@ -101,7 +102,7 @@ type AppointmentStatus =
   | "no_show"
   | "cancelled";
 
-type ConfirmationContactMethod = "phone" | "email";
+type ConfirmationContactMethod = "phone" | "email" | "portal";
 
 type RecurrenceFrequency = "weekly" | "monthly" | "annual";
 
@@ -223,16 +224,7 @@ function getAppointmentColor(appointment: Appointment): string {
 }
 
 function appointmentStatusLabel(appointment: Appointment): string {
-  if (
-    appointment.status === "scheduled" &&
-    (appointment.notes?.startsWith("[Online request]") ||
-      appointment.notes?.startsWith("[Portal request]"))
-  ) {
-    return "Needs confirmation";
-  }
-  return (
-    STATUS_LABELS[appointment.status as AppointmentStatus] || appointment.status
-  );
+  return appointmentDisplayStatus(appointment.status, appointment.isClientRequest);
 }
 
 function sortAppointments(appointments: Appointment[]): Appointment[] {
@@ -351,6 +343,7 @@ function appointmentInstantFromDateAndTime(
 
 type Appointment = {
   id: string;
+  isClientRequest: boolean;
   startTime: Date | string;
   endTime: Date | string;
   status: string;
@@ -1263,8 +1256,8 @@ function AppointmentDetailPopover({
       label: "Check In",
       status: "checked_in",
       variant: "outline",
-      disabled: doctorRequiredForAdvance,
-      disabledReason: doctorRequiredForAdvance
+      disabled: doctorRequiredForAdvance || appointment.isClientRequest,
+      disabledReason: appointment.isClientRequest ? "Record the owner's agreement and confirm this request before check-in." : doctorRequiredForAdvance
         ? "Assign a doctor before checking in this appointment."
         : undefined,
     });
@@ -1646,6 +1639,12 @@ function AppointmentDetailPopover({
                       </span>
                     ) : null}
                   </span>
+                </label>
+                <label className="flex items-start gap-2 rounded-md border border-border p-2.5 text-sm has-[:checked]:border-teal-500">
+                  <input type="radio" name={`${dialogTitleId}-confirmation-method`} value="portal"
+                    checked={confirmationContactMethod === "portal"}
+                    onChange={() => setConfirmationContactMethod("portal")} className="mt-0.5 h-4 w-4" />
+                  <span>Portal<span className="block text-xs text-muted-foreground">Staff records agreement received in the owner conversation.</span></span>
                 </label>
               </div>
             </fieldset>

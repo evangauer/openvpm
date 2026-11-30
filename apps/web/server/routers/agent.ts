@@ -19,6 +19,10 @@ import {
   AgentRateLimitedError,
   AgentRecoveryHoldError,
 } from "@/lib/agent";
+import {
+  AGENT_HISTORY_MESSAGE_MAX_LENGTH,
+  agentConversationContextSchema,
+} from "@/lib/agent/context";
 import { AGENT_INSTRUCTION_MAX_LENGTH } from "@/lib/agent/policy";
 import { billingEnforced } from "@/lib/billing/plans";
 import { readHostedAiAccess } from "@/lib/billing/ai-access";
@@ -77,6 +81,15 @@ export const agentRouter = createRouter({
     };
   }),
 
+  /** Fresh authorization before displaying a recovered conversation; no AI provider call. */
+  resume: agentProcedure
+    .input(z.object({ sessionId: z.string().guid().nullable() }).optional())
+    .query(({ ctx }) => ({
+      scope: ctx.session.user.agentSessionId
+        ? `${ctx.practiceId}:${ctx.user.id}:${ctx.session.user.sessionVersion ?? 0}:${ctx.session.user.agentSessionId}`
+        : null,
+    })),
+
   /** Run the OpenVPM Agent against a natural-language instruction. */
   run: agentProcedure
     .input(
@@ -84,6 +97,7 @@ export const agentRouter = createRouter({
         instruction: z.string().trim().min(1).max(AGENT_INSTRUCTION_MAX_LENGTH),
         // Writes (e.g. booking) are opt-in per run and require an explicit flag.
         allowWrites: z.boolean().default(false),
+        conversationContext: agentConversationContextSchema.optional(),
         // Prior turns (oldest first) for multi-turn chat. Bounded to keep the
         // prompt small; the client sends a trailing window of the conversation.
         history: z
@@ -94,7 +108,7 @@ export const agentRouter = createRouter({
                 .string()
                 .trim()
                 .min(1)
-                .max(AGENT_INSTRUCTION_MAX_LENGTH),
+                .max(AGENT_HISTORY_MESSAGE_MAX_LENGTH),
             }),
           )
           .max(20)
@@ -108,6 +122,8 @@ export const agentRouter = createRouter({
           instruction: input.instruction,
           allowWrites: input.allowWrites,
           history: input.history,
+          conversationContext: input.conversationContext,
+          requireSelectedPatient: true,
           context: {
             db: ctx.db,
             practiceId: ctx.practiceId,
@@ -116,7 +132,10 @@ export const agentRouter = createRouter({
           },
         });
       } catch (e) {
-        if (e instanceof AgentBillingAccessError || e instanceof UsageCapReachedError) {
+        if (
+          e instanceof AgentBillingAccessError ||
+          e instanceof UsageCapReachedError
+        ) {
           throw new TRPCError({ code: "FORBIDDEN", message: e.message });
         }
         if (e instanceof AgentNotConfiguredError) {

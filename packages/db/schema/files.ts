@@ -77,6 +77,7 @@ export const files = pgTable(
     appointmentId: uuid("appointment_id").references(() => appointments.id),
   },
   (table) => ({
+    ownerShareIdentityUq: uniqueIndex("files_owner_share_identity_uq").on(table.practiceId,table.id,table.patientId),
     practiceIdx: index("files_practice_idx").on(
       table.practiceId,
       table.deletedAt,

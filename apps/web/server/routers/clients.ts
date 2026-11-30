@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { createPortalRecoveryContext } from "@/lib/portal/recovery";
 import { TRPCError } from "@trpc/server";
 import {
   eq,
@@ -899,6 +900,7 @@ export const clientsRouter = createRouter({
   rotatePortalAccessToken: clientManagerProcedure
     .input(z.object({ id: z.string().guid() }))
     .mutation(async ({ ctx, input }) => {
+      const recoveryContext = createPortalRecoveryContext(ctx.practiceId);
       const rawToken = generatePortalAccessToken();
       const now = new Date();
       const client = await ctx.db.transaction(async (tx) => {
@@ -940,7 +942,7 @@ export const clientsRouter = createRouter({
         throw new TRPCError({ code: "NOT_FOUND", message: "Client not found" });
       }
 
-      return { id: client.id, accessToken: rawToken };
+      return { id: client.id, accessToken: rawToken, recoveryContext };
     }),
 
   delete: protectedProcedure

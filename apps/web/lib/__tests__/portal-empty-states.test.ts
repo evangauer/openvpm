@@ -95,7 +95,7 @@ describe("portal empty states", () => {
       'import { splitPortalAppointments } from "@/lib/portal/appointments"',
     );
     expect(appointments).toContain(
-      "const { upcoming, past } = splitPortalAppointments(data)",
+      "const { upcoming, past, cancelled } = splitPortalAppointments(data)",
     );
     expect(appointments).not.toContain("Upcoming & Active");
     expect(appointments).toContain("Upcoming");
@@ -107,8 +107,7 @@ describe("portal empty states", () => {
     expect(appointments).toContain(
       "formatStatusLabel(status: string, isClientRequest: boolean)",
     );
-    expect(appointments).toContain('status === "scheduled" && isClientRequest');
-    expect(appointments).toContain("Requested — awaiting confirmation");
+    expect(appointments).toContain("appointmentDisplayStatus(status, isClientRequest, true)");
     expect(appointments).not.toContain("data.filter((a)");
   });
 
@@ -139,12 +138,12 @@ describe("portal empty states", () => {
     expect(messages).toContain("trpc.portal.getMessages.useQuery");
     expect(messages).toContain("trpc.portal.createMessage.useMutation");
     expect(messages).toContain("trpc.portal.markMessagesRead.useMutation");
-    expect(messages).toContain('message.direction === "outbound"');
+    expect(messages).toContain('message.direction === "inbound"');
     expect(messages).toContain('message.status !== "read"');
     expect(messages).toContain(
-      "markedReadSignature.current = unreadClinicMessageIds",
+      "useVisibleMessageRead",
     );
-    expect(messages).toContain("markMessagesRead.mutate({})");
+    expect(messages).toContain("markMessagesRead.mutateAsync({ messageIds }");
     expect(messages).toContain(
       "formatPortalDateTime(\n                        message.createdAt,\n                        undefined,\n                        data.timezone",
     );

@@ -411,6 +411,8 @@ export function BookingTab() {
 
       <BookingIntakeSettings
         selectedFieldKeys={config.intakeFieldKeys}
+        requiredFieldKeys={config.requiredIntakeFieldKeys}
+        onRequiredChange={(requiredIntakeFieldKeys) => setConfig((current) => ({ ...current, requiredIntakeFieldKeys }))}
         onChange={(intakeFieldKeys) =>
           setConfig((current) => ({ ...current, intakeFieldKeys }))
         }

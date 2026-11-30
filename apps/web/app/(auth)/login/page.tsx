@@ -12,7 +12,7 @@ import { AUTH_PASSWORD_MAX_LENGTH } from "@/lib/auth-password-policy";
 import { PawMark } from "@/components/brand/paw-mark";
 import { DemoLogin } from "@/components/demo/demo-login";
 import { isValidEmail } from "@/lib/utils";
-import { safeAuthNextPath } from "@/lib/auth-redirect";
+import { loginNextPath } from "@/lib/auth-redirect";
 import { loginErrorMessage } from "@/lib/login-error-message";
 
 const DEMO_MODE = process.env.NEXT_PUBLIC_DEMO_MODE?.trim() === "true";
@@ -35,10 +35,7 @@ function PracticeLogin() {
   const router = useRouter();
   const searchParams = useSearchParams();
   const checkoutState = searchParams.get("checkout");
-  const nextPath = safeAuthNextPath(
-    searchParams.get("next"),
-    checkoutState === "cancelled" ? "/settings?tab=billing" : "/post-login",
-  );
+  const nextPath = loginNextPath(searchParams.get("next"), checkoutState);
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [error, setError] = useState("");

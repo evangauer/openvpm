@@ -27,13 +27,14 @@ function createDb(options?: {
   updated?: Array<{ id: string }>;
 }) {
   const selectResults: unknown[][] = [
+    [{ recoveryHold: false }],
     [{ id: PRACTICE_ID, timezone: "America/New_York" }],
     options?.current ?? [],
   ];
   const select = vi.fn(() => {
     const result = selectResults.shift() ?? [];
     const afterWhere = {
-      limit: vi.fn(async () => result),
+      limit: vi.fn(() => afterWhere),
       orderBy: vi.fn(() => afterWhere),
       for: vi.fn(async () => result),
       then: (
@@ -128,6 +129,7 @@ describe("care reminder dismissal", () => {
 
     expect(updateSet).toHaveBeenCalledWith({
       status: "dismissed",
+      snoozedUntil: null,
       dismissedAt: new Date("2026-08-24T18:30:00.000Z"),
       dismissedBy: USER_ID,
       dismissalReason: "Duplicate reminders from legacy import",

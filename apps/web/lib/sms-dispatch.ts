@@ -1,3 +1,5 @@
+import { prepareCampaignSmsBody } from "@/lib/messaging/campaign-sms-body";
+export { prepareCampaignSmsBody, SMS_COMPLIANCE_FOOTER, SMS_MAX_BODY_LENGTH } from "@/lib/messaging/campaign-sms-body";
 import { createHash } from "node:crypto";
 import {
   and,
@@ -64,8 +66,6 @@ import {
 import { isQuietHours } from "@/lib/messaging/reminders";
 import { hasBlockingSmsProviderEventForDispatchInTransaction } from "@/lib/messaging/sms-provider-event-operations";
 
-export const SMS_COMPLIANCE_FOOTER = "Reply STOP to opt out or HELP for help.";
-export const SMS_MAX_BODY_LENGTH = 1600;
 export const SMS_AMBIGUITY_LOOKBACK_MS = 30 * 24 * 60 * 60 * 1000;
 export const SMS_RECONCILIATION_STALE_MS = 15 * 60 * 1000;
 
@@ -76,9 +76,6 @@ class ProviderAttestedNoProjectionConflictError extends Error {
     );
   }
 }
-
-const EMBEDDED_COMPLIANCE_COPY =
-  /\breply\s+(?:stop|help)\b|\bstop\s+to\s+opt\s*out\b|\bhelp\s+for\s+help\b/i;
 
 export type SmsDispatchOutcome =
   | "accepted"
@@ -180,44 +177,6 @@ function accepted(
     attemptId,
     replayed,
   };
-}
-
-export function prepareCampaignSmsBody(input: {
-  registeredDisplayName: string;
-  content: string;
-}): { success: true; body: string } | { success: false; error: string } {
-  const displayName = input.registeredDisplayName.trim();
-  let content = input.content.trim();
-  if (!displayName) {
-    return {
-      success: false,
-      error: "Registered clinic display name is blank.",
-    };
-  }
-  if (!content) {
-    return { success: false, error: "SMS message content cannot be blank." };
-  }
-  if (EMBEDDED_COMPLIANCE_COPY.test(content)) {
-    return {
-      success: false,
-      error:
-        "Do not add STOP or HELP instructions; OpenVPM adds the registered compliance footer automatically.",
-    };
-  }
-  const repeatedPrefix = `${displayName}:`;
-  if (
-    content.toLocaleLowerCase().startsWith(repeatedPrefix.toLocaleLowerCase())
-  ) {
-    content = content.slice(repeatedPrefix.length).trim();
-  }
-  const body = `${displayName}: ${content} ${SMS_COMPLIANCE_FOOTER}`;
-  if (body.length > SMS_MAX_BODY_LENGTH) {
-    return {
-      success: false,
-      error: `Final SMS body exceeds ${SMS_MAX_BODY_LENGTH} characters after clinic identity and compliance copy are added.`,
-    };
-  }
-  return { success: true, body };
 }
 
 function bodyHash(body: string): string {
@@ -1095,6 +1054,18 @@ async function dispatchWinner(
         return rejected;
       }
 
+      if (attempt.source === "care_reminder" || attempt.source === "operator_resend") {
+        // Revalidate and lock the reviewed chart, household and task only here,
+        // inside the recipient/provider transaction. Never inherit outer locks.
+        const { validateCareReminderSmsDispatch } = await import("@/lib/care-reminder-preview");
+        const error = await validateCareReminderSmsDispatch(tx as unknown as Database, attempt);
+        if (error) {
+          const rejected: SendMessageResult = { status: "definite_failure", error };
+          await appendProviderResult(tx as unknown as Database, attempt, rejected);
+          return rejected;
+        }
+      }
+
       // A reminder claimant that stalled while another sender took the
       // reminder over must not send. The row lock is held through the
       // provider call.
@@ -1110,7 +1081,7 @@ async function dispatchWinner(
         const rejected: SendMessageResult = {
           status: "definite_failure",
           error:
-            "Another send took over this reminder before dispatch; this one was stopped.",
+            "This reminder was superseded or the appointment is no longer eligible; this send was stopped.",
         };
         await appendProviderResult(
           tx as unknown as Database,
@@ -1275,10 +1246,6 @@ async function sendSmsInternal(
     );
   }
 
-  if (!(await practiceAllowsExternalSideEffects(db, options.practiceId))) {
-    return failure(RECOVERY_HOLD_BLOCK_MESSAGE);
-  }
-
   const hostedExternalSend =
     billingEnforced() && !envFlagEnabled("NEXT_PUBLIC_DEMO_MODE");
   if (hostedExternalSend) {
@@ -1290,6 +1257,10 @@ async function sendSmsInternal(
       return failure("Hosted SMS requires an explicit consented client.");
     }
   }
+  if (!(await withSystem(db, tx => practiceAllowsExternalSideEffects(tx, options.practiceId)))) {
+    return failure(RECOVERY_HOLD_BLOCK_MESSAGE);
+  }
+
   const initialTransport = await resolveMessagingTransport({
     practiceId: options.practiceId,
     locationId: options.locationId,

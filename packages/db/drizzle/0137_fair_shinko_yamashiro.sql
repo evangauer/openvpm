@@ -1,0 +1,1 @@
+ALTER TABLE "communications" ADD COLUMN "care_reminder_delivery" jsonb;

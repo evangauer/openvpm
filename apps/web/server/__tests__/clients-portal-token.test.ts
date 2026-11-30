@@ -86,6 +86,7 @@ function createUpdateDb(updatedRows: unknown[]) {
 }
 
 afterEach(() => {
+  vi.unstubAllEnvs();
   vi.clearAllMocks();
   mocks.generatePortalAccessToken.mockReturnValue("portal-token-1");
 });
@@ -114,6 +115,7 @@ describe("clients portal access tokens", () => {
   });
 
   it("rotates a portal access token through a tenant-scoped client update", async () => {
+    vi.stubEnv("NEXTAUTH_SECRET", "synthetic-clinic-contact-test-secret-with-enough-entropy");
     mocks.generatePortalAccessToken.mockReturnValue("portal-token-2");
     const { db, updateSet } = createUpdateDb([
       { id: CLIENT_ID },
@@ -121,7 +123,7 @@ describe("clients portal access tokens", () => {
 
     await expect(
       callerWithDb(db).rotatePortalAccessToken({ id: CLIENT_ID })
-    ).resolves.toEqual({ id: CLIENT_ID, accessToken: "portal-token-2" });
+    ).resolves.toEqual({ id: CLIENT_ID, accessToken: "portal-token-2", recoveryContext: expect.stringMatching(/^pc1\./) });
 
     expect(updateSet).toHaveBeenNthCalledWith(
       1,
@@ -138,6 +140,7 @@ describe("clients portal access tokens", () => {
   });
 
   it("rejects portal token rotation for missing or cross-tenant clients", async () => {
+    vi.stubEnv("NEXTAUTH_SECRET", "synthetic-clinic-contact-test-secret-with-enough-entropy");
     const { db, updateSet } = createUpdateDb([]);
 
     await expect(

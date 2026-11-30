@@ -1,3 +1,13 @@
+import { loadOwnerInvoice } from "@/lib/billing/owner-invoice";
+import { appointmentClientRequestSql } from "@/lib/booking/request-origin";
+import { ownerInvoicePatientVisible } from "@/lib/billing/owner-invoice-access";
+import { invoiceLocaleSql } from "@/lib/billing/invoice-locale";
+import { loadOwnerShare, lastOwnerShare } from "@/lib/owner-documents/service";
+import { ownerDocumentShares } from "@openpims/db";
+import { submitOwnerRequest } from "@/lib/portal/owner-requests";
+import { ownerRequests } from "@openpims/db";
+import { bookingIntakeSubmissions } from "@openpims/db";
+import { bookingIntakeAnswers } from "@/lib/booking/request-policy";
 import { z } from "zod";
 import { eq, and, isNull, desc, sql, ne } from "drizzle-orm";
 import { TRPCError } from "@trpc/server";
@@ -16,6 +26,7 @@ import {
   communications,
   practices,
   locations,
+  bookingPages,
   clinicalRecordCorrections,
 } from "@openpims/db";
 import { users } from "@openpims/db";
@@ -68,6 +79,19 @@ import {
   takeAppointmentSchedulingLock,
 } from "@/lib/scheduling/location";
 import { normalizePortalBrandColor } from "@/lib/portal/branding";
+
+import { parseBookingPageConfig, bookingWindowForDate, isDateWithinBookingWindow, minimumBookableInstant } from "@/lib/booking/page-config";
+import { previsitIntakeInput } from "@/lib/booking/previsit-intake";
+import { assertBookingType, assertBookingSlot, validateBookingIntake } from "@/lib/booking/request-policy";
+
+async function portalBookingPolicy(db: any, practiceId: string) {
+  const pages = await db.select({ config: bookingPages.config }).from(bookingPages)
+    .where(and(eq(bookingPages.practiceId, practiceId), eq(bookingPages.published, true), isNull(bookingPages.deletedAt)))
+    .for("share");
+  // Do not guess between conflicting public policies.
+  if (pages.length !== 1) throw new TRPCError({ code: "PRECONDITION_FAILED", message: "Online appointment requests are unavailable. Please contact the clinic." });
+  return parseBookingPageConfig(pages[0].config);
+}
 
 const portalBookingDateInput = clinicalDateInput("Booking date");
 const portalBookingTimeInput = z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/, {
@@ -328,6 +352,31 @@ async function assertPortalWriteAccess(
 }
 
 export const portalRouter = createRouter({
+  getOwnerRequests: portalProcedure.input(z.object({patientId:z.string().guid().optional(),targetId:z.string().guid().optional(),state:z.enum(["pending","accepted","declined"]).optional(),kind:z.enum(["appointment","refill"]).optional(),offset:z.number().int().min(0).max(100000).default(0)}).optional()).query(async ({ctx,input}) => {
+    await assertPortalReadRateLimit(ctx.portalSessionId);
+    const client = await getClientForPortalSession(ctx.db,ctx.portalClient);
+    return ctx.db.select({request:ownerRequests,patientName:patients.name,medicationName:prescriptions.medicationName})
+      .from(ownerRequests)
+      .innerJoin(patients,and(eq(patients.id,ownerRequests.patientId),eq(patients.practiceId,client.practiceId),eq(patients.clientId,client.id),isNull(patients.deletedAt)))
+      .leftJoin(prescriptions,and(eq(prescriptions.id,ownerRequests.prescriptionId),eq(prescriptions.practiceId,client.practiceId)))
+      .where(and(eq(ownerRequests.practiceId,client.practiceId),eq(ownerRequests.clientId,client.id),input?.patientId ? eq(ownerRequests.patientId,input.patientId) : undefined,input?.targetId ? or(eq(ownerRequests.appointmentId,input.targetId),eq(ownerRequests.prescriptionId,input.targetId)) : undefined,input?.state ? eq(ownerRequests.state,input.state) : undefined,input?.kind === "refill" ? eq(ownerRequests.kind,"refill") : input?.kind === "appointment" ? ne(ownerRequests.kind,"refill") : undefined))
+      .orderBy(desc(ownerRequests.submittedAt)).limit(51).offset(input?.offset ?? 0);
+  }),
+  submitOwnerRequest: portalProcedure.input(z.object({
+    operationId:z.string().guid(),patientId:z.string().guid(),targetId:z.string().guid(),kind:z.enum(["cancel","reschedule","refill"]),
+    reason:z.string().trim().min(5).max(2000),preferredDate:portalBookingDateInput.optional(),preferredTime:portalBookingTimeInput.optional(),
+  }).superRefine((value,ctx)=>{
+    if (value.kind === "reschedule" && (!value.preferredDate || !value.preferredTime)) ctx.addIssue({code:"custom",message:"Choose a preferred date and time."});
+    if (value.kind !== "reschedule" && (value.preferredDate || value.preferredTime)) ctx.addIssue({code:"custom",message:"Preferred date and time apply only to appointment changes."});
+  })).mutation(async ({ctx,input}) => {
+    await assertPortalIpRateLimit(ctx.ip,{keyPrefix:"portal-owner-request",...PORTAL_MESSAGE_IP_RATE_LIMIT});
+    await assertPortalRateLimit({key:portalRateLimitKey("portal-owner-request",ctx.portalSessionId),limit:15,windowMs:60*60*1000,message:"Too many requests. Please call the clinic."});
+    const client = await getClientForPortalSession(ctx.db,ctx.portalClient);
+    await assertPortalWriteAccess(ctx.db,client.practiceId,"messaging");
+    const timezone = await practiceTimeZone(ctx.db,client.practiceId);
+    return ctx.db.transaction(tx => submitOwnerRequest(tx,client,input,timezone));
+  }),
+
   getClient: portalProcedure
     .input(z.object({ token: portalTokenCompatibilityInput }))
     .query(async ({ ctx }) => {
@@ -681,11 +730,8 @@ export const portalRouter = createRouter({
           startTime: appointments.startTime,
           endTime: appointments.endTime,
           status: appointments.status,
-          isClientRequest: sql<boolean>`coalesce(
-            ${appointments.notes} like '[Portal request] %'
-            or ${appointments.notes} like '[Online request] %',
-            false
-          )`,
+          isClientRequest: appointmentClientRequestSql(),
+          patientId: patients.id,
           patientName: patients.name,
           patientSpecies: patients.species,
           doctorName: users.name,
@@ -833,8 +879,8 @@ export const portalRouter = createRouter({
     }),
 
   markMessagesRead: portalProcedure
-    .input(z.object({ token: portalTokenCompatibilityInput }))
-    .mutation(async ({ ctx }) => {
+    .input(z.object({ token: portalTokenCompatibilityInput, messageIds: z.array(z.string().guid()).min(1).max(100) }))
+    .mutation(async ({ ctx, input }) => {
       await assertPortalIpRateLimit(ctx.ip, {
         keyPrefix: "portal-read",
         ...PORTAL_READ_IP_RATE_LIMIT,
@@ -847,6 +893,7 @@ export const portalRouter = createRouter({
         .set({ status: "read", readAt: new Date() })
         .where(
           and(
+            inArray(communications.id, input.messageIds),
             eq(communications.clientId, client.id),
             eq(communications.practiceId, client.practiceId),
             eq(communications.channel, "portal"),
@@ -894,8 +941,8 @@ export const portalRouter = createRouter({
           practiceName: practices.name,
           practicePhone: practices.phone,
           practiceEmail: practices.email,
-          currency: practices.currency,
-          country: practices.country,
+          currency: invoiceLocaleSql("currency"),
+          country: invoiceLocaleSql("country"),
           timezone: practices.timezone,
           tier: practices.subscriptionTier,
           billingStatus: practices.billingStatus,
@@ -923,6 +970,7 @@ export const portalRouter = createRouter({
             eq(invoices.clientId, credential.clientId),
             eq(invoices.practiceId, credential.practiceId),
             isNull(invoices.deletedAt),
+            ownerInvoicePatientVisible(),
           ),
         )
         .limit(1);
@@ -977,6 +1025,35 @@ export const portalRouter = createRouter({
       };
     }),
 
+  getDocuments: portalProcedure.input(z.object({patientId:z.string().guid().optional(),offset:z.number().int().min(0).max(100000).default(0)})).query(async({ctx,input})=>{
+    await assertPortalIpRateLimit(ctx.ip,{keyPrefix:"portal-read",...PORTAL_READ_IP_RATE_LIMIT});
+    await assertPortalReadRateLimit(ctx.portalSessionId);
+    const client=await getClientForPortalSession(ctx.db,ctx.portalClient);
+    return ctx.db.select({id:ownerDocumentShares.id,title:ownerDocumentShares.title,kind:ownerDocumentShares.kind,version:ownerDocumentShares.version,
+      patientId:patients.id,patientName:patients.name,publishedAt:ownerDocumentShares.publishedAt,publisherName:ownerDocumentShares.publisherName,
+      sourceFinalizedAt:ownerDocumentShares.sourceFinalizedAt}).from(ownerDocumentShares)
+      .innerJoin(patients,and(eq(patients.id,ownerDocumentShares.patientId),eq(patients.practiceId,client.practiceId),eq(patients.clientId,client.id),isNull(patients.deletedAt)))
+      .where(and(eq(ownerDocumentShares.practiceId,client.practiceId),eq(ownerDocumentShares.clientId,client.id),isNull(ownerDocumentShares.revokedAt),input.patientId?eq(ownerDocumentShares.patientId,input.patientId):undefined))
+      .orderBy(desc(ownerDocumentShares.publishedAt),desc(ownerDocumentShares.id)).limit(51).offset(input.offset);
+  }),
+  getDocument:portalProcedure.input(z.object({id:z.string().guid()})).query(async({ctx,input})=>{
+    await assertPortalIpRateLimit(ctx.ip,{keyPrefix:"portal-read",...PORTAL_READ_IP_RATE_LIMIT});
+    await assertPortalReadRateLimit(ctx.portalSessionId);
+    const client=await getClientForPortalSession(ctx.db,ctx.portalClient);
+    const share=await loadOwnerShare(ctx.db,client,input.id);
+    const latest=await lastOwnerShare(ctx.db,client.practiceId,share.kind==="aftercare"?{kind:"aftercare",closeoutId:share.closeoutId!}:{kind:"document",fileId:share.fileId!});
+    return {id:share.id,title:share.title,kind:share.kind,version:share.version,publishedAt:share.publishedAt,publisherName:share.publisherName,patientName:share.patientName,species:share.species,clientName:share.clientName,
+      snapshot:share.snapshot,sourceFinalizedAt:share.sourceFinalizedAt,isCurrent:latest?.id===share.id,
+      newerShareId:latest?.id!==share.id&&!latest?.revokedAt?latest?.id??null:null,downloadUrl:`/api/portal/documents/${share.id}`};
+  }),
+
+  getInvoice:portalProcedure.input(z.object({id:z.string().guid()})).query(async({ctx,input})=>{
+    await assertPortalIpRateLimit(ctx.ip,{keyPrefix:"portal-read",...PORTAL_READ_IP_RATE_LIMIT});
+    await assertPortalReadRateLimit(ctx.portalSessionId);
+    const client=await getClientForPortalSession(ctx.db,ctx.portalClient);
+    return loadOwnerInvoice(ctx.db,client,input.id);
+  }),
+
   getInvoices: portalProcedure
     .input(z.object({ token: portalTokenCompatibilityInput }))
     .query(async ({ ctx }) => {
@@ -1028,6 +1105,8 @@ export const portalRouter = createRouter({
       const rows = await ctx.db
         .select({
           id: invoices.id,
+          currency:invoiceLocaleSql("currency"),
+          country:invoiceLocaleSql("country"),
           status: invoices.status,
           subtotal: invoices.subtotal,
           tax: invoices.tax,
@@ -1067,7 +1146,9 @@ export const portalRouter = createRouter({
             eq(invoices.clientId, client.id),
             eq(invoices.practiceId, client.practiceId),
             ne(invoices.status, "draft"),
+            eq(invoices.isEstimate,false),
             isNull(invoices.deletedAt),
+            ownerInvoicePatientVisible(),
           ),
         )
         .orderBy(desc(invoices.createdAt));
@@ -1078,13 +1159,20 @@ export const portalRouter = createRouter({
           ...r,
           adjustedAmount: centsToMoney(adjustedCents),
           balanceDue: centsToMoney(invoiceBalanceCents(r, adjustedCents)),
-          currency,
-          country,
+          currency:r.currency??currency,
+          country:r.country??country,
           timezone,
           onlinePaymentsEnabled,
         };
       });
     }),
+
+  getBookingPolicy: portalProcedure.input(z.object({})).query(async ({ ctx }) => {
+    await assertPortalIpRateLimit(ctx.ip, { keyPrefix: "portal-read", ...PORTAL_READ_IP_RATE_LIMIT });
+    await assertPortalReadRateLimit(ctx.portalSessionId);
+    const client = await getClientForPortalSession(ctx.db, ctx.portalClient);
+    return portalBookingPolicy(ctx.db, client.practiceId);
+  }),
 
   /** Appointment types a client can choose from when booking. */
   getAppointmentTypes: portalProcedure
@@ -1096,6 +1184,8 @@ export const portalRouter = createRouter({
       });
       await assertPortalReadRateLimit(ctx.portalSessionId);
       const client = await getClientForPortalSession(ctx.db, ctx.portalClient);
+      const config = await portalBookingPolicy(ctx.db, client.practiceId);
+      if (config.bookableTypeIds.length === 0) return [];
       return ctx.db
         .select({
           id: appointmentTypes.id,
@@ -1107,6 +1197,7 @@ export const portalRouter = createRouter({
         .where(
           and(
             eq(appointmentTypes.practiceId, client.practiceId),
+            inArray(appointmentTypes.id, config.bookableTypeIds),
             isNull(appointmentTypes.deletedAt),
           ),
         )
@@ -1144,7 +1235,11 @@ export const portalRouter = createRouter({
 
       const client = await getClientForPortalSession(ctx.db, ctx.portalClient);
       const timezone = await practiceTimeZone(ctx.db, client.practiceId);
-      const { dayStart, dayEnd } = portalBookingWindow(input.date, timezone);
+      const config = await portalBookingPolicy(ctx.db, client.practiceId);
+      assertBookingType(config, input.typeId);
+      const window = bookingWindowForDate(config, input.date, timezone);
+      if (!window || !isDateWithinBookingWindow(config, input.date)) return [];
+      const { dayStart, dayEnd } = window;
       const location = await resolveAppointmentLocation(ctx.db, {
         practiceId: client.practiceId,
         locationId: input.locationId,
@@ -1217,7 +1312,7 @@ export const portalRouter = createRouter({
           slotMinutes: durationMinutes,
           busy,
         }),
-      ).map((s) => ({
+      ).filter((s) => s.start >= minimumBookableInstant(config)).map((s) => ({
         // 24h HH:MM in the practice timezone, matching the booking form input.
         time: formatPortalSlotTime(s.start, timezone),
         iso: s.start.toISOString(),
@@ -1233,6 +1328,7 @@ export const portalRouter = createRouter({
         locationId: z.string().guid().optional(),
         preferredDate: portalBookingDateInput,
         preferredTime: portalBookingTimeInput,
+        intake: previsitIntakeInput.optional(),
         reason: z.string().trim().min(1).max(PORTAL_BOOKING_REASON_MAX_LENGTH),
       }),
     )
@@ -1277,6 +1373,9 @@ export const portalRouter = createRouter({
       // the type row lock. The public procedure transaction holds both locks
       // through the conflict check and appointment insert.
       await takeAppointmentSchedulingLock(ctx.db, client.practiceId);
+      const config = await portalBookingPolicy(ctx.db, client.practiceId);
+      assertBookingType(config, input.typeId);
+      const appointmentNote = validateBookingIntake(config, input.reason, input.intake).replace("[Online request]", "[Portal request]");
       const location = await resolveAppointmentLocation(ctx.db, {
         practiceId: client.practiceId,
         locationId: input.locationId,
@@ -1302,6 +1401,7 @@ export const portalRouter = createRouter({
       const [type] = await ctx.db
         .select({
           id: appointmentTypes.id,
+          name: appointmentTypes.name,
           durationMinutes: appointmentTypes.durationMinutes,
           requiresDoctor: appointmentTypes.requiresDoctor,
         })
@@ -1331,7 +1431,7 @@ export const portalRouter = createRouter({
           durationMinutes,
           timeZone: timezone,
         });
-        assertSlotWithinPortalBookingHours(slot, input.preferredDate, timezone);
+        assertBookingSlot(config, input.preferredDate, timezone, slot);
       } catch (e) {
         throw new TRPCError({
           code: "BAD_REQUEST",
@@ -1396,9 +1496,14 @@ export const portalRouter = createRouter({
           startTime: slot.startTime,
           endTime: slot.endTime,
           status: "scheduled",
-          notes: `[Portal request] ${input.reason}`,
+          notes: appointmentNote,
         })
         .returning();
+      await ctx.db.insert(bookingIntakeSubmissions).values({
+        ownerReason: input.reason.trim(),
+        practiceId: client.practiceId, clientId: client.id, patientId: patient.id, appointmentId: appt!.id,
+        channel: "portal", answers: bookingIntakeAnswers(config, input.intake),
+      });
       await recordActivationAfterAppointmentCreated(
         ctx.db,
         client.practiceId,
@@ -1420,7 +1525,7 @@ export const portalRouter = createRouter({
             timezone,
           )}`,
           `Location: ${selectedLocation.name}`,
-          `Reason: ${input.reason}`,
+          `Details: ${appointmentNote}`,
         ].join("\n"),
         status: "pending",
         assignedTo: latestAssignedToForClient(client.practiceId, client.id),
@@ -1436,6 +1541,7 @@ export const portalRouter = createRouter({
       return {
         success: true,
         appointmentId: appt!.id,
+        receipt: { patientName: patient.name, typeName: type.name, locationName: selectedLocation.name, preferredDate: input.preferredDate, preferredTime: input.preferredTime },
         message:
           "Your appointment request has been sent! The clinic will confirm your appointment.",
       };

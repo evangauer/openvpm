@@ -1,6 +1,6 @@
 import { z } from "zod";
 import { TRPCError } from "@trpc/server";
-import { eq, and, desc, sql, isNull, or, ne, isNotNull } from "drizzle-orm";
+import { eq, and, desc, sql, isNull, or, ne, isNotNull, inArray } from "drizzle-orm";
 import { createRouter, protectedProcedure, requireRole } from "../trpc";
 import {
   communications,
@@ -514,7 +514,7 @@ export const communicationsRouter = createRouter({
     }),
 
   markClientRead: inboxStaffProcedure
-    .input(z.object({ clientId: z.string().guid() }))
+    .input(z.object({ clientId: z.string().guid(), messageIds: z.array(z.string().guid()).min(1).max(100).optional() }))
     .mutation(async ({ ctx, input }) => {
       const [client] = await ctx.db
         .select({ id: clients.id })
@@ -542,6 +542,7 @@ export const communicationsRouter = createRouter({
             activePracticePredicate(ctx.practiceId),
             eq(communications.clientId, input.clientId),
             eq(communications.direction, "inbound"),
+            input.messageIds ? inArray(communications.id, input.messageIds) : undefined,
             isNull(communications.readAt),
             ne(communications.status, "read"),
             isNull(communications.deletedAt),

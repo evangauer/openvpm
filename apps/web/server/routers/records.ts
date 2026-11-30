@@ -1,3 +1,4 @@
+import { lockOwnerRequest, acceptOwnerRequest, assertOwnerRequestReplay } from "@/lib/portal/owner-requests";
 import { isSupportedQuantity } from "@/lib/quantity";
 import { z } from "zod";
 import { createHash, randomUUID } from "node:crypto";
@@ -1023,6 +1024,7 @@ async function deductDispensedProductStock(
 }
 
 type LockedPrescription = {
+  updatedAt: Date;
   id: string;
   patientId: string;
   productId: string | null;
@@ -1040,6 +1042,7 @@ async function lockPrescriptionForLifecycle(
   const [prescription] = await ctx.db
     .select({
       id: prescriptions.id,
+      updatedAt: prescriptions.updatedAt,
       patientId: prescriptions.patientId,
       productId: prescriptions.productId,
       quantity: prescriptions.quantity,
@@ -1689,15 +1692,34 @@ export const recordsRouter = createRouter({
     .mutation(async ({ ctx, input }) => {
       let note;
       try {
-        note = await ctx.db.transaction((tx) =>
-          createFinalizedAppointmentSoapNote(tx as unknown as Database, {
+        note = await ctx.db.transaction(async (tx) => {
+          const created = await createFinalizedAppointmentSoapNote(
+            tx as unknown as Database,
+            {
+              practiceId: ctx.practiceId,
+              patientId: input.patientId,
+              appointmentId: input.appointmentId,
+              actor: { id: ctx.user.id, name: ctx.user.name },
+              sections: input,
+              rejectReviewMarkers: true,
+            },
+          );
+          // Content-free: the note text lives in the record, not the audit.
+          await tx.insert(auditLog).values({
             practiceId: ctx.practiceId,
-            patientId: input.patientId,
-            appointmentId: input.appointmentId,
-            actor: { id: ctx.user.id, name: ctx.user.name },
-            sections: input,
-          }),
-        );
+            userId: ctx.user.id,
+            action: "createSoapNote",
+            entityType: "records",
+            entityId: created.id,
+            changes: {
+              patientId: created.patientId,
+              appointmentId: created.appointmentId,
+              noteId: created.id,
+            },
+            ipAddress: ctx.ip ?? null,
+          });
+          return created;
+        });
       } catch (error) {
         rethrowSoapLifecycleError(error);
       }
@@ -1745,14 +1767,36 @@ export const recordsRouter = createRouter({
     )
     .mutation(async ({ ctx, input }) => {
       try {
-        return await ctx.db.transaction((tx) =>
-          saveAppointmentSoapDraft(tx as unknown as Database, {
+        return await ctx.db.transaction(async (tx) => {
+          const result = await saveAppointmentSoapDraft(
+            tx as unknown as Database,
+            {
+              practiceId: ctx.practiceId,
+              ...input,
+              actor: { id: ctx.user.id, name: ctx.user.name },
+              sections: input,
+            },
+          );
+          const saved = result.outcome === "already_finalized" ? result.note : result.draft;
+          // Content-free: autosave runs every few seconds while a note is
+          // written, so the section text must never reach the audit log.
+          await tx.insert(auditLog).values({
             practiceId: ctx.practiceId,
-            ...input,
-            actor: { id: ctx.user.id, name: ctx.user.name },
-            sections: input,
-          }),
-        );
+            userId: ctx.user.id,
+            action: "saveSoapDraft",
+            entityType: "records",
+            entityId: saved.id,
+            changes: {
+              patientId: input.patientId,
+              appointmentId: input.appointmentId,
+              noteId: saved.id,
+              outcome: result.outcome,
+              revision: saved.revision,
+            },
+            ipAddress: ctx.ip ?? null,
+          });
+          return result;
+        });
       } catch (error) {
         rethrowSoapLifecycleError(error);
       }
@@ -2929,6 +2973,7 @@ export const recordsRouter = createRouter({
     .input(
       z.object({
         id: z.string().guid(),
+        ownerRequestId: z.string().guid().optional(),
         operationId: z.string().guid(),
         appointmentId: z.string().guid().optional(),
         note: z
@@ -2952,7 +2997,14 @@ export const recordsRouter = createRouter({
           reason: input.note?.trim() || null,
           appointmentId: input.appointmentId,
         });
-        if (replay) return replay;
+        if (replay) {
+          if (input.ownerRequestId) {
+            const request = await lockOwnerRequest(tx,ctx.practiceId,input.ownerRequestId,{...replay.prescription,kind:"refill"});
+            if (request.state !== "accepted" || request.result?.prescriptionEventId !== replay.event.id || request.result?.operationId !== input.operationId) throw new TRPCError({code:"CONFLICT",message:"This refill does not belong to the request decision."});
+            assertOwnerRequestReplay(request,{operationId:input.operationId,note:input.note?.trim() || null,appointmentId:input.appointmentId ?? null});
+          }
+          return replay;
+        }
 
         let routedPatientId: string | null = null;
         if (input.appointmentId) {
@@ -3000,6 +3052,8 @@ export const recordsRouter = createRouter({
             message: "Prescription patient changed. Refresh and try again.",
           });
         }
+        const request = input.ownerRequestId ? await lockOwnerRequest(tx,ctx.practiceId,input.ownerRequestId,{...prescription,kind:"refill"}) : null;
+        if (request && (request.state !== "pending" || input.operationId !== request.id)) throw new TRPCError({code:"CONFLICT",message:"Use the request's refill operation to prevent duplicate fulfillment."});
         const today = await practiceDateInput(txCtx);
         const effectiveStatus = effectivePrescriptionStatus({
           status: prescription.status,
@@ -3097,6 +3151,7 @@ export const recordsRouter = createRouter({
             medicationName: prescription.medicationName,
           });
         }
+        if (request) await acceptOwnerRequest(tx,request,ctx.user.id,input.note?.trim() || "Clinician approved the refill request.",{prescriptionEventId:event!.id,operationId:input.operationId,targetUpdatedAt:updated.updatedAt.toISOString(),decisionInput:{operationId:input.operationId,note:input.note?.trim() || null,appointmentId:input.appointmentId ?? null}});
         return {
           prescription: updated,
           event: event!,
@@ -3108,7 +3163,7 @@ export const recordsRouter = createRouter({
           result.event.eventType === "refill_dispensed"
             ? "prescription.refill_dispensed"
             : "prescription.refill_authorized";
-        await dispatchWebhookEvent(ctx.practiceId, webhookEvent, {
+        const dispatch = () => dispatchWebhookEvent(ctx.practiceId, webhookEvent, {
           id: result.prescription.id,
           patientId: result.prescription.patientId,
           productId: result.prescription.productId,
@@ -3116,6 +3171,8 @@ export const recordsRouter = createRouter({
           refillsRemaining: result.prescription.refillsRemaining,
           source: "dashboard",
         });
+        if (ctx.postCommitEffect) ctx.postCommitEffect(async () => { await dispatch(); });
+        else await dispatch();
       }
       return result;
     }),
@@ -4652,6 +4709,8 @@ export const recordsRouter = createRouter({
           fileName: files.fileName,
           fileUrl: files.fileUrl,
           mimeType: files.mimeType,
+          checksumSha256: files.checksumSha256,
+          objectVersionId: files.objectVersionId,
           fileSizeBytes: files.fileSizeBytes,
           category: files.category,
           appointmentId: files.appointmentId,

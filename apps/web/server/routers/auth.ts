@@ -1,3 +1,4 @@
+import { signupCheckoutReturnPath } from "@/lib/auth-redirect";
 import { z } from "zod";
 import { hash } from "bcryptjs";
 import { and, eq, isNull } from "drizzle-orm";
@@ -237,6 +238,7 @@ export const authRouter = createRouter({
         build: buildDraftSchema.optional(),
         /** The plan chosen before checkout; only card-gated signups use it. */
         billingCadence: z.enum(BILLING_CADENCES).optional(),
+        next: z.string().max(2_048).optional(),
       }),
     )
     .mutation(async ({ ctx, input }) => {
@@ -520,8 +522,8 @@ export const authRouter = createRouter({
                 ...(billingAccount === "openvpm" ? { billingAccount } : {}),
                 billingCadence,
                 source: "signup",
-                successUrl: `${base}/login?checkout=success`,
-                cancelUrl: `${base}/login?checkout=cancelled`,
+                successUrl: `${base}${signupCheckoutReturnPath("success", input.next)}`,
+                cancelUrl: `${base}${signupCheckoutReturnPath("cancelled", input.next)}`,
               });
               const checkoutUrl = checkout?.url;
               createdCheckoutUrl = isSafeCheckoutRedirectUrl(checkoutUrl)

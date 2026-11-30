@@ -1,14 +1,23 @@
 import { TRPCError } from "@trpc/server";
 import { z } from "zod";
-import { and, asc, desc, eq, gt, inArray, isNull, lte, sql } from "drizzle-orm";
+import {
+  and,
+  asc,
+  desc,
+  eq,
+  gt,
+  inArray,
+  isNull,
+  lte,
+  or,
+  sql,
+} from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
 import {
   careReminders,
   clients,
   communications,
   emailSuppressions,
-  locationMessaging,
-  locations,
   patients,
   practices,
   users,
@@ -19,7 +28,6 @@ import {
   clinicalDateInput,
   clinicalTextInput,
 } from "@/lib/records/clinical-inputs";
-import { formatClinicalDate } from "@/lib/records/clinical-dates";
 import { sendCareReminder } from "@/lib/email";
 import { sendCareReminderSms } from "@/lib/sms";
 import {
@@ -27,14 +35,18 @@ import {
   normalizeEmailSuppressionAddress,
 } from "@/lib/email-suppression";
 import { assertOutboundEmailAllowed } from "@/lib/outbound-email-security";
-import { hasNonBlankMessagingSender } from "@/lib/messaging/sender-query";
-import { isQuietHours } from "@/lib/messaging/reminders";
 import { withDurableSmsCommunication } from "@/lib/messaging/durable-sms-communication";
 import {
   lockPracticeForExternalSideEffects,
   RECOVERY_HOLD_BLOCK_MESSAGE,
 } from "@/lib/recovery-hold";
 import { createRouter, protectedProcedure, requireRole } from "../trpc";
+import {
+  careReminderDeliveryContext,
+  careReminderDeliveryDecision,
+  careReminderDeliveryPreview,
+  loadCareReminderCandidate,
+} from "@/lib/care-reminder-preview";
 
 const manageProcedure = protectedProcedure.use(
   requireRole("admin", "veterinarian", "technician", "front_desk"),
@@ -48,10 +60,24 @@ const reminderNotesInput = z
   .transform((value) => value || undefined);
 const expectedUpdatedAtInput = z.string().datetime();
 const careReminderDismisser = alias(users, "care_reminder_dismisser");
+const careReminderAssignee = alias(users, "care_reminder_assignee");
+function nextReminderTimestamp(current: Date) {
+  return new Date(Math.max(Date.now(), current.getTime() + 1));
+}
+async function lockReminderPractice(db: Database, practiceId: string) {
+  if (!(await lockPracticeForExternalSideEffects(db, practiceId))) {
+    throw new TRPCError({
+      code: "PRECONDITION_FAILED",
+      message: RECOVERY_HOLD_BLOCK_MESSAGE,
+    });
+  }
+  return activePractice(db, practiceId);
+}
 const outreachInput = z.object({
   reminderId: z.string().guid(),
   channel: z.enum(["email", "sms"]),
   requestId: z.string().guid(),
+  previewFingerprint: z.string().regex(/^[a-f0-9]{64}$/),
 });
 const dismissalInput = z
   .object({
@@ -109,41 +135,13 @@ function careReminderOutreachDedupeKey(
   return `${channel}:care-reminder:${practiceId}:${requestId}`;
 }
 
-async function activeCareReminderSmsSender(
-  db: Pick<Database, "select">,
-  practiceId: string,
-): Promise<{ locationId: string } | null> {
-  const senders = await db
-    .select({ locationId: locationMessaging.locationId })
-    .from(locationMessaging)
-    .innerJoin(
-      locations,
-      and(
-        eq(locations.id, locationMessaging.locationId),
-        eq(locations.practiceId, practiceId),
-        isNull(locations.deletedAt),
-      ),
-    )
-    .where(
-      and(
-        eq(locationMessaging.practiceId, practiceId),
-        isNull(locationMessaging.deletedAt),
-        eq(locationMessaging.enabled, true),
-        eq(locationMessaging.registrationStatus, "active"),
-        hasNonBlankMessagingSender(),
-      ),
-    )
-    .limit(2);
-  return senders.length === 1 ? senders[0]! : null;
-}
-
 export const careRemindersRouter = createRouter({
   list: protectedProcedure
     .input(
       z
         .object({
           status: z
-            .enum(["open", "completed", "dismissed", "all"])
+            .enum(["open", "completed", "dismissed", "snoozed", "all"])
             .default("open"),
           due: z.enum(["all", "overdue", "upcoming"]).default("all"),
           patientId: z.string().guid().optional(),
@@ -167,7 +165,17 @@ export const careRemindersRouter = createRouter({
         isNull(patients.deletedAt),
         isNull(clients.deletedAt),
       ];
-      if (status !== "all") conditions.push(eq(careReminders.status, status));
+      if (status !== "all")
+        conditions.push(
+          eq(careReminders.status, status === "snoozed" ? "open" : status),
+        );
+      const awake = or(
+        isNull(careReminders.snoozedUntil),
+        lte(careReminders.snoozedUntil, today),
+      );
+      if (status === "open") conditions.push(awake!);
+      if (status === "snoozed")
+        conditions.push(gt(careReminders.snoozedUntil, today));
       if (due === "overdue") conditions.push(lte(careReminders.dueDate, today));
       if (due === "upcoming") conditions.push(gt(careReminders.dueDate, today));
       if (input?.patientId) {
@@ -180,14 +188,23 @@ export const careRemindersRouter = createRouter({
           patientId: careReminders.patientId,
           patientName: patients.name,
           patientStatus: patients.status,
+          species: patients.species,
           clientId: clients.id,
           clientName: sql<string>`${clients.firstName} || ' ' || ${clients.lastName}`,
           clientEmail: clients.email,
           clientPhone: clients.phone,
           clientSmsConsent: clients.smsConsent,
+          smsConsentAt: clients.smsConsentAt,
+          smsConsentSource: clients.smsConsentSource,
+          smsConsentDisclosure: clients.smsConsentDisclosure,
+          preferredContactMethod: clients.preferredContactMethod,
+          emailSuppressionReason: emailSuppressions.reason,
           title: careReminders.title,
           notes: careReminders.notes,
           dueDate: careReminders.dueDate,
+          snoozedUntil: careReminders.snoozedUntil,
+          assignedTo: careReminders.assignedTo,
+          assignedToName: careReminderAssignee.name,
           status: careReminders.status,
           imported: sql<boolean>`${careReminders.externalSource} is not null`,
           completedAt: careReminders.completedAt,
@@ -207,6 +224,21 @@ export const careRemindersRouter = createRouter({
             eq(careReminderDismisser.practiceId, ctx.practiceId),
           ),
         )
+        .leftJoin(
+          emailSuppressions,
+          and(
+            eq(emailSuppressions.practiceId, ctx.practiceId),
+            sql`${emailSuppressions.email} = lower(trim(${clients.email}))`,
+            isNull(emailSuppressions.deletedAt),
+          ),
+        )
+        .leftJoin(
+          careReminderAssignee,
+          and(
+            eq(careReminders.assignedTo, careReminderAssignee.id),
+            eq(careReminderAssignee.practiceId, ctx.practiceId),
+          ),
+        )
         .where(and(...conditions))
         .orderBy(
           status === "completed"
@@ -220,13 +252,30 @@ export const careRemindersRouter = createRouter({
 
       const [counts] = await ctx.db
         .select({
-          open: sql<number>`count(*) filter (where ${careReminders.status} = 'open')::int`,
-          overdue: sql<number>`count(*) filter (where ${careReminders.status} = 'open' and ${careReminders.dueDate} <= ${today})::int`,
-          upcoming: sql<number>`count(*) filter (where ${careReminders.status} = 'open' and ${careReminders.dueDate} > ${today})::int`,
+          open: sql<number>`count(*) filter (where ${careReminders.status} = 'open' and ${awake})::int`,
+          overdue: sql<number>`count(*) filter (where ${careReminders.status} = 'open' and ${awake} and ${careReminders.dueDate} <= ${today})::int`,
+          upcoming: sql<number>`count(*) filter (where ${careReminders.status} = 'open' and ${awake} and ${careReminders.dueDate} > ${today})::int`,
+          snoozed: sql<number>`count(*) filter (where ${careReminders.status} = 'open' and ${careReminders.snoozedUntil} > ${today})::int`,
           completed: sql<number>`count(*) filter (where ${careReminders.status} = 'completed')::int`,
           dismissed: sql<number>`count(*) filter (where ${careReminders.status} = 'dismissed')::int`,
         })
         .from(careReminders)
+        .innerJoin(
+          patients,
+          and(
+            eq(careReminders.patientId, patients.id),
+            eq(patients.practiceId, ctx.practiceId),
+            isNull(patients.deletedAt),
+          ),
+        )
+        .innerJoin(
+          clients,
+          and(
+            eq(patients.clientId, clients.id),
+            eq(clients.practiceId, ctx.practiceId),
+            isNull(clients.deletedAt),
+          ),
+        )
         .where(
           and(
             eq(careReminders.practiceId, ctx.practiceId),
@@ -234,18 +283,254 @@ export const careRemindersRouter = createRouter({
           ),
         );
 
+      const deliveryContext = await careReminderDeliveryContext(
+        ctx.db,
+        ctx.practiceId,
+        items.map((item) => item.clientPhone),
+      );
       return {
         today,
         counts: counts ?? {
           open: 0,
           overdue: 0,
           upcoming: 0,
+          snoozed: 0,
           completed: 0,
           dismissed: 0,
         },
-        items,
+        items: items.map((item) => ({
+          ...item,
+          texting: careReminderDeliveryDecision(
+            {
+              ...item,
+              reminderId: item.id,
+              practiceId: ctx.practiceId,
+              smsConsent: item.clientSmsConsent,
+              lastContactedAt: null,
+            },
+            "sms",
+            deliveryContext,
+          ),
+        })),
       };
     }),
+
+  assignees: manageProcedure.query(async ({ ctx }) => {
+    await activePractice(ctx.db, ctx.practiceId);
+    return ctx.db
+      .select({ id: users.id, name: users.name, role: users.role })
+      .from(users)
+      .where(
+        and(
+          eq(users.practiceId, ctx.practiceId),
+          isNull(users.deletedAt),
+          inArray(users.role, [
+            "admin",
+            "veterinarian",
+            "technician",
+            "front_desk",
+          ]),
+        ),
+      )
+      .orderBy(asc(users.name), asc(users.id));
+  }),
+
+  update: manageProcedure
+    .input(
+      z.object({
+        id: z.string().guid(),
+        expectedUpdatedAt: expectedUpdatedAtInput,
+        title: reminderTitleInput,
+        notes: reminderNotesInput,
+        dueDate: clinicalDateInput("Due date"),
+        assignedTo: z.string().guid().nullable(),
+      }),
+    )
+    .mutation(async ({ ctx, input }) =>
+      ctx.db.transaction(async (tx) => {
+        await lockReminderPractice(tx as unknown as Database, ctx.practiceId);
+        const [current] = await tx
+          .select({
+            id: careReminders.id,
+            status: careReminders.status,
+            updatedAt: careReminders.updatedAt,
+            assignedTo: careReminders.assignedTo,
+          })
+          .from(careReminders)
+          .innerJoin(
+            patients,
+            and(
+              eq(patients.id, careReminders.patientId),
+              eq(patients.practiceId, ctx.practiceId),
+              isNull(patients.deletedAt),
+            ),
+          )
+          .innerJoin(
+            clients,
+            and(
+              eq(clients.id, patients.clientId),
+              eq(clients.practiceId, ctx.practiceId),
+              isNull(clients.deletedAt),
+            ),
+          )
+          .where(
+            and(
+              eq(careReminders.id, input.id),
+              eq(careReminders.practiceId, ctx.practiceId),
+              isNull(careReminders.deletedAt),
+            ),
+          )
+          .limit(1)
+          .for("update", { of: careReminders });
+        if (!current)
+          throw new TRPCError({
+            code: "NOT_FOUND",
+            message: "Care reminder not found",
+          });
+        if (current.status !== "open")
+          throw new TRPCError({
+            code: "PRECONDITION_FAILED",
+            message: "Reopen this reminder before editing it.",
+          });
+        if (
+          current.updatedAt.getTime() !==
+          new Date(input.expectedUpdatedAt).getTime()
+        )
+          throw new TRPCError({
+            code: "CONFLICT",
+            message: "This reminder changed. Refresh before editing it.",
+          });
+        if (input.assignedTo && input.assignedTo !== current.assignedTo) {
+          const [assignee] = await tx
+            .select({ id: users.id })
+            .from(users)
+            .where(
+              and(
+                eq(users.id, input.assignedTo),
+                eq(users.practiceId, ctx.practiceId),
+                isNull(users.deletedAt),
+                inArray(users.role, [
+                  "admin",
+                  "veterinarian",
+                  "technician",
+                  "front_desk",
+                ]),
+              ),
+            )
+            .limit(1)
+            .for("share");
+          if (!assignee)
+            throw new TRPCError({
+              code: "BAD_REQUEST",
+              message: "Choose an active staff member from this clinic.",
+            });
+        }
+        const [updated] = await tx
+          .update(careReminders)
+          .set({
+            title: input.title,
+            notes: input.notes ?? null,
+            dueDate: input.dueDate,
+            assignedTo: input.assignedTo,
+            updatedAt: nextReminderTimestamp(current.updatedAt),
+          })
+          .where(
+            and(
+              eq(careReminders.id, current.id),
+              eq(careReminders.practiceId, ctx.practiceId),
+            ),
+          )
+          .returning();
+        return updated!;
+      }),
+    ),
+
+  snooze: manageProcedure
+    .input(
+      z.object({
+        id: z.string().guid(),
+        expectedUpdatedAt: expectedUpdatedAtInput,
+        until: clinicalDateInput("Snooze until").nullable(),
+      }),
+    )
+    .mutation(async ({ ctx, input }) =>
+      ctx.db.transaction(async (tx) => {
+        const practice = await lockReminderPractice(
+          tx as unknown as Database,
+          ctx.practiceId,
+        );
+        const today = formatDateInputForTimeZone(new Date(), practice.timezone);
+        if (input.until && input.until <= today)
+          throw new TRPCError({
+            code: "BAD_REQUEST",
+            message: "Choose a future date or resume this reminder now.",
+          });
+        const [current] = await tx
+          .select({
+            id: careReminders.id,
+            status: careReminders.status,
+            updatedAt: careReminders.updatedAt,
+          })
+          .from(careReminders)
+          .innerJoin(
+            patients,
+            and(
+              eq(patients.id, careReminders.patientId),
+              eq(patients.practiceId, ctx.practiceId),
+              isNull(patients.deletedAt),
+            ),
+          )
+          .innerJoin(
+            clients,
+            and(
+              eq(clients.id, patients.clientId),
+              eq(clients.practiceId, ctx.practiceId),
+              isNull(clients.deletedAt),
+            ),
+          )
+          .where(
+            and(
+              eq(careReminders.id, input.id),
+              eq(careReminders.practiceId, ctx.practiceId),
+              isNull(careReminders.deletedAt),
+            ),
+          )
+          .limit(1)
+          .for("update", { of: careReminders });
+        if (!current)
+          throw new TRPCError({
+            code: "NOT_FOUND",
+            message: "Care reminder not found",
+          });
+        if (current.status !== "open")
+          throw new TRPCError({
+            code: "PRECONDITION_FAILED",
+            message: "Only open reminders can be snoozed.",
+          });
+        if (
+          current.updatedAt.getTime() !==
+          new Date(input.expectedUpdatedAt).getTime()
+        )
+          throw new TRPCError({
+            code: "CONFLICT",
+            message: "This reminder changed. Refresh before snoozing it.",
+          });
+        const [updated] = await tx
+          .update(careReminders)
+          .set({
+            snoozedUntil: input.until,
+            updatedAt: nextReminderTimestamp(current.updatedAt),
+          })
+          .where(
+            and(
+              eq(careReminders.id, current.id),
+              eq(careReminders.practiceId, ctx.practiceId),
+            ),
+          )
+          .returning();
+        return updated!;
+      }),
+    ),
 
   create: manageProcedure
     .input(
@@ -257,10 +542,18 @@ export const careRemindersRouter = createRouter({
       }),
     )
     .mutation(async ({ ctx, input }) => {
-      await activePractice(ctx.db, ctx.practiceId);
+      await lockReminderPractice(ctx.db, ctx.practiceId);
       const [patient] = await ctx.db
         .select({ id: patients.id })
         .from(patients)
+        .innerJoin(
+          clients,
+          and(
+            eq(clients.id, patients.clientId),
+            eq(clients.practiceId, ctx.practiceId),
+            isNull(clients.deletedAt),
+          ),
+        )
         .where(
           and(
             eq(patients.id, input.patientId),
@@ -289,6 +582,27 @@ export const careRemindersRouter = createRouter({
       return reminder!;
     }),
 
+  previewOutreach: manageProcedure
+    .input(
+      z.object({
+        reminderId: z.string().guid(),
+        channel: z.enum(["email", "sms"]),
+      }),
+    )
+    .query(async ({ ctx, input }) => {
+      const reminder = await loadCareReminderCandidate(
+        ctx.db,
+        ctx.practiceId,
+        input.reminderId,
+      );
+      const context = await careReminderDeliveryContext(
+        ctx.db,
+        ctx.practiceId,
+        [reminder.clientPhone],
+      );
+      return careReminderDeliveryPreview(reminder, input.channel, context);
+    }),
+
   sendOutreach: manageProcedure
     .input(outreachInput)
     .mutation(async ({ ctx, input }) => {
@@ -301,110 +615,57 @@ export const careRemindersRouter = createRouter({
           });
         }
 
-        const [reminder] = await db
-          .select({
-            id: careReminders.id,
-            title: careReminders.title,
-            dueDate: careReminders.dueDate,
-            status: careReminders.status,
-            patientName: patients.name,
-            clientId: clients.id,
-            clientFirstName: clients.firstName,
-            clientLastName: clients.lastName,
-            clientEmail: clients.email,
-            clientPhone: clients.phone,
-            clientSmsConsent: clients.smsConsent,
-            emailSuppressionReason: emailSuppressions.reason,
-            practiceName: practices.name,
-            practicePhone: practices.phone,
-            practiceAddress: practices.address,
-            practiceTimezone: practices.timezone,
-          })
-          .from(careReminders)
-          .innerJoin(
-            patients,
-            and(
-              eq(careReminders.patientId, patients.id),
-              eq(patients.practiceId, ctx.practiceId),
-              isNull(patients.deletedAt),
-            ),
-          )
-          .innerJoin(
-            clients,
-            and(
-              eq(patients.clientId, clients.id),
-              eq(clients.practiceId, ctx.practiceId),
-              isNull(clients.deletedAt),
-            ),
-          )
-          .innerJoin(
-            practices,
-            and(eq(practices.id, ctx.practiceId), isNull(practices.deletedAt)),
-          )
-          .leftJoin(
-            emailSuppressions,
-            and(
-              eq(emailSuppressions.practiceId, ctx.practiceId),
-              sql`${emailSuppressions.email} = lower(trim(${clients.email}))`,
-              isNull(emailSuppressions.deletedAt),
-            ),
-          )
-          .where(
-            and(
-              eq(careReminders.id, input.reminderId),
-              eq(careReminders.practiceId, ctx.practiceId),
-              isNull(careReminders.deletedAt),
-            ),
-          )
-          .limit(1);
-        if (!reminder) {
+        // Serialize deliberate sends without holding a reminder/patient/client
+        // row across the separate SMS dispatcher transaction.
+        await db.execute(
+          sql`select pg_advisory_xact_lock(hashtextextended(${`care-reminder-outreach:${ctx.practiceId}:${input.reminderId}`}, 0))`,
+        );
+        const reminder = await loadCareReminderCandidate(
+          db,
+          ctx.practiceId,
+          input.reminderId,
+          input.channel === "email" ? "delivery" : false,
+        );
+        const context = await careReminderDeliveryContext(db, ctx.practiceId, [
+          reminder.clientPhone,
+        ]);
+        const preview = careReminderDeliveryPreview(
+          reminder,
+          input.channel,
+          context,
+        );
+        if (preview.fingerprint !== input.previewFingerprint)
           throw new TRPCError({
-            code: "NOT_FOUND",
-            message: "Care reminder not found",
+            code: "CONFLICT",
+            message:
+              "This reminder or recipient changed. Refresh the preview and review it before sending.",
           });
-        }
-        if (reminder.status !== "open") {
+        if (!preview.eligible)
           throw new TRPCError({
             code: "PRECONDITION_FAILED",
-            message: "Only open care reminders can be sent to a client.",
+            message: preview.reason ?? "This reminder cannot be sent.",
           });
-        }
-
-        const clientName =
-          [reminder.clientFirstName, reminder.clientLastName]
-            .filter(Boolean)
-            .join(" ") || "Client";
-        const dueDate = formatClinicalDate(
-          reminder.dueDate,
-          reminder.practiceTimezone,
-          reminder.dueDate,
-        );
-        const subject = `Care Reminder for ${reminder.patientName}`;
-        const content = `Hello ${clientName},\n\nThis is a reminder from our veterinary team about ${reminder.patientName}: ${reminder.title}. The reminder date is ${dueDate}. Please contact us if you have questions or would like to schedule.`;
+        const { clientName } = reminder;
+        const { subject, content, dueLabel: dueDate } = preview;
         const dedupeKey = careReminderOutreachDedupeKey(
           ctx.practiceId,
           input.channel,
           input.requestId,
         );
-
-        let email: string | null = null;
-        let smsSender: { locationId: string } | null = null;
+        const email = normalizeEmailSuppressionAddress(reminder.clientEmail);
         if (input.channel === "email") {
-          email = normalizeEmailSuppressionAddress(reminder.clientEmail);
-          if (!email) {
+          if (!email)
             throw new TRPCError({
               code: "BAD_REQUEST",
               message: "Client does not have an email address on file",
             });
-          }
-          if (reminder.emailSuppressionReason) {
+          if (reminder.emailSuppressionReason)
             throw new TRPCError({
               code: "BAD_REQUEST",
               message: emailSuppressionSendBlockMessage(
                 reminder.emailSuppressionReason,
               ),
             });
-          }
           await assertOutboundEmailAllowed({
             practiceId: ctx.practiceId,
             practiceCreatedAt: ctx.user.practiceCreatedAt,
@@ -414,29 +675,6 @@ export const careRemindersRouter = createRouter({
             ip: ctx.ip,
             operation: "care_reminder",
           });
-        } else {
-          if (!reminder.clientPhone || !reminder.clientSmsConsent) {
-            throw new TRPCError({
-              code: "BAD_REQUEST",
-              message:
-                "Client does not have an SMS-consented phone number on file",
-            });
-          }
-          if (isQuietHours(new Date(), reminder.practiceTimezone)) {
-            throw new TRPCError({
-              code: "PRECONDITION_FAILED",
-              message:
-                "SMS reminders cannot be sent during quiet hours (9 PM–8 AM local time). Try again after 8 AM.",
-            });
-          }
-          smsSender = await activeCareReminderSmsSender(db, ctx.practiceId);
-          if (!smsSender) {
-            throw new TRPCError({
-              code: "BAD_REQUEST",
-              message:
-                "Set up exactly one active clinic texting number before sending care reminders by SMS",
-            });
-          }
         }
 
         const insertCommunication = async (
@@ -453,6 +691,12 @@ export const careRemindersRouter = createRouter({
               content,
               status: "pending",
               dedupeKey,
+              careReminderDelivery: {
+                reminderId: reminder.reminderId,
+                patientId: reminder.patientId,
+                recipient: preview.recipient!,
+                previewFingerprint: preview.fingerprint,
+              },
             })
             .onConflictDoNothing({ target: communications.dedupeKey })
             .returning();
@@ -479,6 +723,9 @@ export const careRemindersRouter = createRouter({
             });
           }
           if (
+            existing.careReminderDelivery?.previewFingerprint !==
+              preview.fingerprint ||
+            existing.careReminderDelivery?.recipient !== preview.recipient ||
             existing.content !== content ||
             (existing.subject ?? null) !==
               (input.channel === "email" ? subject : null)
@@ -492,29 +739,73 @@ export const careRemindersRouter = createRouter({
           return { communication: existing, replayed: true };
         };
 
-        const durableSms = input.channel === "sms";
-        const claim = durableSms
-          ? await withDurableSmsCommunication(
-              ctx.practiceId,
-              insertCommunication,
-            )
-          : await insertCommunication(db);
-        const communication = claim.communication;
+        // Both email and SMS claims survive a lost response or outer rollback.
+        // A fresh operation cannot supersede an unresolved provider outcome.
+        const prior = await withDurableSmsCommunication(
+          ctx.practiceId,
+          async (durable) =>
+            durable
+              .select()
+              .from(communications)
+              .where(
+                and(
+                  eq(communications.practiceId, ctx.practiceId),
+                  eq(communications.direction, "outbound"),
+                  sql`${communications.careReminderDelivery}->>'reminderId' = ${reminder.reminderId}`,
+                  isNull(communications.deletedAt),
+                ),
+              )
+              .orderBy(desc(communications.createdAt)),
+        );
+        const exactOperation = prior.find((row) => row.dedupeKey === dedupeKey);
         if (
-          claim.replayed &&
-          new Set(["sent", "delivered", "read"]).has(communication.status)
-        ) {
-          return { success: true, channel: input.channel, replayed: true };
-        }
-        if (claim.replayed) {
+          exactOperation &&
+          exactOperation.careReminderDelivery?.previewFingerprint !==
+            preview.fingerprint
+        )
           throw new TRPCError({
             code: "CONFLICT",
             message:
-              communication.status === "failed"
-                ? "This reminder delivery failed. Start a new send to retry it."
-                : "This reminder delivery is already being processed.",
+              "This operation was already used for a different recipient or reminder revision. Review its inbox result before starting another send.",
           });
-        }
+        const unresolved = prior.find(
+          (row) =>
+            row.status === "pending" ||
+            row.reminderOutcome === "outcome_unknown",
+        );
+        if (unresolved)
+          return {
+            success: false as const,
+            outcome: "outcome_unknown" as const,
+            error:
+              "A reminder send is still processing or its provider outcome is unknown. Check the inbox and ask support to reconcile it before resending.",
+          };
+        const accepted = prior.find(
+          (row) =>
+            row.careReminderDelivery?.previewFingerprint ===
+              preview.fingerprint &&
+            ["sent", "delivered", "read"].includes(row.status),
+        );
+        if (accepted)
+          return {
+            success: true as const,
+            channel: input.channel,
+            replayed: true,
+            recordedOnly:
+              accepted.providerMessageId?.startsWith("dev-console") ?? false,
+          };
+        const claim = await withDurableSmsCommunication(
+          ctx.practiceId,
+          insertCommunication,
+        );
+        const communication = claim.communication;
+        if (claim.replayed)
+          return {
+            success: false as const,
+            outcome: "definite_failure" as const,
+            error:
+              "This reminder delivery failed. Review the preview before retrying.",
+          };
 
         const result =
           input.channel === "email"
@@ -524,9 +815,9 @@ export const careRemindersRouter = createRouter({
                 patientName: reminder.patientName,
                 reminderTitle: reminder.title,
                 dueDate,
-                practiceName: reminder.practiceName,
-                practicePhone: reminder.practicePhone ?? undefined,
-                practiceAddress: reminder.practiceAddress ?? undefined,
+                practiceName: context.practice.name,
+                practicePhone: context.practice.phone ?? undefined,
+                practiceAddress: context.practice.address ?? undefined,
                 idempotencyKey: dedupeKey,
               })
             : await sendCareReminderSms({
@@ -534,34 +825,28 @@ export const careRemindersRouter = createRouter({
                 patientName: reminder.patientName,
                 reminderTitle: reminder.title,
                 dueDate,
-                practiceName: reminder.practiceName,
-                practicePhone: reminder.practicePhone ?? undefined,
+                practiceName: context.practice.name,
+                practicePhone: context.practice.phone ?? undefined,
                 practiceId: ctx.practiceId,
-                locationId: smsSender!.locationId,
+                locationId: context.sender!.locationId,
                 clientId: reminder.clientId,
                 communicationId: communication.id,
-                sourceId: reminder.id,
+                sourceId: reminder.reminderId,
                 idempotencyKey: dedupeKey,
               });
 
-        if (
-          input.channel === "sms" &&
-          !result.success &&
-          "outcome" in result &&
-          result.outcome === "outcome_unknown"
-        ) {
-          throw new TRPCError({
-            code: "CONFLICT",
-            message:
-              "The texting provider outcome is unknown. Do not resend until support confirms the outcome.",
-          });
-        }
-
+        const ambiguous =
+          !result.success && result.outcome === "outcome_unknown";
         const project = (db: Pick<Database, "update">) =>
           db
             .update(communications)
             .set({
-              status: result.success ? "sent" : "failed",
+              status: result.success
+                ? "sent"
+                : ambiguous
+                  ? "pending"
+                  : "failed",
+              reminderOutcome: ambiguous ? "outcome_unknown" : null,
               providerMessageId: result.success
                 ? "sid" in result
                   ? result.sid
@@ -576,24 +861,24 @@ export const careRemindersRouter = createRouter({
                 isNull(communications.deletedAt),
               ),
             );
-        if (durableSms) {
-          await withDurableSmsCommunication(ctx.practiceId, project);
-        } else {
-          await project(db);
-        }
-        if (!result.success) {
+        await withDurableSmsCommunication(ctx.practiceId, project);
+        if (!result.success)
           return {
-            deliveryError: result.error ?? "Could not send care reminder",
-          } as const;
-        }
-        return { success: true, channel: input.channel, replayed: false };
+            success: false as const,
+            outcome: ambiguous
+              ? ("outcome_unknown" as const)
+              : ("definite_failure" as const),
+            error: ambiguous
+              ? "The provider outcome is unknown. Do not resend until support reconciles the inbox record."
+              : (result.error ?? "Could not send care reminder"),
+          };
+        return {
+          success: true as const,
+          channel: input.channel,
+          replayed: false,
+          recordedOnly: "provider" in result && result.provider === "console",
+        };
       });
-      if ("deliveryError" in outcome) {
-        throw new TRPCError({
-          code: "BAD_REQUEST",
-          message: outcome.deliveryError,
-        });
-      }
       return outcome;
     }),
 
@@ -607,7 +892,7 @@ export const careRemindersRouter = createRouter({
     )
     .mutation(async ({ ctx, input }) => {
       return ctx.db.transaction(async (tx) => {
-        await activePractice(tx as unknown as Database, ctx.practiceId);
+        await lockReminderPractice(tx as unknown as Database, ctx.practiceId);
         const [current] = await tx
           .select({
             id: careReminders.id,
@@ -647,11 +932,12 @@ export const careRemindersRouter = createRouter({
             message: "This reminder changed. Refresh before updating it.",
           });
         }
-        const now = new Date();
+        const now = nextReminderTimestamp(current.updatedAt);
         const [updated] = await tx
           .update(careReminders)
           .set({
             status: targetStatus,
+            snoozedUntil: null,
             completedAt: input.completed ? now : null,
             completedBy: input.completed ? ctx.user.id : null,
             updatedAt: now,
@@ -678,7 +964,7 @@ export const careRemindersRouter = createRouter({
     .input(dismissalInput)
     .mutation(async ({ ctx, input }) =>
       ctx.db.transaction(async (tx) => {
-        await activePractice(tx as unknown as Database, ctx.practiceId);
+        await lockReminderPractice(tx as unknown as Database, ctx.practiceId);
         const ids = input.items.map((item) => item.id);
         const expectedById = new Map(
           input.items.map((item) => [
@@ -716,11 +1002,17 @@ export const careRemindersRouter = createRouter({
               "One or more reminders changed. Refresh before updating them.",
           });
         }
-        const now = new Date();
+        const now = new Date(
+          Math.max(
+            Date.now(),
+            ...current.map((row) => row.updatedAt.getTime() + 1),
+          ),
+        );
         const updated = await tx
           .update(careReminders)
           .set({
             status: input.dismissed ? "dismissed" : "open",
+            snoozedUntil: null,
             dismissedAt: input.dismissed ? now : null,
             dismissedBy: input.dismissed ? ctx.user.id : null,
             dismissalReason: input.dismissed ? input.reason! : null,

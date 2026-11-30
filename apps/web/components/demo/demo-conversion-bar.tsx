@@ -10,7 +10,8 @@ import {
 import { trackFunnelEvent } from "@/lib/track-funnel-event";
 import { useFunnelVisitorId } from "@/lib/funnel-visitor";
 import Link from "next/link";
-import { usePathname } from "next/navigation";
+import { Suspense } from "react";
+import { usePathname, useSearchParams } from "next/navigation";
 import { DemoRoleSwitcher } from "@/components/demo/demo-role-switcher";
 
 /**
@@ -18,6 +19,11 @@ import { DemoRoleSwitcher } from "@/components/demo/demo-role-switcher";
  * workflow they just tried, not a full PIMS rip-replace.
  */
 export function DemoConversionBar() {
+  return <Suspense fallback={null}><DemoConversionContent /></Suspense>;
+}
+
+function DemoConversionContent() {
+  const searchParams = useSearchParams();
   const pathname = usePathname();
   const visitorId = useFunnelVisitorId();
   if (!isDemoMode()) return null;
@@ -26,6 +32,7 @@ export function DemoConversionBar() {
   const href = buildCloudSignupUrl({
     appOrigin: cloudSignupAppOrigin(),
     tool,
+    next: `${pathname}?${new URLSearchParams({ tab: searchParams.get("tab") ?? "" })}`,
     source: "demo",
     medium: "product",
     campaign: `demo_${tool}`,

@@ -9,11 +9,17 @@ const mocks = vi.hoisted(() => {
   // Default: the claim still owns the reminder.
   const fenceResults: unknown[][] = [];
   const select = vi.fn((fields?: Record<string, unknown>) => {
-    const isFence =
+    const isAppointmentFence =
       Object.keys(fields ?? {}).length === 1 &&
       Object.prototype.hasOwnProperty.call(fields ?? {}, "id");
+    const isFence = Object.prototype.hasOwnProperty.call(fields ?? {}, "dedupeKey");
     const result = isFence
-      ? (fenceResults.shift() ?? [{ id: "comm-1" }])
+      ? (fenceResults.shift() ?? [{
+          id: "comm-1", clientId: "00000000-0000-0000-0000-000000000001",
+          dedupeKey: "reminder:appointment:00000000-0000-0000-0000-000000000003:2026-07-02T16:00:00.000Z",
+          subject: "Appointment Reminder",
+        }])
+      : isAppointmentFence ? [{ id: "00000000-0000-0000-0000-000000000003" }]
       : Object.prototype.hasOwnProperty.call(
       fields ?? {},
       "dispatchEligible",

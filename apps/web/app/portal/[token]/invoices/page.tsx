@@ -145,7 +145,8 @@ export default function InvoicesPage() {
         Back to portal
       </Link>
 
-      <h1 className="text-2xl font-bold text-gray-900 mb-8">Invoices</h1>
+      <h1 className="text-2xl font-bold text-gray-900 mb-4">Invoices</h1>
+      <Link href="/portal/estimates" className="mb-4 inline-flex min-h-11 items-center underline">Review shared estimates and proposals</Link>
 
       {paymentBanner && (
         <div
@@ -164,7 +165,7 @@ export default function InvoicesPage() {
           className="py-12"
           icon={Receipt}
           title="No invoices yet"
-          description="Invoices and estimates from your clinic will appear here."
+          description="Issued invoices from your clinic will appear here."
         />
       ) : (
         <>
@@ -242,6 +243,7 @@ export default function InvoicesPage() {
                       Due: {formatDate(inv.dueDate, inv.country, inv.timezone)}
                     </p>
                   )}
+                  <div className="mt-3 flex flex-wrap gap-4"><Link className="inline-flex min-h-11 items-center underline" href={`/portal/invoices/${inv.id}`}>View invoice details</Link><a className="inline-flex min-h-11 items-center underline" href={`/api/portal/invoices/${inv.id}/pdf`} download>Download PDF</a></div>
                   {canPay && (
                     <div className="mt-3">
                       <PayButton invoiceId={inv.id} />
@@ -334,6 +336,7 @@ export default function InvoicesPage() {
                         {formatDate(inv.dueDate, inv.country, inv.timezone)}
                       </td>
                       <td className="py-3">
+                        <div className="flex flex-wrap gap-3"><Link className="inline-flex min-h-11 items-center underline" href={`/portal/invoices/${inv.id}`}>Details</Link><a className="inline-flex min-h-11 items-center underline" href={`/api/portal/invoices/${inv.id}/pdf`} download>PDF</a></div>
                         {canPay && (
                           <PayButton invoiceId={inv.id} />
                         )}

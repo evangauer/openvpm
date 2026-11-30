@@ -995,7 +995,7 @@ test("sidebar clinic-day checkout preserves readable charges and refreshes colle
   await page.goto(`/billing?expand=${invoice!.id}`);
   const collections = page.getByText("Collected this month", { exact: true }).locator("..");
   await expect(collections).toContainText("$0.00");
-  await page.getByTitle("Mark as Sent", { exact: true }).click();
+  await page.getByTitle("Issue to portal", { exact: true }).click();
   await page.getByRole("button", { name: "Record Payment", exact: true }).click();
   await page.getByRole("button", { name: "Record Payment", exact: true }).last().click();
   await expect(collections).toContainText("$21.47");

@@ -9,6 +9,12 @@ vi.mock("@/lib/audit", () => ({
   recordAuditLog: mocks.recordAuditLog,
 }));
 
+// Proposal publication/restore boundaries are covered by the disposable-DB suite;
+// keep these catalog/stock tests focused on reference locking and rejection order.
+vi.mock("@/lib/billing/estimate-proposals",async(importOriginal)=>({
+  ...await importOriginal<typeof import("@/lib/billing/estimate-proposals")>(),
+  assertProposalWriteAccess:vi.fn(async()=>undefined),appendProposalRevision:vi.fn(async()=>undefined),
+}));
 const { templatesRouter } = await import("../routers/templates");
 
 const PRACTICE_ID = "00000000-0000-0000-0000-0000000000aa";

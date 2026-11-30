@@ -53,7 +53,7 @@ describe("billing invoice form UX", () => {
     expect(source).toContain("const canSubmitInvoice =");
     expect(source).toContain("isBillingInvoiceSubtotalValid(items)");
     expect(source).toContain("disabled={!canAddItem}");
-    expect(source).toContain("disabled={\n              !canSubmitInvoice");
+    expect(source).toContain("disabled={!canSubmitInvoice}");
     expect(source).toContain("description: trimmedItemDescription");
     expect(source).toContain("unitPrice: itemUnitPrice.trim()");
   });
@@ -75,7 +75,7 @@ describe("billing invoice form UX", () => {
       "const today = formatDateInputForTimeZone(new Date(), timeZone)",
     );
     expect(source).toContain("return addDateInputDays(today, 30)");
-    expect(source).toContain('const [dueDate, setDueDate] = useState("")');
+    expect(source).toContain('const [dueDate, setDueDate] = useState');
     expect(source).toContain(
       "const [dueDateTouched, setDueDateTouched] = useState(false)",
     );
@@ -84,7 +84,7 @@ describe("billing invoice form UX", () => {
       "const taxConfigReady = taxConfig !== undefined && !taxConfigQuery.error",
     );
     expect(source).toContain(
-      "if (!dueDateTouched && taxConfigReady && taxConfig)",
+      "if (!initialInvoice && !dueDateTouched && taxConfigReady && taxConfig)",
     );
     expect(source).toContain("setDueDate(defaultDueDate(taxConfig.timezone))");
     expect(source).toContain("dueDate.trim().length > 0");
@@ -187,44 +187,15 @@ describe("billing invoice form UX", () => {
 describe("billing invoice payment actions", () => {
   const source = readFileSync("app/(dashboard)/billing/page.tsx", "utf8");
 
-  it("requires explicit versioned confirmation before converting an estimate", () => {
-    expect(source).toContain('title="Convert estimate to invoice?"');
-    expect(source).toContain(
-      "This deducts tracked product stock and creates a draft invoice.",
-    );
-    expect(source).toContain("It does not charge the client");
-    expect(source).toContain("automatically reconcile visit work");
-    expect(source).toContain(
-      "expectedUpdatedAt: pendingEstimateConversion.updatedAt",
-    );
-    expect(source).toContain(
-      'toast.success("Estimate converted to draft invoice")',
-    );
-    expect(source).toContain("isPending={convertEstimate.isPending}");
-    expect(source).toContain("if (convertEstimate.isPending) return");
-    expect(source).not.toContain("window.confirm");
-  });
-
-  it("refreshes every conversion-dependent surface after success or failure", () => {
-    const conversionBlock = source.slice(
-      source.indexOf(
-        "const convertEstimate = trpc.billing.convertEstimateToInvoice",
-      ),
-      source.indexOf("const voidInvoice ="),
-    );
-    expect(conversionBlock).toContain("onSettled:");
-    expect(conversionBlock).toContain("Promise.all([");
-    expect(conversionBlock).toContain("utils.billing.listInvoices.invalidate()");
-    expect(conversionBlock).toContain("utils.billing.getInvoice.invalidate");
-    expect(conversionBlock).toContain("utils.billing.listProducts.invalidate()");
-    expect(conversionBlock).toContain("utils.inventory.list.invalidate()");
-    expect(conversionBlock).toContain(
-      "utils.billing.listDispenseChargeQueue.invalidate()",
-    );
-    expect(conversionBlock).toContain("utils.encounters.getCloseout.invalidate");
-    expect(conversionBlock).toContain(
-      "utils.encounters.getVisitReconciliation.invalidate",
-    );
+  it("routes conversion through reviewed and accepted proposal versions",()=>{
+    const review=readFileSync("app/(dashboard)/billing/estimates/[id]/page.tsx","utf8");
+    expect(source).toContain("/billing/estimates/${estimate.id}");
+    expect(review).toContain("acceptedRevisionId: current.id");
+    expect(review).toContain("acceptedDecisionId: response.id");
+    expect(review).toContain("expectedHash: current.contentHash");
+    expect(review).toContain("!reviewComplete || busy || query.isFetching");
+    expect(review).toContain("onSettled:");
+    for(const target of ["utils.billing.invalidate()","utils.inventory.list.invalidate()","utils.encounters.invalidate()"]){expect(review).toContain(target);}
   });
 
   it("only offers payment collection for sent or overdue invoice balances", () => {
@@ -288,10 +259,10 @@ describe("billing invoice payment actions", () => {
   });
 
   it("keeps one operation ID across payment and adjustment retries", () => {
-    expect(source).toContain("paymentOperationId.current ??= crypto.randomUUID()");
+    expect(source).toContain("paymentOperationId.current ??= browserUuid()");
     expect(source).toContain("operationId: paymentOperationId.current");
     expect(source).toContain(
-      "adjustmentOperationId.current ??= crypto.randomUUID()"
+      "adjustmentOperationId.current ??= browserUuid()"
     );
     expect(source).toContain("operationId: adjustmentOperationId.current");
   });
@@ -429,7 +400,8 @@ describe("billing invoice payment actions", () => {
     expect(source).toContain(
       "practiceName={verifiedBillingConfig.practiceName}"
     );
-    expect(estimatePdfBlock).toContain("practiceName,");
+    expect(estimatePdfBlock).toContain("onConvertEstimate(e,invoice)");
+    expect(readFileSync("lib/billing/proposal-pdf.ts","utf8")).toContain("practiceName: snapshot.practiceName");
     expect(invoicePdfBlock).toContain("practiceName,");
     expect(source).not.toContain('practiceName: "Your Practice"');
   });

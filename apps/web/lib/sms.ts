@@ -1,3 +1,4 @@
+import { careReminderSmsBody } from "@/lib/messaging/care-reminder-copy";
 import { sendSms, type SmsDispatchResult } from "@/lib/sms-dispatch";
 
 export {
@@ -119,12 +120,9 @@ export async function sendCareReminderSms(data: {
   sourceId: string;
   idempotencyKey: string;
 }): Promise<SmsDispatchResult> {
-  const contact = data.practicePhone
-    ? `Call ${data.practicePhone} with questions.`
-    : "Contact us with questions.";
   return sendSms({
     to: data.to,
-    body: `Reminder for ${data.patientName}: ${data.reminderTitle}. Reminder date: ${data.dueDate}. ${contact}`,
+    body: careReminderSmsBody(data),
     practiceId: data.practiceId,
     locationId: data.locationId,
     clientId: data.clientId,

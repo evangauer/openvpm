@@ -1,3 +1,6 @@
+import { bookingIntakeSubmissions } from "@openpims/db";
+import { bookingIntakeAnswers } from "@/lib/booking/request-policy";
+import { validateBookingIntake, assertBookingType, assertBookingSlot } from "@/lib/booking/request-policy";
 import { z } from "zod";
 import { eq, and, isNull, sql, not, inArray, lt, gt, asc } from "drizzle-orm";
 import { TRPCError } from "@trpc/server";
@@ -355,6 +358,7 @@ export const bookingRouter = createRouter({
         leadTimeMinutes: config.leadTimeMinutes,
         bookingWindowDays: config.bookingWindowDays,
         intakeFieldKeys: config.intakeFieldKeys,
+        requiredIntakeFieldKeys: config.requiredIntakeFieldKeys ?? [],
         types,
         locations: bookingLocations,
       };
@@ -505,8 +509,13 @@ export const bookingRouter = createRouter({
         ...BOOK_SLUG_RATE_LIMIT,
       });
 
+      const initialPage = await getLivePage(ctx.db, input.slug);
+      await takeAppointmentSchedulingLock(ctx.db, initialPage.practice.id);
+      await ctx.db.select({ bookingPolicyLock: bookingPages.id }).from(bookingPages).where(eq(bookingPages.id, initialPage.page.id)).for("share");
       const { practice, config } = await getLivePage(ctx.db, input.slug);
       assertBookingBillingAccess(practice);
+      assertBookingType(config, input.typeId);
+      validateBookingIntake(config, input.reason, input.intake);
 
       const enabledIntake = input.intake
         ? filterPrevisitIntakeByFieldKeys(input.intake, config.intakeFieldKeys)
@@ -543,8 +552,6 @@ export const bookingRouter = createRouter({
       // Public and portal requests for one practice share a transaction lock,
       // so neither path can pass the conflict check concurrently. Take it
       // before the type row lock to keep request lock ordering consistent.
-      await takeAppointmentSchedulingLock(ctx.db, practice.id);
-
       const location = await resolveAppointmentLocation(ctx.db, {
         practiceId: practice.id,
         locationId: input.locationId,
@@ -612,6 +619,7 @@ export const bookingRouter = createRouter({
         practice.timezone,
       );
       const slotEnd = new Date(slotStart.getTime() + durationMinutes * 60_000);
+      assertBookingSlot(config, input.date, practice.timezone, { startTime: slotStart, endTime: slotEnd });
 
       if (slotStart < window.dayStart || slotEnd > window.dayEnd) {
         throw new TRPCError({
@@ -671,7 +679,7 @@ export const bookingRouter = createRouter({
 
       // Find the client by email within this practice, or create one when
       // the page allows new clients.
-      const [existingClient] = await ctx.db
+      const matchingClients = await ctx.db
         .select({ id: clients.id })
         .from(clients)
         .where(
@@ -681,7 +689,14 @@ export const bookingRouter = createRouter({
             sql`lower(${clients.email}) = ${input.contact.email}`,
           ),
         )
-        .limit(1);
+        .limit(2);
+
+      const ambiguousIdentity = () => new TRPCError({
+        code: "PRECONDITION_FAILED",
+        message: "We couldn't place this request online. Please contact the clinic or use your secure owner portal.",
+      });
+      if (matchingClients.length > 1) throw ambiguousIdentity();
+      const existingClient = matchingClients[0];
 
       let clientId: string;
       let isNewClient = false;
@@ -711,8 +726,9 @@ export const bookingRouter = createRouter({
         isNewClient = true;
       }
 
-      // Reuse the client's pet when the name matches; otherwise add it.
-      const [existingPatient] = await ctx.db
+      // Reuse only one exact household/name/species match. Never guess which
+      // pet owns the immutable intake when identities are ambiguous.
+      const matchingPatients = await ctx.db
         .select({ id: patients.id, name: patients.name })
         .from(patients)
         .where(
@@ -720,11 +736,15 @@ export const bookingRouter = createRouter({
             eq(patients.practiceId, practice.id),
             eq(patients.clientId, clientId),
             eq(patients.status, "active"),
+            eq(patients.species, input.pet.species),
             isNull(patients.deletedAt),
             sql`lower(${patients.name}) = ${input.pet.name.toLowerCase()}`,
           ),
         )
-        .limit(1);
+        .limit(2);
+
+      if (matchingPatients.length > 1) throw ambiguousIdentity();
+      const existingPatient = matchingPatients[0];
 
       let patientId: string;
       let petName: string;
@@ -761,6 +781,11 @@ export const bookingRouter = createRouter({
           notes: appointmentNote,
         })
         .returning();
+      await ctx.db.insert(bookingIntakeSubmissions).values({
+        ownerReason: input.reason.trim(),
+        practiceId: practice.id, clientId: clientId, patientId: patientId, appointmentId: appt!.id,
+        channel: "public", answers: bookingIntakeAnswers(config, input.intake),
+      });
       await recordActivationAfterAppointmentCreated(
         ctx.db,
         practice.id,

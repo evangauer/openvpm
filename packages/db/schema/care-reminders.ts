@@ -42,6 +42,8 @@ export const careReminders = pgTable(
     title: varchar("title", { length: 255 }).notNull(),
     notes: text("notes"),
     dueDate: date("due_date").notNull(),
+    snoozedUntil: date("snoozed_until"),
+    assignedTo: uuid("assigned_to"),
     status: careReminderStatusEnum("status").notNull().default("open"),
     createdBy: uuid("created_by"),
     completedAt: timestamp("completed_at", { withTimezone: true }),
@@ -64,6 +66,15 @@ export const careReminders = pgTable(
       foreignColumns: [users.practiceId, users.id],
       name: "care_reminders_creator_tenant_fk",
     }),
+    assigneeTenantFk: foreignKey({
+      columns: [table.practiceId, table.assignedTo],
+      foreignColumns: [users.practiceId, users.id],
+      name: "care_reminders_assignee_tenant_fk",
+    }),
+    snoozedStateCheck: check(
+      "care_reminders_snoozed_state_check",
+      sql`${table.snoozedUntil} is null or ${table.status} = 'open'`,
+    ),
     completerTenantFk: foreignKey({
       columns: [table.practiceId, table.completedBy],
       foreignColumns: [users.practiceId, users.id],
@@ -165,6 +176,11 @@ export const careRemindersRelations = relations(careReminders, ({ one }) => ({
     fields: [careReminders.createdBy],
     references: [users.id],
     relationName: "careReminderCreator",
+  }),
+  assignee: one(users, {
+    fields: [careReminders.assignedTo],
+    references: [users.id],
+    relationName: "careReminderAssignee",
   }),
   completer: one(users, {
     fields: [careReminders.completedBy],

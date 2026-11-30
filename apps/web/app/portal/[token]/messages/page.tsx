@@ -7,10 +7,18 @@ import { toast } from "sonner";
 import { trpc } from "@/lib/trpc";
 import { EmptyState } from "@/components/common/empty-state";
 import { formatPortalDateTime } from "@/lib/portal/date";
+import { useVisibleMessageRead } from "@/lib/communications/use-visible-message-read";
+import { useUnsavedChangesGuard } from "@/lib/use-unsaved-changes-guard";
 import { COMMUNICATION_CONTENT_MAX_LENGTH } from "@/lib/communications/policy";
 
 export default function PortalMessagesPage() {
   const [content, setContent] = useState("");
+  useEffect(() => {
+    const clear = () => setContent("");
+    window.addEventListener("openvpm:portal-signed-out", clear);
+    return () => window.removeEventListener("openvpm:portal-signed-out", clear);
+  }, []);
+  useUnsavedChangesGuard(content.length > 0, "Discard your unsent message and leave this conversation?");
   const utils = trpc.useUtils();
 
   const { data, isLoading, error } = trpc.portal.getMessages.useQuery(
@@ -36,18 +44,9 @@ export default function PortalMessagesPage() {
   const messages = useMemo(() => {
     return [...(data?.items ?? [])].reverse();
   }, [data?.items]);
-  const unreadClinicMessageIds = useMemo(() => {
-    const ids = (data?.items ?? [])
-      .filter(
-        (message) =>
-          message.direction === "outbound" &&
-          !message.readAt &&
-          message.status !== "read"
-      )
-      .map((message) => message.id);
-    return ids.length > 0 ? ids.join(",") : "";
-  }, [data?.items]);
-  const markedReadSignature = useRef<string | null>(null);
+  const conversationRef = useRef<HTMLDivElement>(null);
+  const initiallyScrolled = useRef(false);
+
   const trimmedContent = content.trim();
   const canSend =
     trimmedContent.length > 0 &&
@@ -55,17 +54,20 @@ export default function PortalMessagesPage() {
     !sendMessage.isPending;
 
   useEffect(() => {
-    if (
-      !unreadClinicMessageIds ||
-      markMessagesRead.isPending ||
-      markedReadSignature.current === unreadClinicMessageIds
-    ) {
-      return;
+    const root = conversationRef.current;
+    if (!root || messages.length === 0) return;
+    if (!initiallyScrolled.current) {
+      const firstUnread = root.querySelector<HTMLElement>('[data-unread="true"]');
+      if (firstUnread) root.scrollTop = firstUnread.offsetTop;
+      else root.scrollTop = root.scrollHeight;
+      initiallyScrolled.current = true;
     }
-
-    markedReadSignature.current = unreadClinicMessageIds;
-    markMessagesRead.mutate({});
-  }, [markMessagesRead, unreadClinicMessageIds]);
+  }, [messages]);
+  const { readError, retryRead } = useVisibleMessageRead({
+    rootRef: conversationRef, scope: "portal", enabled: Boolean(data) && !error,
+    unreadIds: messages.filter(message => message.direction === "outbound" && !message.readAt && message.status !== "read").map(message => message.id),
+    onVisible: messageIds => markMessagesRead.mutateAsync({ messageIds }),
+  });
 
   function handleSend() {
     if (!canSend) return;
@@ -113,7 +115,16 @@ export default function PortalMessagesPage() {
       </div>
 
       <div className="rounded-xl border border-gray-200 bg-white">
-        <div className="max-h-[520px] min-h-[280px] space-y-4 overflow-y-auto p-4">
+        <div className="flex flex-wrap justify-end border-b p-2">
+          {readError ? <button className="min-h-11 px-3 text-sm text-primary" onClick={retryRead}>Retry read status</button> : null}
+          {messages.some(message => message.direction === "outbound" && !message.readAt && message.status !== "read") ? <button className="min-h-11 px-3 text-sm text-primary" onClick={() => {
+            const root = conversationRef.current, unread = root?.querySelector<HTMLElement>('[data-unread="true"]');
+            if (root && unread) root.scrollTop = unread.offsetTop;
+          }}>First unread</button> : null}
+          <button type="button" className="min-h-11 px-3 text-sm text-primary" onClick={() => {
+          const root = conversationRef.current; if (root) { initiallyScrolled.current = true; root.scrollTop = root.scrollHeight; }
+        }}>Latest messages</button></div>
+        <div ref={conversationRef} aria-label="Conversation messages" className="relative max-h-[50dvh] min-h-[220px] space-y-4 overflow-y-auto p-4">
           {messages.length === 0 ? (
             <EmptyState
               className="border-0 py-10"
@@ -127,6 +138,8 @@ export default function PortalMessagesPage() {
               return (
                 <div
                   key={message.id}
+                  data-message-id={message.id}
+                  data-unread={!isClientMessage && !message.readAt && message.status !== "read"}
                   className={`flex ${isClientMessage ? "justify-end" : "justify-start"}`}
                 >
                   <div
@@ -170,6 +183,7 @@ export default function PortalMessagesPage() {
             Message
           </label>
           <textarea
+            disabled={sendMessage.isPending}
             id="portal-message-content"
             value={content}
             onChange={(event) => setContent(event.target.value)}

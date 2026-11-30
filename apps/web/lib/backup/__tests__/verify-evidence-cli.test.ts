@@ -120,6 +120,10 @@ describe("backup recovery evidence CLI", () => {
     const result = run(evidenceFixture({ beforeLabReports: true }));
     expect(result.status).toBe(0);
   });
+  it("verifies v10 owner evidence counts and retains v9 compatibility", () => {
+    expect(run(evidenceFixture({formatVersion:10})).status).toBe(0);
+    expect(run(evidenceFixture({formatVersion:9})).status).toBe(0);
+  });
   it("verifies checksum-addressed catalog and exact-version recovery evidence without restoring", () => {
     const result = run(evidenceFixture());
 

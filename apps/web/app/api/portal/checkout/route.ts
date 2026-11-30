@@ -1,3 +1,5 @@
+import { invoiceLocaleSql } from "@/lib/billing/invoice-locale";
+import { ownerInvoicePatientVisible } from "@/lib/billing/owner-invoice-access";
 import { NextRequest, NextResponse } from "next/server";
 import { eq, and, isNull, sql } from "drizzle-orm";
 import { z } from "zod";
@@ -209,6 +211,7 @@ export async function POST(req: NextRequest) {
       const [invoice] = await tx
         .select({
           id: invoices.id,
+          currency:invoiceLocaleSql("currency"),
           total: invoices.total,
           paidAmount: invoices.paidAmount,
           status: invoices.status,
@@ -228,6 +231,7 @@ export async function POST(req: NextRequest) {
               ? [eq(invoices.id, paymentCredential.invoiceId)]
               : []),
             isNull(invoices.deletedAt),
+            ownerInvoicePatientVisible(),
           ),
         )
         .limit(1);
@@ -404,7 +408,7 @@ export async function POST(req: NextRequest) {
         );
       }
 
-      if (!supportsInvoiceCardCurrency(practice.currency)) {
+      if (!supportsInvoiceCardCurrency(invoice.currency??practice.currency)) {
         return NextResponse.json(
           {
             error:
@@ -448,7 +452,7 @@ export async function POST(req: NextRequest) {
         clientEmail: client.email ?? "",
         clientName: `${client.firstName} ${client.lastName}`,
         description,
-        currency: practice.currency ?? "usd",
+        currency: invoice.currency??practice.currency??"usd",
         connectedAccountId: connectedAccountId ?? undefined,
         applicationFeeAmount: connectedAccountId
           ? stripeConnectApplicationFeeAmount(amountCents)

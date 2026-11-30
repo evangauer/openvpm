@@ -1,3 +1,4 @@
+import { invoiceLocaleSql } from "./invoice-locale";
 import { and, eq, isNull } from "drizzle-orm";
 import { clients, invoices, patients, practices } from "@openpims/db";
 import { db as systemDb, type Database } from "@openpims/db/client";
@@ -43,8 +44,8 @@ export async function loadClientReceipt(
       practiceId: practices.id,
       practiceName: practices.name,
       practicePhone: practices.phone,
-      currency: practices.currency,
-      country: practices.country,
+      currency: invoiceLocaleSql("currency"),
+      country: invoiceLocaleSql("country"),
     })
     .from(invoices)
     .innerJoin(

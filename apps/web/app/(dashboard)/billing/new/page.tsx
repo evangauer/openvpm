@@ -1,10 +1,24 @@
 "use client";
 
+import {
+  useUnsavedChangesGuard,
+  leaveGuardedPage,
+} from "@/lib/use-unsaved-changes-guard";
 import { browserUuid } from "@/lib/browser-uuid";
+import type { inferRouterOutputs } from "@trpc/server";
+import type { AppRouter } from "@/server/routers/_app";
+type SavedInvoice = inferRouterOutputs<AppRouter>["billing"]["getInvoice"];
 
 import { quantityLineTotalCents } from "@/lib/quantity";
 
-import { Suspense, useEffect, useState, useMemo, type ReactNode } from "react";
+import {
+  Suspense,
+  useEffect,
+  useState,
+  useMemo,
+  useRef,
+  type ReactNode,
+} from "react";
 import { useRouter, useSearchParams } from "next/navigation";
 import { isUuid } from "@/lib/compat/shared/validation";
 import { useSession } from "next-auth/react";
@@ -64,7 +78,9 @@ function InlineQueryMessage({
           : "flex items-center gap-2 rounded-md border border-border bg-muted/30 px-3 py-2 text-sm text-muted-foreground"
       }
     >
-      {kind === "loading" ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : null}
+      {kind === "loading" ? (
+        <Loader2 className="h-3.5 w-3.5 animate-spin" />
+      ) : null}
       {children}
     </div>
   );
@@ -79,7 +95,7 @@ function addDateInputDays(dateInput: string, days: number): string {
   const date = new Date(Date.UTC(year, month - 1, day + days));
   return `${date.getUTCFullYear()}-${String(date.getUTCMonth() + 1).padStart(
     2,
-    "0"
+    "0",
   )}-${String(date.getUTCDate()).padStart(2, "0")}`;
 }
 
@@ -140,14 +156,26 @@ export default function NewInvoicePage() {
   );
 }
 
+// A failed refresh must not erase a draft that was initialized from valid data.
+// Access and identity failures still remove the editor immediately.
+function isTransientRefreshError(error: { data?: { code?: string } | null }) {
+  return error.data?.code === undefined || [
+    "INTERNAL_SERVER_ERROR", "TIMEOUT", "BAD_GATEWAY", "SERVICE_UNAVAILABLE",
+    "GATEWAY_TIMEOUT", "TOO_MANY_REQUESTS",
+  ].includes(error.data.code);
+}
+
 function PatientInvoiceContext() {
   const searchParams = useSearchParams();
+  const estimateId = searchParams.get("estimateId");
   const patientId = searchParams.get("patientId");
   const validPatientId = isUuid(patientId ?? "");
   const patient = trpc.patients.getById.useQuery(
     { id: patientId ?? "" },
     { enabled: Boolean(patientId) && validPatientId },
   );
+  if (estimateId !== null)
+    return <SavedEstimateContext estimateId={estimateId} />;
   if (patientId === null) return <NewInvoiceForm />;
   if (!validPatientId)
     return (
@@ -162,7 +190,7 @@ function PatientInvoiceContext() {
       </InlineQueryMessage>
     );
   if (
-    patient.error ||
+    (patient.error && !isTransientRefreshError(patient.error)) ||
     !patient.data?.clientId ||
     !patient.data.clientFirstName ||
     !patient.data.clientLastName
@@ -178,6 +206,8 @@ function PatientInvoiceContext() {
     );
   }
   return (
+    <>
+      {patient.error && <InlineQueryMessage kind="error">Patient details could not be refreshed. Your draft is retained. <Button onClick={() => void patient.refetch()}>Retry refresh</Button></InlineQueryMessage>}
     <NewInvoiceForm
       key={patient.data.id}
       initialPatientId={patient.data.id}
@@ -187,17 +217,78 @@ function PatientInvoiceContext() {
         lastName: patient.data.clientLastName,
       }}
     />
+    </>
+  );
+}
+
+function SavedEstimateContext({ estimateId }: { estimateId: string }) {
+  const valid = isUuid(estimateId);
+  const query = trpc.billing.getInvoice.useQuery(
+    { id: estimateId },
+    { enabled: valid, refetchOnWindowFocus: false },
+  );
+  if (!valid)
+    return (
+      <InlineQueryMessage kind="error">
+        This estimate link is invalid.
+      </InlineQueryMessage>
+    );
+  if (query.isLoading)
+    return (
+      <InlineQueryMessage kind="loading">
+        Loading saved proposal…
+      </InlineQueryMessage>
+    );
+  if ((query.error && !isTransientRefreshError(query.error)) || !query.data)
+    return (
+      <InlineQueryMessage kind="error">
+        Unable to load this estimate.{" "}
+        <Button onClick={() => void query.refetch()}>Retry</Button>
+      </InlineQueryMessage>
+    );
+  if (!query.data.isEstimate)
+    return (
+      <InlineQueryMessage kind="error">
+        This proposal has already been converted to an invoice. Open its billing
+        record to make invoice changes.
+      </InlineQueryMessage>
+    );
+  return (
+    <>
+      {query.error && <InlineQueryMessage kind="error">Proposal details could not be refreshed. Your draft is retained. <Button onClick={() => void query.refetch()}>Retry refresh</Button></InlineQueryMessage>}
+    <NewInvoiceForm
+      key={estimateId}
+      initialInvoice={query.data}
+      initialPatientId={query.data.patientId ?? ""}
+      initialClient={{
+        id: query.data.clientId,
+        firstName: query.data.clientFirstName ?? "",
+        lastName: query.data.clientLastName ?? "",
+      }}
+    />
+    </>
   );
 }
 
 function NewInvoiceForm({
   initialPatientId = "",
   initialClient = null,
+  initialInvoice: loadedInvoice,
 }: {
+  initialInvoice?: SavedInvoice;
   initialPatientId?: string;
   initialClient?: { id: string; firstName: string; lastName: string } | null;
 }) {
   const router = useRouter();
+
+  const searchParams = useSearchParams();
+  const [initialInvoice] = useState(loadedInvoice);
+  const [saved, setSaved] = useState(false);
+  const mounted = useRef(false);
+  useEffect(() => {
+    mounted.current = true;
+    return () => { mounted.current = false; };
+  }, []);
 
   // Client search
   const [clientSearch, setClientSearch] = useState("");
@@ -212,25 +303,67 @@ function NewInvoiceForm({
     useState<string>(initialPatientId);
 
   // Line items
-  const [items, setItems] = useState<LineItem[]>([]);
+  const [initialItems] = useState<LineItem[]>(
+    () =>
+      initialInvoice?.items.map((item) => ({
+        id: item.id,
+        description: item.description,
+        quantity: item.quantity,
+        unitPrice: item.unitPrice,
+        itemType: item.itemType,
+        itemId: item.itemId ?? undefined,
+        taxable: item.taxable,
+      })) ?? [],
+  );
+  const [items, setItems] = useState<LineItem[]>(initialItems);
+  const saveOperation = useRef<{ fingerprint: string; id: string } | null>(
+    null,
+  );
   const [selectedServiceId, setSelectedServiceId] = useState("");
   const [itemDescription, setItemDescription] = useState("");
   const [itemQuantity, setItemQuantity] = useState(1);
   const [itemUnitPrice, setItemUnitPrice] = useState("");
 
   // Estimate toggle
-  const [isEstimate, setIsEstimate] = useState(false);
+  const [isEstimate, setIsEstimate] = useState(
+    Boolean(initialInvoice) || searchParams.get("estimate") === "true",
+  );
 
   // Due date
-  const [dueDate, setDueDate] = useState("");
+  const [dueDate, setDueDate] = useState(initialInvoice?.dueDate ?? "");
   const [dueDateTouched, setDueDateTouched] = useState(false);
   const trimmedClientSearch = clientSearch.trim();
   const canSearchClients = isClientSearchInputValid(clientSearch);
 
+  const dirty =
+    !saved &&
+    (selectedClient?.id !== initialClient?.id ||
+      selectedPatientId !== initialPatientId ||
+      clientSearch.length > 0 ||
+      selectedServiceId.length > 0 ||
+      itemQuantity !== 1 ||
+      JSON.stringify(items) !== JSON.stringify(initialItems) ||
+      itemDescription.length > 0 ||
+      itemUnitPrice.length > 0 ||
+      (initialInvoice
+        ? dueDate !== (initialInvoice.dueDate ?? "")
+        : dueDateTouched));
+  useUnsavedChangesGuard(
+    dirty,
+    "Discard this unsaved invoice or estimate and leave?",
+  );
+  function leaveComposer() {
+    if (
+      !dirty ||
+      window.confirm("Discard this unsaved invoice or estimate and leave?")
+    )
+      leaveGuardedPage("/billing");
+  }
+
   // Queries
   const clientResults = trpc.clients.search.useQuery(
     { query: trimmedClientSearch },
-    { enabled: canSearchClients }
+    { enabled: canSearchClients },
   );
   const clientResultsMissing =
     canSearchClients &&
@@ -245,7 +378,7 @@ function NewInvoiceForm({
 
   const patientResults = trpc.billing.patientsByClient.useQuery(
     { clientId: selectedClient?.id ?? "" },
-    { enabled: !!selectedClient }
+    { enabled: !!selectedClient },
   );
   const patientResultsMissing =
     Boolean(selectedClient) &&
@@ -271,46 +404,78 @@ function NewInvoiceForm({
   const taxConfigReady = taxConfig !== undefined && !taxConfigQuery.error;
 
   useEffect(() => {
-    if (!dueDateTouched && taxConfigReady && taxConfig) {
+    if (!initialInvoice && !dueDateTouched && taxConfigReady && taxConfig) {
       setDueDate(defaultDueDate(taxConfig.timezone));
     }
-  }, [dueDateTouched, taxConfig, taxConfigReady]);
+  }, [initialInvoice, dueDateTouched, taxConfig, taxConfigReady]);
 
   // Mutation
   const utils = trpc.useUtils();
   const createInvoice = trpc.billing.createInvoice.useMutation({
-    onSuccess: () => {
-      toast.success("Invoice created");
-      utils.billing.listInvoices.invalidate();
-      router.push("/billing");
+    onSuccess: (invoice, submitted) => {
+      void utils.billing.listInvoices.invalidate();
+      // Mutations can finish after confirmed navigation unmounts this composer.
+      // Never let that response redirect the next page or clear its draft guard.
+      if (!mounted.current) return;
+      setSaved(true);
+      toast.success(submitted.isEstimate ? "Estimate created" : "Invoice created");
+      leaveGuardedPage(
+        submitted.isEstimate ? `/billing/estimates/${invoice.id}` : "/billing",
+      );
     },
     onError: (err) => {
-      toast.error(err.message);
+      if (mounted.current) toast.error(err.message);
     },
   });
+
+  const updateEstimate = trpc.billing.updateEstimate.useMutation({
+    onSuccess: (result) => {
+      void utils.billing.invalidate();
+      void utils.estimateProposals.invalidate();
+      if (!mounted.current) return;
+      setSaved(true);
+      toast.success(
+        `Proposal version ${result.revision.version} saved. Review before sharing.`,
+      );
+      leaveGuardedPage(`/billing/estimates/${result.invoiceId}`);
+    },
+    onError: (error) => { if (mounted.current) toast.error(error.message); },
+  });
+
+  const saving = createInvoice.isPending || updateEstimate.isPending;
 
   // Calculations — preview only; the server recomputes tax authoritatively
   // from the practice's configured (region-aware) rate.
   const taxPercent =
     taxConfigReady && taxConfig ? taxConfig.taxRatePercent : "0.00";
-  const currency = taxConfigReady && taxConfig ? taxConfig.currency : "usd";
-  const country = taxConfigReady && taxConfig ? taxConfig.country : "US";
+  const currency = initialInvoice?.currency??(taxConfigReady && taxConfig ? taxConfig.currency : "usd");
+  const country = initialInvoice?.country??(taxConfigReady && taxConfig ? taxConfig.country : "US");
   const fmt = (v: number | string | null | undefined) =>
     formatCurrency(v, currency, country);
   const previewTotals = useMemo(
     () =>
       tryCalculateInvoiceTaxTotals(
-      items.map((item) => ({
-        lineTotalCents: quantityLineTotalCents(moneyToCents(item.unitPrice || "0"), item.quantity),
-        taxable: item.taxable,
-      })),
-      taxPercent,
+        items.map((item) => ({
+          lineTotalCents: quantityLineTotalCents(
+            moneyToCents(item.unitPrice || "0"),
+            item.quantity,
+          ),
+          taxable: item.taxable,
+        })),
+        taxPercent,
       ),
     [items, taxPercent],
   );
-  const subtotal = centsToMoney(previewTotals?.subtotalCents ?? 0);
-  const tax = centsToMoney(previewTotals?.taxCents ?? 0);
-  const total = centsToMoney(previewTotals?.totalCents ?? 0);
+  const untouchedSaved = initialInvoice && !dirty;
+  const subtotal = untouchedSaved
+    ? initialInvoice.subtotal
+    : centsToMoney(previewTotals?.subtotalCents ?? 0);
+  const tax = untouchedSaved
+    ? initialInvoice.tax
+    : centsToMoney(previewTotals?.taxCents ?? 0);
+  const total = untouchedSaved
+    ? initialInvoice.total
+    : centsToMoney(previewTotals?.totalCents ?? 0);
   const trimmedItemDescription = itemDescription.trim();
   const isDraftLineItemValid =
     trimmedItemDescription.length > 0 &&
@@ -325,16 +490,28 @@ function NewInvoiceForm({
     !servicesQuery.isLoading &&
     !servicesQuery.error &&
     !servicesMissing;
+  const hasPendingLine = selectedServiceId.length > 0 || itemDescription.length > 0 || itemUnitPrice.length > 0 || itemQuantity !== 1;
   const canSubmitInvoice =
+    !hasPendingLine &&
     Boolean(selectedClient) &&
-    dueDate.trim().length > 0 &&
+    (Boolean(initialInvoice) || dueDate.trim().length > 0) &&
     items.length > 0 &&
     items.length <= BILLING_INVOICE_MAX_ITEMS &&
     isBillingInvoiceSubtotalValid(items) &&
     Boolean(previewTotals) &&
+    items.every(
+      (item) =>
+        isBillingInvoiceLineQuantityValid(item.quantity) &&
+        isBillingCurrencyAmountInputValid(item.unitPrice) &&
+        isBillingInvoiceLineTotalValid(item.unitPrice, item.quantity) &&
+        item.description.trim().length > 0,
+    ) &&
+    (!initialInvoice || dirty) &&
+    !updateEstimate.isPending &&
     !createInvoice.isPending;
 
   function handleServiceSelect(serviceId: string) {
+    if (saving) return;
     setSelectedServiceId(serviceId);
     const service = serviceOptions.find((s) => s.id === serviceId);
     if (service) {
@@ -344,7 +521,7 @@ function NewInvoiceForm({
   }
 
   function handleAddItem() {
-    if (!canAddItem) return;
+    if (saving || !canAddItem) return;
     const service = serviceOptions.find((s) => s.id === selectedServiceId);
     setItems((prev) => [
       ...prev,
@@ -365,11 +542,34 @@ function NewInvoiceForm({
   }
 
   function handleRemoveItem(id: string) {
+    if (saving) return;
     setItems((prev) => prev.filter((item) => item.id !== id));
   }
 
   function handleSubmit() {
-    if (!selectedClient || items.length === 0) return;
+    if (!canSubmitInvoice || !selectedClient) return;
+    if (initialInvoice) {
+      const payload = {
+        id: initialInvoice.id,
+        expectedUpdatedAt: new Date(initialInvoice.updatedAt),
+        dueDate: dueDate || null,
+        items: items.map((item) => ({
+          description: item.description.trim(),
+          quantity: item.quantity,
+          unitPrice: item.unitPrice.trim(),
+          itemType: item.itemType,
+          itemId: item.itemId,
+        })),
+      };
+      const fingerprint = JSON.stringify(payload);
+      if (saveOperation.current?.fingerprint !== fingerprint)
+        saveOperation.current = { fingerprint, id: browserUuid() };
+      updateEstimate.mutate({
+        ...payload,
+        operationId: saveOperation.current.id,
+      });
+      return;
+    }
     createInvoice.mutate({
       clientId: selectedClient.id,
       patientId: selectedPatientId || undefined,
@@ -386,12 +586,12 @@ function NewInvoiceForm({
   }
 
   return (
-    <div className="mx-auto max-w-3xl">
+    <fieldset disabled={saving} aria-busy={saving} className="mx-auto min-w-0 max-w-3xl">
       <Button
         variant="ghost"
         size="sm"
         className="mb-4"
-        onClick={() => router.push("/billing")}
+        onClick={leaveComposer}
       >
         <ArrowLeft className="mr-1 h-4 w-4" />
         Back to Billing
@@ -400,11 +600,17 @@ function NewInvoiceForm({
       <div className="flex items-center justify-between">
         <div>
           <h2 className="font-heading text-xl font-semibold">
-            {isEstimate ? "New Estimate" : "New Invoice"}
+            {initialInvoice
+              ? "Edit saved estimate"
+              : isEstimate
+                ? "New Estimate"
+                : "New Invoice"}
           </h2>
           <p className="text-sm text-muted-foreground">
             {isEstimate
-              ? "Create an estimate that can be converted to an invoice later."
+              ? initialInvoice
+                ? "Save a new proposal version. Previous versions and owner responses remain in its history; amendments require fresh acceptance."
+                : "Create a proposal to review with the owner before conversion to an invoice."
               : "Create a new invoice for a client."}
           </p>
         </div>
@@ -412,6 +618,7 @@ function NewInvoiceForm({
           <input
             type="checkbox"
             checked={isEstimate}
+            disabled={Boolean(initialInvoice)}
             onChange={(e) => setIsEstimate(e.target.checked)}
             className="rounded border-gray-300"
           />
@@ -431,6 +638,7 @@ function NewInvoiceForm({
               <Button
                 variant="ghost"
                 size="sm"
+                disabled={Boolean(initialInvoice)}
                 onClick={() => {
                   setSelectedClient(null);
                   setSelectedPatientId("");
@@ -453,49 +661,49 @@ function NewInvoiceForm({
                   clientResults.error ||
                   clientResultsMissing ||
                   clientResults.data) && (
-                <div className="absolute z-10 mt-1 w-full rounded-md border border-border bg-background shadow-lg">
-                  {clientResults.error || clientResultsMissing ? (
-                    <div className="px-4 py-3 text-sm text-destructive">
-                      {clientResults.error?.message ??
-                        "Unable to search clients. Please retry."}
-                    </div>
-                  ) : clientResults.isLoading ? (
-                    <div className="flex items-center gap-2 px-4 py-3 text-sm text-muted-foreground">
-                      <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                      Searching clients...
-                    </div>
-                  ) : clientOptions.length === 0 ? (
-                    <div className="px-4 py-3 text-sm text-muted-foreground">
-                      No clients found
-                    </div>
-                  ) : (
-                    clientOptions.map((client) => (
-                      <button
-                        key={client.id}
-                        type="button"
-                        className="w-full px-4 py-2 text-left text-sm hover:bg-muted/50 transition-colors"
-                        onClick={() => {
-                          setSelectedClient({
-                            id: client.id,
-                            firstName: client.firstName,
-                            lastName: client.lastName,
-                          });
-                          setClientSearch("");
-                        }}
-                      >
-                        <span className="font-medium">
-                          {client.firstName} {client.lastName}
-                        </span>
-                        {client.email && (
-                          <span className="ml-2 text-muted-foreground">
-                            {client.email}
+                  <div className="absolute z-10 mt-1 w-full rounded-md border border-border bg-background shadow-lg">
+                    {clientResults.error || clientResultsMissing ? (
+                      <div className="px-4 py-3 text-sm text-destructive">
+                        {clientResults.error?.message ??
+                          "Unable to search clients. Please retry."}
+                      </div>
+                    ) : clientResults.isLoading ? (
+                      <div className="flex items-center gap-2 px-4 py-3 text-sm text-muted-foreground">
+                        <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                        Searching clients...
+                      </div>
+                    ) : clientOptions.length === 0 ? (
+                      <div className="px-4 py-3 text-sm text-muted-foreground">
+                        No clients found
+                      </div>
+                    ) : (
+                      clientOptions.map((client) => (
+                        <button
+                          key={client.id}
+                          type="button"
+                          className="w-full px-4 py-2 text-left text-sm hover:bg-muted/50 transition-colors"
+                          onClick={() => {
+                            setSelectedClient({
+                              id: client.id,
+                              firstName: client.firstName,
+                              lastName: client.lastName,
+                            });
+                            setClientSearch("");
+                          }}
+                        >
+                          <span className="font-medium">
+                            {client.firstName} {client.lastName}
                           </span>
-                        )}
-                      </button>
-                    ))
-                  )}
-                </div>
-              )}
+                          {client.email && (
+                            <span className="ml-2 text-muted-foreground">
+                              {client.email}
+                            </span>
+                          )}
+                        </button>
+                      ))
+                    )}
+                  </div>
+                )}
             </div>
           )}
         </div>
@@ -513,6 +721,7 @@ function NewInvoiceForm({
               id="invoice-patient"
               className="flex h-10 w-full rounded-md border border-input bg-background px-3 py-2 text-sm"
               value={selectedPatientId}
+              disabled={Boolean(initialInvoice)}
               onChange={(e) => setSelectedPatientId(e.target.value)}
             >
               <option value="">-- No patient --</option>
@@ -560,7 +769,7 @@ function NewInvoiceForm({
                   value={selectedServiceId}
                   onSelect={handleServiceSelect}
                   disabled={
-                    servicesQuery.isLoading ||
+                    saving || servicesQuery.isLoading ||
                     !!servicesQuery.error ||
                     servicesMissing
                   }
@@ -597,9 +806,7 @@ function NewInvoiceForm({
                   step="0.001"
                   placeholder="Qty"
                   value={itemQuantity}
-                  onChange={(e) =>
-                    setItemQuantity(Number(e.target.value))
-                  }
+                  onChange={(e) => setItemQuantity(Number(e.target.value))}
                 />
               </div>
               <div className="min-w-0 lg:col-span-2">
@@ -634,6 +841,7 @@ function NewInvoiceForm({
               </div>
             </div>
 
+            {hasPendingLine ? <div className="mt-3 flex flex-wrap items-center gap-3 text-sm" role="status"><p>Add this line to the proposal or discard it before saving.</p><Button type="button" variant="ghost" onClick={()=>{setSelectedServiceId("");setItemDescription("");setItemQuantity(1);setItemUnitPrice("");}}>Discard unadded line</Button></div> : null}
             {/* Item list */}
             {items.length > 0 && (
               <div className="mt-3 overflow-x-auto">
@@ -662,19 +870,81 @@ function NewInvoiceForm({
                         className="border-b border-border/50 last:border-0"
                       >
                         <td className="py-2">
-                          {item.description}
+                          <Input
+                            aria-label={`Description for line ${items.indexOf(item) + 1}`}
+                            value={item.description}
+                            maxLength={
+                              BILLING_INVOICE_LINE_DESCRIPTION_MAX_LENGTH
+                            }
+                            onChange={(event) =>
+                              setItems((rows) =>
+                                rows.map((row) =>
+                                  row.id === item.id
+                                    ? {
+                                        ...row,
+                                        description: event.target.value,
+                                      }
+                                    : row,
+                                ),
+                              )
+                            }
+                          />
                           <span className="ml-2 text-xs text-muted-foreground">
                             {item.taxable ? "Taxable" : "Not taxable"}
                           </span>
                         </td>
                         <td className="px-2 py-2 text-right tabular-nums whitespace-nowrap">
-                          {item.quantity}
+                          <Input
+                            className="min-h-11 w-24"
+                            aria-label={`Quantity for ${item.description}`}
+                            type="number"
+                            min={BILLING_INVOICE_LINE_QUANTITY_MIN}
+                            max={BILLING_INVOICE_LINE_QUANTITY_MAX}
+                            step="0.001"
+                            value={item.quantity}
+                            onChange={(event) =>
+                              setItems((rows) =>
+                                rows.map((row) =>
+                                  row.id === item.id
+                                    ? {
+                                        ...row,
+                                        quantity: Number(event.target.value),
+                                      }
+                                    : row,
+                                ),
+                              )
+                            }
+                          />
                         </td>
                         <td className="px-2 py-2 text-right tabular-nums whitespace-nowrap">
-                          {fmt(item.unitPrice)}
+                          <Input
+                            className="min-h-11 w-28"
+                            aria-label={`Unit price for ${item.description}`}
+                            inputMode="decimal"
+                            value={item.unitPrice}
+                            onChange={(event) =>
+                              setItems((rows) =>
+                                rows.map((row) =>
+                                  row.id === item.id
+                                    ? { ...row, unitPrice: event.target.value }
+                                    : row,
+                                ),
+                              )
+                            }
+                          />
                         </td>
                         <td className="px-2 py-2 text-right tabular-nums whitespace-nowrap">
-                          {fmt(item.quantity * parseFloat(item.unitPrice))}
+                          {isBillingCurrencyAmountInputValid(item.unitPrice) &&
+                          isBillingInvoiceLineQuantityValid(item.quantity)
+                            ? fmt(
+                                centsToMoney(
+                                  quantityLineTotalCents(
+                                    moneyToCents(item.unitPrice),
+                                    item.quantity,
+                                  ),
+                                ),
+                              )
+                            : "—"}
                         </td>
                         <td className="py-2 text-right">
                           <button
@@ -725,7 +995,9 @@ function NewInvoiceForm({
               <span className="tabular-nums">{fmt(subtotal)}</span>
             </div>
             <div className="flex justify-between">
-              <span className="text-muted-foreground">Tax ({taxPercent}%)</span>
+              <span className="text-muted-foreground">
+                {untouchedSaved ? "Saved tax" : `Tax (${taxPercent}%)`}
+              </span>
               <span className="tabular-nums">{fmt(tax)}</span>
             </div>
             <div className="flex justify-between font-semibold border-t border-border pt-1">
@@ -737,7 +1009,9 @@ function NewInvoiceForm({
 
         {/* Due Date */}
         <div>
-          <label className="block text-sm font-medium mb-1">Due Date</label>
+          <label className="block text-sm font-medium mb-1">
+            {isEstimate ? "Valid until" : "Due Date"}
+          </label>
           <Input
             type="date"
             value={dueDate}
@@ -760,29 +1034,28 @@ function NewInvoiceForm({
 
         {/* Actions */}
         <div className="flex items-center gap-3 pt-2">
-          <Button
-            onClick={handleSubmit}
-            disabled={
-              !canSubmitInvoice
-            }
-          >
-            {createInvoice.isPending
-              ? "Creating..."
-              : isEstimate
-              ? "Create Estimate"
-              : "Create Invoice"}
+          <Button onClick={handleSubmit} disabled={!canSubmitInvoice}>
+            {updateEstimate.isPending
+              ? "Saving…"
+              : initialInvoice
+                ? "Save new proposal version"
+                : createInvoice.isPending
+                  ? "Creating..."
+                  : isEstimate
+                    ? "Create Estimate"
+                    : "Create Invoice"}
           </Button>
-          <Button variant="outline" onClick={() => router.push("/billing")}>
+          <Button variant="outline" onClick={leaveComposer}>
             Cancel
           </Button>
         </div>
 
-        {createInvoice.isError && (
+        {(createInvoice.isError || updateEstimate.isError) && (
           <div className="rounded-lg border border-destructive bg-destructive/10 p-4 text-sm text-destructive">
-            {createInvoice.error.message}
+            {updateEstimate.error?.message ?? createInvoice.error?.message}
           </div>
         )}
       </div>
-    </div>
+    </fieldset>
   );
 }

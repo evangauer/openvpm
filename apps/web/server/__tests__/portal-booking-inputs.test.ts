@@ -77,6 +77,7 @@ function callerWithDb(db: Record<string, unknown>, ip?: string) {
 
 function createDb(opts?: {
   selectResults?: unknown[][];
+  policy?: Record<string, unknown>;
   insertedRows?: unknown[];
 }) {
   const selectResults = [...(opts?.selectResults ?? [])];
@@ -86,7 +87,9 @@ function createDb(opts?: {
       .sort()
       .join(",");
     const result =
-      fieldNames === "address,id,isPrimary,name,phone"
+      fieldNames === "config"
+        ? [{ config: { hours: Array(7).fill({ open: "08:00", close: "18:00" }), leadTimeMinutes: 0, bookableTypeIds: [TYPE_ID], ...opts?.policy } }]
+        : fieldNames === "address,id,isPrimary,name,phone"
         ? [
             {
               id: LOCATION_ID,
@@ -101,7 +104,7 @@ function createDb(opts?: {
       limit: vi.fn(async () => result),
       orderBy: vi.fn(async () => result),
       for: vi.fn(async () => {
-        operations.push("type-lock");
+        operations.push(fieldNames === "config" ? "policy-lock" : "type-lock");
         return result;
       }),
       then: (
@@ -596,6 +599,7 @@ describe("portal booking input validation", () => {
         [{ id: CLIENT_ID, practiceId: PRACTICE_ID }],
         ACTIVE_PRACTICE,
         [{ timezone: "America/Los_Angeles" }],
+        [{ id: TYPE_ID, durationMinutes: 30, requiresDoctor: 0 }],
         [],
       ],
     });
@@ -603,6 +607,7 @@ describe("portal booking input validation", () => {
     const result = await callerWithDb(db).availableSlots({
       token: TOKEN,
       date: "2026-07-01",
+      typeId: TYPE_ID,
       durationMinutes: 30,
     });
 
@@ -620,6 +625,7 @@ describe("portal booking input validation", () => {
         [{ id: CLIENT_ID, practiceId: PRACTICE_ID }],
         ACTIVE_PRACTICE,
         [{ timezone: "America/Los_Angeles" }],
+        [{ id: TYPE_ID, durationMinutes: 240, requiresDoctor: 0 }],
         [],
       ],
     });
@@ -627,6 +633,7 @@ describe("portal booking input validation", () => {
     const result = await callerWithDb(db).availableSlots({
       token: TOKEN,
       date: "2026-07-02",
+      typeId: TYPE_ID,
       durationMinutes: 240,
     });
 
@@ -832,7 +839,7 @@ describe("portal booking input validation", () => {
       })
     ).rejects.toMatchObject({
       code: "BAD_REQUEST",
-      message: "Please choose a time between 08:00 and 18:00.",
+      message: "Choose an available time within the clinic's appointment request hours and booking window.",
     });
 
     expect(mocks.rateLimit).toHaveBeenCalledWith(
@@ -902,7 +909,7 @@ describe("portal booking input validation", () => {
       operations.indexOf("insert")
     );
     expect(insertValues).toHaveBeenNthCalledWith(
-      2,
+      3,
       expect.objectContaining({
         practiceId: PRACTICE_ID,
         clientId: CLIENT_ID,
@@ -917,7 +924,7 @@ describe("portal booking input validation", () => {
       PRACTICE_ID,
       "portal.requestAppointment"
     );
-    const communicationInsert = insertValues.mock.calls[1] as unknown as [
+    const communicationInsert = insertValues.mock.calls[2] as unknown as [
       { content: string; assignedTo?: unknown },
     ];
     expect(communicationInsert[0]).toEqual(

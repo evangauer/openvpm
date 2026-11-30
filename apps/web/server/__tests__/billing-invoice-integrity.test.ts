@@ -8,6 +8,15 @@ vi.mock("@/lib/audit", () => ({
   recordAuditLog: mocks.recordAuditLog,
 }));
 
+// These unit cases isolate the existing invoice/stock mutation contract. The
+// evidence boundary itself is exercised against real PostgreSQL in estimate-proposals.integration.
+vi.mock("@/lib/billing/estimate-proposals",async(importOriginal)=>({
+  ...await importOriginal<typeof import("@/lib/billing/estimate-proposals")>(),
+  assertProposalWriteAccess:vi.fn(async()=>undefined),
+  assertEstimateMutable:vi.fn(async()=>undefined),
+  assertCurrentProposal:vi.fn(async()=>({revision:{id:"00000000-0000-0000-0000-000000000011",publishedAt:new Date(),snapshot:{validUntil:null}}})),
+  proposalDecision:vi.fn(async()=>({id:"00000000-0000-0000-0000-000000000012",decision:"accepted"})),
+}));
 const { billingRouter } = await import("../routers/billing");
 
 const PRACTICE_ID = "00000000-0000-0000-0000-0000000000aa";
@@ -47,11 +56,13 @@ function thenableRows(result: unknown[]) {
 
 function createDb(opts: {
   selectResults: unknown[][];
+  acceptedConversion?: boolean;
   invoiceInsert?: Record<string, unknown>;
   updateReturns?: unknown[][];
   executeResults?: unknown[];
 }) {
   const selectResults = [...opts.selectResults];
+  if(opts.acceptedConversion)selectResults.splice(1,0,selectResults[1]!);
   let transactionDepth = 0;
   let writeCount = 0;
   const lockCalls: Array<{
@@ -1469,6 +1480,7 @@ describe("billing invoice integrity", () => {
       updatedAt: new Date(UPDATED_AT.getTime() + 1),
     };
     const { db, updateSet, insertValues, lockCalls, execute } = createDb({
+      acceptedConversion:true,
       selectResults: [
         [{ appointmentId: null, updatedAt: UPDATED_AT }],
         [
@@ -1503,6 +1515,7 @@ describe("billing invoice integrity", () => {
       callerWithDb(db).convertEstimateToInvoice({
         id: INVOICE_ID,
         expectedUpdatedAt: UPDATED_AT,
+        acceptedRevisionId:"00000000-0000-0000-0000-000000000011",acceptedDecisionId:"00000000-0000-0000-0000-000000000012",expectedHash:"a".repeat(64),
       }),
     ).resolves.toMatchObject({ isEstimate: false });
 
@@ -1534,6 +1547,7 @@ describe("billing invoice integrity", () => {
         entityType: "invoice",
         entityId: INVOICE_ID,
         changes: {
+          acceptedRevisionId:"00000000-0000-0000-0000-000000000011",acceptedDecisionId:"00000000-0000-0000-0000-000000000012",
           priorStatus: "draft",
           nextStatus: "draft",
           visitLinked: false,
@@ -1546,6 +1560,7 @@ describe("billing invoice integrity", () => {
 
   it("rejects void estimate conversion before inventory changes", async () => {
     const { db, updateSet } = createDb({
+      acceptedConversion:true,
       selectResults: [
         [{ appointmentId: null, updatedAt: UPDATED_AT }],
         [
@@ -1565,6 +1580,7 @@ describe("billing invoice integrity", () => {
       callerWithDb(db).convertEstimateToInvoice({
         id: INVOICE_ID,
         expectedUpdatedAt: UPDATED_AT,
+        acceptedRevisionId:"00000000-0000-0000-0000-000000000011",acceptedDecisionId:"00000000-0000-0000-0000-000000000012",expectedHash:"a".repeat(64),
       }),
     ).rejects.toMatchObject({
       code: "BAD_REQUEST",
@@ -1576,6 +1592,7 @@ describe("billing invoice integrity", () => {
 
   it("rejects stale estimate conversion before inventory changes", async () => {
     const { db, updateSet } = createDb({
+      acceptedConversion:true,
       selectResults: [
         [{ appointmentId: null, updatedAt: UPDATED_AT }],
         [
@@ -1595,6 +1612,7 @@ describe("billing invoice integrity", () => {
       callerWithDb(db).convertEstimateToInvoice({
         id: INVOICE_ID,
         expectedUpdatedAt: UPDATED_AT,
+        acceptedRevisionId:"00000000-0000-0000-0000-000000000011",acceptedDecisionId:"00000000-0000-0000-0000-000000000012",expectedHash:"a".repeat(64),
       }),
     ).rejects.toMatchObject({ code: "CONFLICT" });
 
@@ -1603,6 +1621,7 @@ describe("billing invoice integrity", () => {
 
   it("rejects an empty estimate before inventory or audit writes", async () => {
     const { db, updateSet, insertValues } = createDb({
+      acceptedConversion:true,
       selectResults: [
         [{ appointmentId: null }],
         [
@@ -1627,6 +1646,7 @@ describe("billing invoice integrity", () => {
       callerWithDb(db).convertEstimateToInvoice({
         id: INVOICE_ID,
         expectedUpdatedAt: UPDATED_AT,
+        acceptedRevisionId:"00000000-0000-0000-0000-000000000011",acceptedDecisionId:"00000000-0000-0000-0000-000000000012",expectedHash:"a".repeat(64),
       }),
     ).rejects.toMatchObject({
       code: "PRECONDITION_FAILED",
@@ -1644,6 +1664,7 @@ describe("billing invoice integrity", () => {
     "rejects a legacy sourced medication estimate before inventory or audit writes",
     async (source) => {
       const { db, updateSet, insertValues } = createDb({
+      acceptedConversion:true,
         selectResults: [
           [{ appointmentId: null }],
           [
@@ -1668,6 +1689,7 @@ describe("billing invoice integrity", () => {
         callerWithDb(db).convertEstimateToInvoice({
           id: INVOICE_ID,
           expectedUpdatedAt: UPDATED_AT,
+        acceptedRevisionId:"00000000-0000-0000-0000-000000000011",acceptedDecisionId:"00000000-0000-0000-0000-000000000012",expectedHash:"a".repeat(64),
         }),
       ).rejects.toMatchObject({
         code: "PRECONDITION_FAILED",
@@ -1681,6 +1703,7 @@ describe("billing invoice integrity", () => {
 
   it("rejects conversion when product stock is insufficient", async () => {
     const { db, updateSet } = createDb({
+      acceptedConversion:true,
       selectResults: [
         [{ appointmentId: null, updatedAt: UPDATED_AT }],
         [
@@ -1715,6 +1738,7 @@ describe("billing invoice integrity", () => {
       callerWithDb(db).convertEstimateToInvoice({
         id: INVOICE_ID,
         expectedUpdatedAt: UPDATED_AT,
+        acceptedRevisionId:"00000000-0000-0000-0000-000000000011",acceptedDecisionId:"00000000-0000-0000-0000-000000000012",expectedHash:"a".repeat(64),
       }),
     ).rejects.toMatchObject({ code: "BAD_REQUEST" });
 

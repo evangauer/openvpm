@@ -1,5 +1,8 @@
 "use client";
+import { appointmentDisplayStatus } from "@/lib/scheduling/appointment-status";
 
+import { AftercareShare } from "@/components/owner-documents/aftercare-share";
+import { IntakeReview } from "@/components/booking/intake-review";
 import { browserUuid } from "@/lib/browser-uuid";
 
 import { ReconciliationReasonActions } from "@/components/records/reconciliation-reason-actions";
@@ -519,7 +522,8 @@ export default function EncounterWorkspacePage() {
   const clientName = [appointment.clientFirstName, appointment.clientLastName]
     .filter(Boolean)
     .join(" ");
-  const nextAction = nextVisitAction(appointment.status);
+  const awaitingOwnerConfirmation = appointment.status === "scheduled" && appointment.isClientRequest;
+  const nextAction = awaitingOwnerConfirmation ? null : nextVisitAction(appointment.status);
   const visitClinicalStateReady =
     Boolean(closeoutQuery.data) &&
     !closeoutQuery.error &&
@@ -590,8 +594,7 @@ export default function EncounterWorkspacePage() {
                 {appointment.patientName ?? "Unassigned visit"}
               </h1>
               <Badge variant="outline">
-                {APPOINTMENT_STATUS_LABELS[appointment.status] ??
-                  appointment.status}
+                {appointmentDisplayStatus(appointment.status, appointment.isClientRequest)}
               </Badge>
             </div>
             <p className="mt-1 text-sm text-muted-foreground">
@@ -623,6 +626,7 @@ export default function EncounterWorkspacePage() {
             </div>
           </div>
         </div>
+        {awaitingOwnerConfirmation && canManageVisit(role) ? <div className="max-w-sm space-y-2 text-sm"><p>Review this request, assign a provider when required, and record the owner's agreement before check-in.</p><Button variant="outline" asChild><Link href="/schedule">Review request in Schedule</Link></Button></div> : null}
         {nextAction && canManageVisit(role) ? (
           <Button
             disabled={
@@ -887,6 +891,8 @@ export default function EncounterWorkspacePage() {
               )}
             </CardContent>
           </Card>
+
+          {appointment.patientId ? <IntakeReview appointmentId={appointmentId} patientId={appointment.patientId} canReview={role === "admin" || role === "veterinarian"} /> : null}
 
           {isAmbulatoryWorkspace && appointment.patientId ? (
             <AmbulatorySoapCard
@@ -2098,6 +2104,8 @@ function VisitCloseout({
           )
         ) : null}
 
+        {signedClinical && appointment.patientId ? <AftercareShare appointmentId={appointmentId} patientId={appointment.patientId} canPublish={role === "admin" || role === "veterinarian"}/> : null}
+
         {signedClinical ? (
           <div className="space-y-3 rounded-md border border-border bg-muted/20 p-4">
             <div className="flex flex-wrap items-center justify-between gap-2">
@@ -2890,7 +2898,7 @@ function ClinicalCloseoutForm(props: ClinicalCloseoutFormProps) {
             className="text-sm font-medium"
             htmlFor="closeout-follow-up-notes"
           >
-            Follow-up notes{" "}
+            Owner-facing follow-up instructions{" "}
             <span className="text-muted-foreground">(optional)</span>
           </label>
           <Textarea

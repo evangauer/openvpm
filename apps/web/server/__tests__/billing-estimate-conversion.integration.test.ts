@@ -173,12 +173,17 @@ describeWithPostgres("atomic estimate conversion PostgreSQL contract", () => {
       const ownerDb = drizzle(ownerSql, { schema });
       const appDb = drizzle(appSql, { schema });
       process.env.DATABASE_URL = appUrl.toString();
-      const [{ billingRouter }, { recordsRouter }, { templatesRouter }] =
-        await Promise.all([
-          import("../routers/billing"),
-          import("../routers/records"),
-          import("../routers/templates"),
-        ]);
+      const [
+        { billingRouter },
+        { recordsRouter },
+        { templatesRouter },
+        { estimateProposalsRouter },
+      ] = await Promise.all([
+        import("../routers/billing"),
+        import("../routers/records"),
+        import("../routers/templates"),
+        import("../routers/estimate-proposals"),
+      ]);
 
       type Fixture = {
         practiceId: string;
@@ -299,7 +304,36 @@ describeWithPostgres("atomic estimate conversion PostgreSQL contract", () => {
             itemId: line.productId,
           })),
         );
-        return { id, updatedAt };
+        const proposals = estimateProposalsRouter.createCaller(
+          callerContext(fixture),
+        );
+        const revision = await proposals.prepare({
+          invoiceId: id,
+          expectedUpdatedAt: updatedAt,
+          operationId: randomUUID(),
+        });
+        const target = {
+          invoiceId: id,
+          revisionId: revision.id,
+          expectedHash: revision.contentHash,
+        };
+        await proposals.publish({ ...target, reviewed: true });
+        const decision = await proposals.recordDecision({
+          ...target,
+          operationId: randomUUID(),
+          decision: "accepted",
+          ownerName: "Synthetic Client",
+          channel: "in_person",
+          reviewed: true,
+          decidedAt: new Date(),
+        });
+        return {
+          id,
+          updatedAt,
+          acceptedRevisionId: revision.id,
+          acceptedDecisionId: decision!.id,
+          expectedHash: revision.contentHash,
+        };
       };
       const createProductTemplate = async (
         fixture: Fixture,
@@ -392,6 +426,9 @@ describeWithPostgres("atomic estimate conversion PostgreSQL contract", () => {
         caller(raceFixture).convertEstimateToInvoice({
           id: otherTenantEstimate.id,
           expectedUpdatedAt: otherTenantEstimate.updatedAt,
+          acceptedRevisionId: otherTenantEstimate.acceptedRevisionId,
+          acceptedDecisionId: otherTenantEstimate.acceptedDecisionId,
+          expectedHash: otherTenantEstimate.expectedHash,
         }),
       ).rejects.toMatchObject({ code: "NOT_FOUND" });
       expect(await stock(otherTenantProduct)).toBe(9);
@@ -437,6 +474,9 @@ describeWithPostgres("atomic estimate conversion PostgreSQL contract", () => {
         caller(staleTemplateFixture).convertEstimateToInvoice({
           id: staleTemplateEstimate.id,
           expectedUpdatedAt: staleTemplateEstimate.updatedAt,
+          acceptedRevisionId: staleTemplateEstimate.acceptedRevisionId,
+          acceptedDecisionId: staleTemplateEstimate.acceptedDecisionId,
+          expectedHash: staleTemplateEstimate.expectedHash,
         }),
       ).rejects.toMatchObject({
         code: "CONFLICT",
@@ -839,10 +879,16 @@ describeWithPostgres("atomic estimate conversion PostgreSQL contract", () => {
           caller(raceFixture).convertEstimateToInvoice({
             id: firstEstimate.id,
             expectedUpdatedAt: firstEstimate.updatedAt,
+            acceptedRevisionId: firstEstimate.acceptedRevisionId,
+            acceptedDecisionId: firstEstimate.acceptedDecisionId,
+            expectedHash: firstEstimate.expectedHash,
           }),
           caller(raceFixture).convertEstimateToInvoice({
             id: secondEstimate.id,
             expectedUpdatedAt: secondEstimate.updatedAt,
+            acceptedRevisionId: secondEstimate.acceptedRevisionId,
+            acceptedDecisionId: secondEstimate.acceptedDecisionId,
+            expectedHash: secondEstimate.expectedHash,
           }),
         ]),
         "competing estimate conversion",
@@ -871,10 +917,16 @@ describeWithPostgres("atomic estimate conversion PostgreSQL contract", () => {
           caller(duplicateFixture).convertEstimateToInvoice({
             id: duplicateEstimate.id,
             expectedUpdatedAt: duplicateEstimate.updatedAt,
+            acceptedRevisionId: duplicateEstimate.acceptedRevisionId,
+            acceptedDecisionId: duplicateEstimate.acceptedDecisionId,
+            expectedHash: duplicateEstimate.expectedHash,
           }),
           caller(duplicateFixture).convertEstimateToInvoice({
             id: duplicateEstimate.id,
             expectedUpdatedAt: duplicateEstimate.updatedAt,
+            acceptedRevisionId: duplicateEstimate.acceptedRevisionId,
+            acceptedDecisionId: duplicateEstimate.acceptedDecisionId,
+            expectedHash: duplicateEstimate.expectedHash,
           }),
         ]),
         "duplicate estimate conversion",
@@ -882,15 +934,10 @@ describeWithPostgres("atomic estimate conversion PostgreSQL contract", () => {
       assertNoDeadlock(duplicateRace);
       expect(
         duplicateRace.filter((result) => result.status === "fulfilled"),
-      ).toHaveLength(1);
-      assertSingleDomainRejection(duplicateRace, "CONFLICT");
-      const duplicateRejection = duplicateRace.find(
-        (result): result is PromiseRejectedResult =>
-          result.status === "rejected",
-      );
-      expect(rejectionDetails(duplicateRejection?.reason)).toContain(
-        "Estimate changed. Refresh before converting it.",
-      );
+      ).toHaveLength(2);
+      expect(
+        duplicateRace.filter((result) => result.status === "rejected"),
+      ).toHaveLength(0);
       expect(await stock(duplicateProduct)).toBe(8);
       expect(await conversionAuditCount(duplicateFixture.practiceId)).toBe(1);
 
@@ -956,6 +1003,9 @@ describeWithPostgres("atomic estimate conversion PostgreSQL contract", () => {
       const blockedConversion = caller(refillFixture).convertEstimateToInvoice({
         id: refillEstimate.id,
         expectedUpdatedAt: refillEstimate.updatedAt,
+        acceptedRevisionId: refillEstimate.acceptedRevisionId,
+        acceptedDecisionId: refillEstimate.acceptedDecisionId,
+        expectedHash: refillEstimate.expectedHash,
       });
       void blockedConversion.then(
         () => {
@@ -1018,6 +1068,9 @@ describeWithPostgres("atomic estimate conversion PostgreSQL contract", () => {
         caller(rollbackFixture).convertEstimateToInvoice({
           id: rollbackEstimate.id,
           expectedUpdatedAt: rollbackEstimate.updatedAt,
+          acceptedRevisionId: rollbackEstimate.acceptedRevisionId,
+          acceptedDecisionId: rollbackEstimate.acceptedDecisionId,
+          expectedHash: rollbackEstimate.expectedHash,
         }),
       ).rejects.toMatchObject({ code: "BAD_REQUEST" });
       expect(await stock(sufficientProduct)).toBe(10);
@@ -1041,6 +1094,9 @@ describeWithPostgres("atomic estimate conversion PostgreSQL contract", () => {
           caller(createRaceFixture).convertEstimateToInvoice({
             id: createRaceEstimate.id,
             expectedUpdatedAt: createRaceEstimate.updatedAt,
+            acceptedRevisionId: createRaceEstimate.acceptedRevisionId,
+            acceptedDecisionId: createRaceEstimate.acceptedDecisionId,
+            expectedHash: createRaceEstimate.expectedHash,
           }),
           caller(createRaceFixture).createInvoice({
             clientId: createRaceFixture.clientId,

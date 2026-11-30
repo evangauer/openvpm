@@ -1,5 +1,6 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
+import { appointmentDisplayStatus } from "../scheduling/appointment-status";
 
 describe("portal booking UI", () => {
   const source = readFileSync("app/portal/[token]/book/page.tsx", "utf8");
@@ -38,11 +39,11 @@ describe("portal booking UI", () => {
       "const selectedDurationMinutes = selectedType?.durationMinutes ?? 30"
     );
     expect(source).toContain(
-      "const timeBounds = portalBookingTimeBounds(selectedDurationMinutes)"
+      "policy.data.hours"
     );
-    expect(source).toContain("const hasValidBookingWindow = Boolean(timeBounds.maxTime)");
+    expect(source).toContain("timeBounds.maxTime >= timeBounds.minTime");
     expect(source).toContain(
-      "const hasValidPreferredTime = isPortalBookingStartWithinBounds("
+      "const hasValidPreferredTime = hasValidBookingWindow"
     );
     expect(source).toContain(
       "durationMinutes: selectedDurationMinutes,\n      typeId: typeId || undefined,\n      locationId: locationId || undefined"
@@ -125,12 +126,9 @@ describe("portal booking UI", () => {
 
   it("does not present an unconfirmed request as a scheduled appointment", () => {
     expect(source).toContain("Requested — not yet confirmed");
-    expect(appointmentsSource).toContain(
-      'if (status === "scheduled" && isClientRequest)'
-    );
-    expect(appointmentsSource).toContain(
-      'return status.replace(/_/g, " ").replace(/\\b\\w/g, (c) => c.toUpperCase())'
-    );
+    expect(appointmentDisplayStatus("scheduled", true, true)).toBe("Requested — awaiting confirmation");
+    expect(appointmentDisplayStatus("scheduled", false, true)).toBe("Scheduled");
+    expect(appointmentDisplayStatus("confirmed", true, true)).toBe("Confirmed");
     expect(appointmentsSource).toContain(
       "formatStatusLabel(appt.status, appt.isClientRequest)"
     );

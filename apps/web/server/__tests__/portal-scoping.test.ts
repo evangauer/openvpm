@@ -73,9 +73,7 @@ describe("portal public read scoping", () => {
     );
 
     expect(appointmentsBlock).not.toContain("notes: appointments.notes");
-    expect(appointmentsBlock).toContain("isClientRequest: sql<boolean>");
-    expect(appointmentsBlock).toContain("[Portal request] %");
-    expect(appointmentsBlock).toContain("[Online request] %");
+    expect(appointmentsBlock).toContain("isClientRequest: appointmentClientRequestSql()");
   });
 
   it("keeps portal messages scoped to the token client's practice", () => {
