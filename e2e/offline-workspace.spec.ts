@@ -34,7 +34,7 @@ type Clinic = {
 const test = base.extend<{ clinic: Clinic }>({
   clinic: async ({}, use) => {
     const directory = process.env.OFFLINE_E2E_DIRECTORY;
-    if (!directory) throw new Error("Use playwright.offline.config.ts; this suite never attaches to an existing clinic.");
+    if (!directory) throw new Error("Use e2e/playwright.offline.config.ts; this suite never attaches to an existing clinic.");
     const { ownerUrl, controlToken } = JSON.parse(await readFile(path.join(directory, "fixture.json"), "utf8"));
     const certificate = baseURL.startsWith("https:")
       ? await readFile(path.join(directory, "loopback-cert.pem"), "utf8")

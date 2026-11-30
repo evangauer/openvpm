@@ -34,6 +34,7 @@ const mocks = vi.hoisted(() => {
     tool: vi.fn((definition: unknown) => definition),
     rateLimit: vi.fn(),
     recordUsage: vi.fn(),
+    assertUsageAvailable: vi.fn(async () => undefined),
     readHostedAiAccess: vi.fn(),
     lockPracticeForExternalSideEffects: vi.fn(async () => true),
   };
@@ -66,7 +67,11 @@ vi.mock("@/lib/rate-limit", () => ({
 }));
 
 vi.mock("@/lib/billing/usage", () => ({
-  recordUsage: mocks.recordUsage,
+  recordUsageEvent: mocks.recordUsage,
+}));
+
+vi.mock("@/lib/billing/usage-limits", () => ({
+  assertUsageAvailable: mocks.assertUsageAvailable,
 }));
 
 vi.mock("@/lib/billing/ai-access", () => ({
@@ -209,10 +214,76 @@ describe("runAgent rate limiting", () => {
         prompt: "Summarize today's schedule",
       }),
     );
-    expect(mocks.recordUsage).toHaveBeenCalledWith({
-      practiceId: "practice-1",
-      kind: "ai_run",
+    // One request is one AI action, written in the run's own transaction.
+    expect(mocks.recordUsage).toHaveBeenCalledWith(
+      context.db,
+      expect.objectContaining({
+        practiceId: "practice-1",
+        feature: "agent",
+        sourceKey: expect.stringMatching(/^agent:/),
+        model: expect.objectContaining({
+          provider: "anthropic",
+          model: "claude-sonnet-4-6",
+        }),
+      }),
+      { afterCommit: undefined },
+    );
+  });
+
+  it("stops a trial at its AI action cap before calling the provider", async () => {
+    const capped = Object.assign(new Error("Your free trial includes 100 AI actions."), {
+      name: "UsageCapReachedError",
     });
+    mocks.assertUsageAvailable.mockRejectedValueOnce(capped);
+
+    await expect(
+      runAgent({ instruction: "Summarize today's schedule", context }),
+    ).rejects.toBe(capped);
+    expect(mocks.assertUsageAvailable).toHaveBeenCalledWith(
+      context.db,
+      "practice-1",
+      "ai_action",
+    );
+    expect(mocks.rateLimit).not.toHaveBeenCalled();
+    expect(mocks.generateText).not.toHaveBeenCalled();
+    expect(mocks.recordUsage).not.toHaveBeenCalled();
+  });
+
+  it("asks Gemini for a low thinking level and records its token usage", async () => {
+    vi.stubEnv("AI_MODEL", "gemini-3.5-flash");
+    vi.stubEnv("GOOGLE_VERTEX_API_KEY", "dev-key");
+    mocks.generateText.mockResolvedValueOnce({
+      text: "Done",
+      steps: [{}],
+      finishReason: "stop",
+      totalUsage: {
+        inputTokens: 2000,
+        outputTokens: 300,
+        outputTokenDetails: { textTokens: 200, reasoningTokens: 100 },
+      },
+    });
+
+    await runAgent({ instruction: "Summarize today's schedule", context });
+
+    expect(mocks.generateText).toHaveBeenCalledWith(
+      expect.objectContaining({
+        providerOptions: { google: { thinkingConfig: { thinkingLevel: "low" } } },
+      }),
+    );
+    expect(mocks.recordUsage).toHaveBeenCalledWith(
+      context.db,
+      expect.objectContaining({
+        model: expect.objectContaining({
+          provider: "google",
+          inputTokens: 2000,
+          outputTokens: 200,
+          thinkingTokens: 100,
+          // 2000 × $1.50/M + 300 × $9/M = $0.0057
+          estimatedCostMicros: 5700,
+        }),
+      }),
+      expect.anything(),
+    );
   });
 
   it("waits for hosted usage recording before returning a successful run", async () => {

@@ -26,7 +26,8 @@ import {
   smsSuppressions,
   users,
 } from "@openpims/db";
-import { recordUsage } from "@/lib/billing/usage";
+import { recordSmsUsage } from "@/lib/billing/usage";
+import { readTextingAvailability } from "@/lib/billing/usage-limits";
 import { billingEnforced, hasHostedFullAccess } from "@/lib/billing/plans";
 import { envFlagEnabled } from "@/lib/env-bool";
 import {
@@ -762,6 +763,24 @@ async function dispatchWinner(
           );
           return rejected;
         }
+        // OpenVPM Cloud texting starts with the first paid invoice.
+        const texting = await readTextingAvailability(
+          tx as unknown as Database,
+          attempt.practiceId,
+          { enforced: true },
+        );
+        if (!texting.allowed) {
+          const rejected: SendMessageResult = {
+            status: "definite_failure",
+            error: texting.message ?? "Texting is not available yet.",
+          };
+          await appendProviderResult(
+            tx as unknown as Database,
+            attempt,
+            rejected,
+          );
+          return rejected;
+        }
         if (isQuietHours(new Date(), practice.timezone)) {
           const rejected: SendMessageResult = {
             status: "definite_failure",
@@ -1129,10 +1148,17 @@ async function dispatchWinner(
   if (result.status === "accepted") {
     if (provider.name !== "console") {
       try {
-        await recordUsage({ practiceId: attempt.practiceId, kind: "sms" });
+        // Billed per carrier segment of the exact body sent (clinic name and
+        // opt-out footer included), once per attempt.
+        await recordSmsUsage(null, {
+          practiceId: attempt.practiceId,
+          attemptId: attempt.id,
+          body: attempt.body,
+        });
       } catch (error) {
         // Delivery is already accepted and durable. Never turn a metering error
-        // into a retry signal that could duplicate the message.
+        // into a retry signal that could duplicate the message; the hourly
+        // usage reconciliation writes the missing row from the attempt.
         console.error("[messaging] accepted SMS usage metering failed", error);
       }
     }

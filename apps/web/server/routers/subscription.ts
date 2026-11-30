@@ -20,11 +20,14 @@ import {
   CLOUD_LOCATION_UNIT_PRICE_MONTHLY_USD,
   CLOUD_SEAT_UNIT_PRICE_MONTHLY_USD,
   TRIAL_DAYS,
+  USAGE_UNIT_ORDER,
   hasHostedFullAccess,
+  overageBillingConfigured,
 } from "@/lib/billing/plans";
 import { hasPreviewAccess, isPreviewPractice } from "@/lib/billing/preview";
 import { BILLING_CADENCES, CLOUD_BILLING_OPTIONS } from "@/lib/billing/catalog";
-import { usageForPractice, currentPeriodMonth } from "@/lib/billing/usage";
+import { practiceUsageSummary } from "@/lib/billing/usage";
+import { usageBannerMessage } from "@/lib/billing/usage-warnings";
 import {
   countBillableLocationsAndSeats,
   readBillingSyncState,
@@ -52,6 +55,48 @@ function purchasable(tier: keyof typeof PLANS, account: SubscriptionBillingAccou
 }
 
 export const subscriptionRouter = createRouter({
+  /**
+   * Usage at or past 80% of an allowance or trial cap, for the in-app banner.
+   * Any signed-in staff member sees it (they are the ones using AI and
+   * texting); null on self-host, where nothing is metered.
+   */
+  usageStatus: protectedProcedure.query(async ({ ctx }) => {
+    if (!billingEnforced()) return null;
+    const summary = await practiceUsageSummary(ctx.db, ctx.practiceId);
+    if (!summary) return null;
+    const [clinic] = await ctx.db
+      .select({ timezone: practices.timezone })
+      .from(practices)
+      .where(activePracticeWhere(ctx.practiceId))
+      .limit(1);
+    const notices = summary.units.flatMap((unit) => {
+      if (unit.limit === null || unit.limit <= 0 || unit.warning === 0) return [];
+      return [
+        {
+          unit: unit.unit,
+          level: unit.warning,
+          trial: unit.trial,
+          message: usageBannerMessage({
+            unit: unit.unit,
+            level: unit.warning,
+            used: unit.used,
+            limit: unit.limit,
+            trial: unit.trial,
+            periodEnd: summary.period.end,
+            timeZone: clinic?.timezone,
+          }),
+        },
+      ];
+    });
+    return {
+      periodStart: summary.period.start.toISOString(),
+      periodEnd: summary.period.end.toISOString(),
+      trial: summary.trial,
+      canManageBilling: ctx.user.role === "admin",
+      notices,
+    };
+  }),
+
   /** Current plan + status, plus the catalog for display. */
   get: adminProcedure.query(async ({ ctx }) => {
     const [practice] = await ctx.db
@@ -80,13 +125,12 @@ export const subscriptionRouter = createRouter({
       ctx.db,
       ctx.practiceId
     );
-    const period = currentPeriodMonth();
-    const [smsUsed, aiUsed] = enforced
-      ? await Promise.all([
-          usageForPractice(ctx.practiceId, "sms", period),
-          usageForPractice(ctx.practiceId, "ai_run", period),
-        ])
-      : [0, 0];
+    // Usage only exists on the hosted service (self-host never meters).
+    const usageSummary = enforced
+      ? await practiceUsageSummary(ctx.db, ctx.practiceId, {
+          fallbackLocationCount: counts.locationCount,
+        })
+      : null;
 
     return {
       tier: practice.tier ?? "free",
@@ -134,9 +178,18 @@ export const subscriptionRouter = createRouter({
         purchasable: !!cloudCheckoutPriceIds(option.cadence, billingAccount).locationPriceId,
       })),
       billingSyncStatus: billingSync,
-      usage: { period, sms: smsUsed, aiRuns: aiUsed },
+      usage: usageSummary
+        ? {
+            periodStart: usageSummary.period.start.toISOString(),
+            periodEnd: usageSummary.period.end.toISOString(),
+            trial: usageSummary.trial,
+            overageBilled: usageSummary.overageBilled,
+            units: usageSummary.units,
+          }
+        : null,
       plans: PLAN_ORDER.map((t) => {
         const p = PLANS[t];
+        const overagePriced = overageBillingConfigured(billingAccount);
         return {
           tier: p.tier,
           name: p.name,
@@ -146,10 +199,18 @@ export const subscriptionRouter = createRouter({
           features: p.features,
           seatLimit: p.seatLimit,
           locationLimit: p.locationLimit,
-          includedSmsPerMonth: p.includedSmsPerMonth,
-          includedAiRunsPerMonth: p.includedAiRunsPerMonth,
-          aiOveragePriceUsd: p.aiOveragePriceUsd,
-          smsOveragePriceUsd: p.smsOveragePriceUsd,
+          usage: p.usage
+            ? USAGE_UNIT_ORDER.map((unit) => ({
+                unit,
+                label: p.usage![unit].label,
+                noun: p.usage![unit].noun,
+                includedPerLocation: p.usage![unit].includedPerLocation,
+                // No overage price is quoted until Stripe can charge it.
+                overagePriceUsd: overagePriced
+                  ? p.usage![unit].overagePriceUsd
+                  : null,
+              }))
+            : null,
           selfServe: p.selfServe,
           purchasable: purchasable(t, billingAccount),
         };

@@ -4,19 +4,31 @@ import { readFileSync } from "node:fs";
 const mocks = vi.hoisted(() => ({
   generateText: vi.fn(),
   configuredModel: vi.fn((modelId?: string) => `model:${modelId ?? "default"}`),
+  configuredModelId: vi.fn((modelId?: string) => modelId ?? "claude-test"),
+  isGoogleModel: vi.fn((modelId: string) => /gemini/.test(modelId)),
   isAudioModelConfigured: vi.fn((_modelId?: string) => true),
+  thinkingProviderOptions: vi.fn((modelId: string, level: string) =>
+    /gemini/.test(modelId)
+      ? { google: { thinkingConfig: { thinkingLevel: level } } }
+      : undefined,
+  ),
 }));
 
 vi.mock("ai", () => ({ generateText: mocks.generateText }));
 vi.mock("@/lib/agent/runner", () => ({
   configuredModel: mocks.configuredModel,
+  configuredModelId: mocks.configuredModelId,
+  isGoogleModel: mocks.isGoogleModel,
   isAudioModelConfigured: mocks.isAudioModelConfigured,
+  thinkingProviderOptions: mocks.thinkingProviderOptions,
 }));
 
 const {
   buildSpeechServerPrompt,
   buildTranscriptionPrompt,
+  buildTranscriptionSystemPrompt,
   cleanSegmentText,
+  SCRIBE_DEFAULT_GEMINI_TRANSCRIPTION_MODEL,
   isScribeAudioConfigured,
   SCRIBE_TRANSCRIPTION_API_KEY_ENV,
   SCRIBE_TRANSCRIPTION_MODEL_ENV,
@@ -32,6 +44,9 @@ afterEach(() => {
   vi.unstubAllGlobals();
   vi.clearAllMocks();
   mocks.isAudioModelConfigured.mockImplementation(() => true);
+  mocks.configuredModelId.mockImplementation(
+    (modelId?: string) => modelId ?? "claude-test",
+  );
 });
 
 describe("scribe transcription", () => {
@@ -45,7 +60,8 @@ describe("scribe transcription", () => {
     ).resolves.toBe("He has been limping.");
 
     const call = mocks.generateText.mock.calls[0]![0];
-    expect(call.system).toBe(SCRIBE_TRANSCRIPTION_SYSTEM_PROMPT);
+    expect(call.system).toBe(buildTranscriptionSystemPrompt([]));
+    expect(call.system.startsWith(SCRIBE_TRANSCRIPTION_SYSTEM_PROMPT)).toBe(true);
     expect(call.model).toBe("model:default");
     expect(call.messages).toHaveLength(1);
     expect(call.messages[0].content[1]).toEqual({
@@ -62,6 +78,51 @@ describe("scribe transcription", () => {
     await transcribeScribeSegment({ wav: WAV });
     expect(mocks.isAudioModelConfigured).toHaveBeenCalledWith("gemini-audio");
     expect(mocks.generateText.mock.calls[0]![0].model).toBe("model:gemini-audio");
+  });
+
+  it("defaults to Flash-Lite at the minimal thinking level on Gemini", async () => {
+    mocks.configuredModelId.mockImplementation(
+      (modelId?: string) => modelId ?? "gemini-3.5-flash",
+    );
+    mocks.generateText.mockResolvedValue({
+      text: "Hello.",
+      finishReason: "stop",
+      usage: { inputTokens: 1000, outputTokens: 20, inputTokenDetails: { cacheReadTokens: 800 } },
+    });
+    const onUsage = vi.fn();
+    await transcribeScribeSegment({ wav: WAV }, { onUsage });
+    const call = mocks.generateText.mock.calls[0]![0];
+    expect(call.model).toBe(`model:${SCRIBE_DEFAULT_GEMINI_TRANSCRIPTION_MODEL}`);
+    expect(call.providerOptions).toEqual({
+      google: { thinkingConfig: { thinkingLevel: "minimal" } },
+    });
+    expect(onUsage).toHaveBeenCalledWith(
+      expect.objectContaining({
+        provider: "google",
+        model: SCRIBE_DEFAULT_GEMINI_TRANSCRIPTION_MODEL,
+        inputTokens: 1000,
+        cachedInputTokens: 800,
+        outputTokens: 20,
+      }),
+    );
+  });
+
+  it("keeps the drug list out of the per-segment prompt so it can be cached", async () => {
+    mocks.generateText.mockResolvedValue({ text: "Hello.", finishReason: "stop" });
+    await transcribeScribeSegment({
+      wav: WAV,
+      vocabulary: ["Simparica Trio"],
+      previousTail: "earlier words",
+    });
+    await transcribeScribeSegment({
+      wav: WAV,
+      vocabulary: ["Simparica Trio"],
+      previousTail: "different words",
+    });
+    const [first, second] = mocks.generateText.mock.calls.map((c) => c[0]);
+    expect(first.system).toBe(second.system);
+    expect(first.system).toContain("Simparica Trio");
+    expect(first.messages[0].content[0].text).not.toContain("Simparica Trio");
   });
 
   it("refuses before calling the provider when no model accepts audio", async () => {

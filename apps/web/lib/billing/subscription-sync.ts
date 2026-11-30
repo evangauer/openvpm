@@ -1,6 +1,7 @@
-import { and, eq, isNull, sql } from "drizzle-orm";
+import { and, asc, eq, inArray, isNotNull, isNull, or, sql, type SQL } from "drizzle-orm";
 import { locations, practices, users } from "@openpims/db";
-import type { Database } from "@openpims/db/client";
+import { db as rootDb, type Database } from "@openpims/db/client";
+import { withSystem } from "@/lib/tenant-db";
 import { alertOps } from "@/lib/alerts";
 import { stripe as legacyStripe, subscriptionStripe } from "@/lib/stripe";
 import { subscriptionBillingAccount } from "./stripe-accounts";
@@ -10,10 +11,13 @@ import {
   billingEnforced,
   cloudCheckoutPriceIds,
   cloudLocationPriceIds,
-  cloudMeteredPriceIds,
+  cloudOveragePriceIds,
   estimatedCloudBaseAnnualUsd,
   estimatedCloudBaseMonthlyUsd,
+  legacyMeteredPriceIds,
+  overageBillingConfigured,
   stripePriceIdFromEnv,
+  USAGE_UNIT_ORDER,
 } from "./plans";
 import type { BillingCadence } from "./catalog";
 
@@ -223,26 +227,30 @@ export async function syncPracticeSubscriptionQuantities(opts: {
       );
     }
 
-    // Checkout shows only the per-location price (one clean product for the
-    // clinic); the metered overage items (AI + SMS) are attached here after
-    // the subscription exists. Idempotent: only add what is missing, so this
-    // also self-heals subscriptions created before overage prices existed.
-    const { aiOveragePriceId, smsOveragePriceId } = cloudMeteredPriceIds(billingAccount);
-    for (const meteredPriceId of
-      billingCadence === "year" ? [] : [aiOveragePriceId, smsOveragePriceId]) {
-      if (
-        meteredPriceId &&
-        !items.some((item) => item.price?.id === meteredPriceId)
-      ) {
-        updates.push(
-          stripe.subscriptionItems.create({
-            subscription: subscriptionId,
-            price: meteredPriceId,
-          })
-        );
-      }
-    }
     await Promise.all(updates);
+
+    // Checkout shows only the per-location price (one clean product for the
+    // clinic); the monthly overage items are attached here after the
+    // subscription exists, on monthly AND annual plans. Idempotent: only add
+    // what is missing, so this also self-heals older subscriptions.
+    const overage = await attachOverageItems(stripe, {
+      subscriptionId,
+      billingAccount,
+      billingCadence,
+      billingMode: subscription.billing_mode?.type ?? null,
+      items,
+    });
+    await db
+      .update(practices)
+      .set({
+        billedLocationQuantity: counts.locationCount,
+        // Overage is only reported for usage after every overage price is on
+        // the subscription; keep the first time that became true.
+        usageMetersAttachedAt: overage.allAttached
+          ? sql`coalesce(${practices.usageMetersAttachedAt}, now())`
+          : null,
+      })
+      .where(and(eq(practices.id, practiceId), isNull(practices.deletedAt)));
 
     const estimatedBase =
       billingCadence === "year"
@@ -271,3 +279,123 @@ export async function syncPracticeSubscriptionQuantities(opts: {
     return state;
   }
 }
+
+type StripeClient = NonNullable<typeof legacyStripe>;
+
+/**
+ * Attach every configured overage price the subscription lacks and, once all
+ * of them are present, remove the earlier tiered metered prices (their usage
+ * is cleared: the app's ledger counts that usage against the new allowance).
+ *
+ * A monthly metered price on an annual subscription is a mixed-interval
+ * subscription, which Stripe allows only in flexible billing mode. New
+ * subscriptions default to it; older ones are migrated (one way) first.
+ */
+export async function attachOverageItems(
+  stripe: StripeClient,
+  input: {
+    subscriptionId: string;
+    billingAccount: ReturnType<typeof subscriptionBillingAccount>;
+    billingCadence: BillingCadence | null;
+    billingMode: string | null;
+    items: Array<{ id: string; price?: { id?: string | null } | null }>;
+  },
+): Promise<{ allAttached: boolean; added: string[]; removed: string[] }> {
+  const configured = cloudOveragePriceIds(input.billingAccount);
+  const priceIds = USAGE_UNIT_ORDER.flatMap((unit) =>
+    configured[unit] ? [configured[unit]!] : [],
+  );
+  const present = new Set(
+    input.items.map((item) => item.price?.id).filter(Boolean) as string[],
+  );
+  const missing = priceIds.filter((priceId) => !present.has(priceId));
+
+  if (missing.length > 0 && input.billingCadence === "year" && input.billingMode !== "flexible") {
+    await stripe.subscriptions.migrate(input.subscriptionId, {
+      billing_mode: { type: "flexible" },
+    });
+  }
+  for (const price of missing) {
+    await stripe.subscriptionItems.create({
+      subscription: input.subscriptionId,
+      price,
+      proration_behavior: "none",
+    });
+  }
+
+  const allAttached = overageBillingConfigured(input.billingAccount);
+  const removed: string[] = [];
+  if (allAttached) {
+    const legacy = new Set(legacyMeteredPriceIds(input.billingAccount));
+    for (const item of input.items) {
+      if (item.price?.id && legacy.has(item.price.id)) {
+        await stripe.subscriptionItems.del(item.id, {
+          clear_usage: true,
+          proration_behavior: "none",
+        });
+        removed.push(item.id);
+      }
+    }
+  }
+  return { allAttached, added: missing, removed };
+}
+
+/**
+ * Rollout and self-healing for usage billing: attach the overage prices to
+ * live subscriptions that do not carry them yet (subscriptions created before
+ * the prices existed, or whose last sync failed). Bounded per run and
+ * oldest-synced first, so one stubborn subscription never starves the rest.
+ * Failures are kept in each clinic's billing sync state, not alerted hourly.
+ */
+export async function syncSubscriptionsMissingOverage(
+  opts: { limit?: number } = {},
+): Promise<{ attempted: number; synced: number }> {
+  if (!billingEnforced()) return { attempted: 0, synced: 0 };
+  const accountScopes: SQL[] = [];
+  if (overageBillingConfigured("legacy")) {
+    accountScopes.push(
+      or(isNull(practices.stripeBillingAccount), eq(practices.stripeBillingAccount, "legacy"))!,
+    );
+  }
+  if (overageBillingConfigured("openvpm")) {
+    accountScopes.push(eq(practices.stripeBillingAccount, "openvpm"));
+  }
+  if (accountScopes.length === 0) return { attempted: 0, synced: 0 };
+
+  const limit = Math.min(Math.max(opts.limit ?? 25, 1), 100);
+  const rows = await withSystem(rootDb, (tx) =>
+    tx
+      .select({ id: practices.id })
+      .from(practices)
+      .where(
+        and(
+          isNull(practices.deletedAt),
+          eq(practices.recoveryHold, false),
+          isNotNull(practices.stripeSubscriptionId),
+          isNull(practices.usageMetersAttachedAt),
+          inArray(practices.billingStatus, ["trialing", "active", "past_due"]),
+          or(...accountScopes),
+        ),
+      )
+      .orderBy(asc(practices.updatedAt))
+      .limit(limit),
+  );
+
+  let synced = 0;
+  for (const row of rows) {
+    try {
+      const state = await withSystem(rootDb, (tx) =>
+        syncPracticeSubscriptionQuantities({
+          db: tx,
+          practiceId: row.id,
+          alertOnError: false,
+        }),
+      );
+      if (state.status === "ok") synced++;
+    } catch (error) {
+      console.error("[billing] overage item sync failed", row.id, error);
+    }
+  }
+  return { attempted: rows.length, synced };
+}
+

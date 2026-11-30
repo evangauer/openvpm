@@ -18,6 +18,8 @@ const mocks = vi.hoisted(() => ({
     select: vi.fn(),
   },
   recordAuditLog: vi.fn(async () => undefined),
+  noteAuthenticatedActivity: vi.fn(),
+  scheduleTelemetryCheck: vi.fn(),
 }));
 
 vi.mock("next-auth", () => ({
@@ -43,6 +45,14 @@ vi.mock("@openpims/db/client", () => ({
 
 vi.mock("@/lib/audit", () => ({
   recordAuditLog: mocks.recordAuditLog,
+}));
+
+vi.mock("@/lib/activity/user-activity", () => ({
+  noteAuthenticatedActivity: mocks.noteAuthenticatedActivity,
+}));
+
+vi.mock("@/lib/telemetry/send", () => ({
+  scheduleTelemetryCheck: mocks.scheduleTelemetryCheck,
 }));
 
 const { createRouter, createTRPCContext, protectedProcedure, requireRole } =
@@ -141,6 +151,8 @@ afterEach(() => {
   mocks.withTenant.mockClear();
   mocks.withSystem.mockClear();
   mocks.recordAuditLog.mockClear();
+  mocks.noteAuthenticatedActivity.mockClear();
+  mocks.scheduleTelemetryCheck.mockClear();
   vi.unstubAllEnvs();
 });
 
@@ -199,6 +211,30 @@ describe("createTRPCContext session hardening", () => {
     expect(sqlIncludesColumn(condition, users.id)).toBe(true);
     expect(sqlIncludesColumn(condition, users.practiceId)).toBe(true);
     expect(sqlIncludesColumn(condition, users.deletedAt)).toBe(true);
+  });
+
+  it("notes activity for an active session without awaiting any write", async () => {
+    mocks.getServerSession.mockResolvedValueOnce(session());
+    mockActiveUserLookup([activeRow()]);
+
+    await createTRPCContext();
+
+    expect(mocks.noteAuthenticatedActivity).toHaveBeenCalledWith(mocks.db, {
+      userId: USER_ID,
+      practiceId: PRACTICE_ID,
+    });
+    expect(mocks.scheduleTelemetryCheck).toHaveBeenCalledWith(mocks.db);
+  });
+
+  it("notes no activity for anonymous or revoked sessions", async () => {
+    mocks.getServerSession.mockResolvedValueOnce(null);
+    await createTRPCContext();
+    mocks.getServerSession.mockResolvedValueOnce(session());
+    mockActiveUserLookup([]);
+    await createTRPCContext();
+
+    expect(mocks.noteAuthenticatedActivity).not.toHaveBeenCalled();
+    expect(mocks.scheduleTelemetryCheck).not.toHaveBeenCalled();
   });
 
   it("drops stale JWT sessions when the user or practice is missing or deactivated", async () => {

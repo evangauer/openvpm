@@ -9,6 +9,11 @@ const mocks = vi.hoisted(() => ({
     skipped: 0,
   })),
   reportCronHeartbeat: vi.fn(async () => undefined),
+  syncSubscriptionsMissingOverage: vi.fn(async () => ({ attempted: 0, synced: 0 })),
+}));
+
+vi.mock("@/lib/billing/subscription-sync", () => ({
+  syncSubscriptionsMissingOverage: mocks.syncSubscriptionsMissingOverage,
 }));
 
 vi.mock("@/lib/alerts", () => ({
@@ -171,5 +176,56 @@ describe("usage reconciliation cron", () => {
       status: "failed",
       detail: "stripe unavailable",
     });
+  });
+
+  it("reports text usage rows it recovered alongside metering", async () => {
+    mocks.reconcileUnmeteredUsage.mockResolvedValueOnce({
+      attempted: 1,
+      metered: 1,
+      skipped: 0,
+      smsRecovered: 3,
+    } as never);
+
+    const response = await GET(
+      new Request("https://openvpm.test/api/cron/usage-reconcile")
+    );
+
+    await expect(response.json()).resolves.toMatchObject({ smsRecovered: 3, failed: 0 });
+    expect(mocks.reportCronHeartbeat).toHaveBeenCalledWith(
+      expect.objectContaining({
+        status: "ok",
+        detail:
+          "1 of 1 usage records metered; 3 missing text usage row(s) recovered",
+      }),
+    );
+  });
+
+  it("attaches overage prices to existing subscriptions before sending overage", async () => {
+    mocks.syncSubscriptionsMissingOverage.mockResolvedValueOnce({
+      attempted: 3,
+      synced: 2,
+    });
+    await GET(new Request("https://openvpm.test/api/cron/usage-reconcile"));
+    expect(
+      mocks.syncSubscriptionsMissingOverage.mock.invocationCallOrder[0],
+    ).toBeLessThan(mocks.reconcileUnmeteredUsage.mock.invocationCallOrder[0]!);
+    expect(mocks.reportCronHeartbeat).toHaveBeenCalledWith(
+      expect.objectContaining({
+        detail: expect.stringContaining(
+          "overage prices attached to 2 of 3 subscription(s)",
+        ),
+      }),
+    );
+  });
+
+  it("still sends overage when the subscription step fails", async () => {
+    const consoleError = vi.spyOn(console, "error").mockImplementation(() => {});
+    mocks.syncSubscriptionsMissingOverage.mockRejectedValueOnce(new Error("stripe down"));
+    const response = await GET(
+      new Request("https://openvpm.test/api/cron/usage-reconcile"),
+    );
+    expect(response.status).toBe(200);
+    expect(mocks.reconcileUnmeteredUsage).toHaveBeenCalled();
+    consoleError.mockRestore();
   });
 });

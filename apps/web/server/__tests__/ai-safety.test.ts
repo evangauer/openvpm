@@ -90,11 +90,15 @@ describe("AI SOAP note safety", () => {
 
     const lockIndex = handler.indexOf("lockPracticeForExternalSideEffects");
     const accessIndex = handler.indexOf("readHostedAiAccess");
-    const providerIndex = handler.indexOf("const draft = await draftSoapNote");
+    const providerIndex = handler.indexOf("draft = await draftSoapNote");
+    const capIndex = handler.indexOf('readUsageAvailability(');
 
     expect(lockIndex).toBeGreaterThanOrEqual(0);
     expect(accessIndex).toBeGreaterThan(lockIndex);
     expect(providerIndex).toBeGreaterThan(accessIndex);
+    // A trial's AI action cap is checked before any provider call.
+    expect(capIndex).toBeGreaterThan(accessIndex);
+    expect(providerIndex).toBeGreaterThan(capIndex);
   });
 
   it("rejects a patient-only live AI SOAP note before querying", async () => {

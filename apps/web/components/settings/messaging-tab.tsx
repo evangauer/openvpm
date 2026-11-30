@@ -237,10 +237,19 @@ export function MessagingTab() {
         </p>
       </div>
 
+      {data.texting && !data.texting.allowed ? (
+        <p
+          role="status"
+          className="rounded-md border border-amber-200 bg-amber-50 p-3 text-sm text-amber-900 dark:border-amber-800 dark:bg-amber-950/40 dark:text-amber-100"
+        >
+          {data.texting.message}
+        </p>
+      ) : null}
+
       {/* Usage + consent summary */}
       <div className="grid gap-4 sm:grid-cols-3">
         <SummaryStat
-          label="SMS this month"
+          label="Text segments this period"
           value={
             usage
               ? usage.includedSms != null

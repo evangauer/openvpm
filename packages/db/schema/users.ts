@@ -59,6 +59,9 @@ export const users = pgTable(
     mfaPendingExpiresAt: timestamp("mfa_pending_expires_at", {
       withTimezone: true,
     }),
+    // Last authenticated request, written at most about once an hour and
+    // never in the request path. Used only for active-user counts.
+    lastActiveAt: timestamp("last_active_at", { withTimezone: true }),
   },
   (table) => ({
     practiceIdUq: uniqueIndex("users_practice_id_uq").on(

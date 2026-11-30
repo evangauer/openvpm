@@ -622,6 +622,9 @@ export function buildSubscriptionCheckoutSessionParams(data: {
         billingCadence === "year" ? "annual" : "monthly"
       }`,
       metadata,
+      // Monthly overage prices are attached after Checkout, including to
+      // annual subscriptions; mixing intervals needs flexible billing mode.
+      billing_mode: { type: "flexible" },
       ...(hasTrial
         ? {
             trial_settings: {

@@ -12,11 +12,17 @@ import { formatScribeNote, SCRIBE_TRANSCRIPT_MAX_LENGTH } from "../policy";
 const mocks = vi.hoisted(() => ({
   generateText: vi.fn(),
   configuredModel: vi.fn(() => "test-model"),
+  configuredModelId: vi.fn(() => "gemini-3.5-flash"),
+  thinkingProviderOptions: vi.fn(() => ({
+    google: { thinkingConfig: { thinkingLevel: "low" } },
+  })),
 }));
 
 vi.mock("ai", () => ({ generateText: mocks.generateText }));
 vi.mock("@/lib/agent/runner", () => ({
   configuredModel: mocks.configuredModel,
+  configuredModelId: mocks.configuredModelId,
+  thinkingProviderOptions: mocks.thinkingProviderOptions,
 }));
 
 const { buildScribePrompt, draftScribeNote, SCRIBE_SYSTEM_PROMPT } =

@@ -218,6 +218,43 @@ describe("/api/funnel-event", () => {
     );
   });
 
+  it("keeps a demo landing's validated source and utm fields", async () => {
+    const response = await POST(
+      request(
+        {
+          ...validEvent,
+          name: "demo_land",
+          source: "newsletter",
+          path: "/login?utm_source=newsletter&email=a%40b.test",
+          props: {
+            source: "newsletter",
+            utm_source: "newsletter",
+            utm_medium: "email",
+            utm_campaign: "nov_digest",
+            utm_content: "has spaces <b>",
+            utm_term: 42,
+          },
+        },
+        "https://demo.openvpm.com",
+      ),
+    );
+
+    expect(response.status).toBe(202);
+    expect(mocks.insertFunnelEvent).toHaveBeenCalledWith(
+      {},
+      expect.objectContaining({
+        eventName: "demo_land",
+        source: "newsletter",
+        path: "/login",
+        metadata: {
+          utm_source: "newsletter",
+          utm_medium: "email",
+          utm_campaign: "nov_digest",
+        },
+      }),
+    );
+  });
+
   it("accepts only coarse onboarding dimensions", async () => {
     const response = await POST(
       request({

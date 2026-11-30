@@ -34,7 +34,7 @@ This Code of Conduct applies within all community spaces, including GitHub issue
 
 ## Enforcement
 
-Instances of abusive, harassing, or otherwise unacceptable behavior may be reported to the project maintainers. All complaints will be reviewed and investigated promptly and fairly.
+Instances of abusive, harassing, or otherwise unacceptable behavior may be reported privately to the project maintainers at **security@openvpm.com** with `[CONDUCT]` in the subject line. All complaints will be reviewed and investigated promptly and fairly, and maintainers will respect the privacy and security of the reporter.
 
 ## Attribution
 

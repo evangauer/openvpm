@@ -6,19 +6,21 @@ export default function PrivacyPage() {
   return (
     <>
       <h1>Privacy Policy</h1>
-      <p>Last updated: August 9, 2026</p>
+      <p>Last updated: November 29, 2026</p>
 
       <p>
-        This policy explains what OpenVPM Cloud collects, why, and the choices
-        you have. In short: your practice&apos;s data belongs to your
-        practice. We use it to run the service, not to sell or advertise.
+        This policy explains what OpenVPM Cloud and the OpenVPM websites
+        collect, why, and the choices you have. In short: your practice&apos;s
+        data belongs to your practice. We use it to run the service, not to
+        sell or advertise.
       </p>
 
       <h2>What we collect</h2>
       <ul>
         <li>
           <strong>Account data:</strong> names, emails, and roles for your
-          staff accounts, plus your practice&apos;s name and settings.
+          staff accounts, plus your practice&apos;s name, country, and
+          settings.
         </li>
         <li>
           <strong>Practice records:</strong> the clients, patients,
@@ -31,6 +33,13 @@ export default function PrivacyPage() {
           Card details go directly to Stripe; we never see full card numbers.
         </li>
         <li>
+          <strong>Activity times:</strong> when each staff account and each
+          practice last used OpenVPM Cloud, updated at most about once an hour.
+          We use these to count weekly and monthly active users and practices.
+          Each update replaces the previous time; we do not keep a history of
+          your sessions this way.
+        </li>
+        <li>
           <strong>Service logs:</strong> technical logs and error reports that
           help us keep the service reliable and secure.
         </li>
@@ -41,11 +50,61 @@ export default function PrivacyPage() {
           ledger.
         </li>
         <li>
-          <strong>Optional analytics:</strong> only if you choose &quot;Allow
-          Analytics&quot; in the cookie banner. Essential cookies for secure
-          sign-in are always on; advertising cookies are never used.
+          <strong>Website and product analytics:</strong> on our websites and
+          in OpenVPM Cloud we use Vercel Web Analytics, which counts page views
+          and a short list of named product steps (such as &quot;started
+          signup&quot;) without setting cookies. It loads without a separate
+          consent prompt. Pages that carry one-time links, such as consent
+          signing and photo capture, are left out.
+        </li>
+        <li>
+          <strong>Anonymous journey id:</strong> to understand which pages lead
+          people to try the demo and start a clinic, your browser keeps a
+          random id in its local storage and sends it with those product steps
+          to our own database. Each step records its name, the page path
+          (without query strings or record ids), where you came from (for
+          example a campaign name), and coarse choices such as the kind of
+          clinic you picked. It never includes your email or any clinical
+          information. If you sign up, the id and where you came from are
+          saved with your new practice.
+        </li>
+        <li>
+          <strong>Demo visitors:</strong> to enter the hosted demo you give an
+          email address. We keep it with when you visited and which parts of
+          the demo you opened, to block spam and repeat abuse and, as the demo
+          page says, to send a few follow-up emails (at most four, within
+          about three weeks). Every one of those emails lets you opt out, and
+          the demo itself contains only made-up clinic data.
+        </li>
+        <li>
+          <strong>Scribe recordings:</strong> if your clinic turns on Scribe,
+          visit audio is sent in short pieces to our speech-to-text provider
+          and dropped once its text comes back; we never store the audio. The
+          transcript is kept with the visit only until the note is finalized,
+          Scribe is turned off, or 24 hours after the last recording,
+          whichever comes first. Recording starts only after the clinician
+          confirms everyone in the room knows and agrees. For billing we keep
+          how many seconds were recorded, never the words, for 30 days.
         </li>
       </ul>
+
+      <h2>Self-hosted installations</h2>
+      <p>
+        When a clinic runs OpenVPM on its own servers, its records stay there
+        and we receive nothing by default. An administrator can choose to
+        turn on <em>Share anonymous usage statistics</em> in Settings. The
+        installation then sends at most one report a day: a random
+        installation id, the OpenVPM and Node.js versions, the country the
+        clinic chose, rough counts in ranges (such as 6&ndash;20 staff), and
+        which tools are in use. Reports never contain names, emails, free
+        text, or any client, patient, or medical record, and we do not store
+        the sender&apos;s IP address. OpenVPM Cloud never sends these reports.
+        The{" "}
+        <a href="https://github.com/evangauer/openvpm/blob/main/docs/telemetry.md">
+          usage statistics documentation
+        </a>{" "}
+        lists every field and explains how to turn it off.
+      </p>
 
       <h2>How we use data</h2>
       <ul>
@@ -55,20 +114,49 @@ export default function PrivacyPage() {
           messages, receipts) and account emails.
         </li>
         <li>
-          To power optional AI features. AI requests are processed by our AI
-          provider to answer the request; we do not let providers train their
-          models on your practice data.
+          To power optional AI features, including the assistant and Scribe.
+          AI requests are processed by our AI provider to answer the request;
+          we do not let providers train their models on your practice data.
+        </li>
+        <li>
+          To understand how OpenVPM is used: how many clinics and staff are
+          active, in which countries, and which features they rely on, so we
+          can decide what to build next.
         </li>
         <li>We do not sell personal data. We do not run ads.</li>
       </ul>
 
       <h2>Who helps us run the service</h2>
       <p>
-        We use a small set of service providers to operate OpenVPM: cloud
-        hosting and databases, file storage, Stripe for payments, an email
-        delivery provider, an SMS carrier, and an AI provider for the
-        assistant. Each processes data only to provide their service to us.
+        We use a small set of service providers to operate OpenVPM Cloud. Each
+        processes data only to provide their service to us.
       </p>
+      <ul>
+        <li>
+          <strong>Hosting and web analytics:</strong> Vercel.
+        </li>
+        <li>
+          <strong>Database:</strong> Supabase (managed PostgreSQL).
+        </li>
+        <li>
+          <strong>File storage:</strong> private cloud object storage for
+          uploaded files and attachments.
+        </li>
+        <li>
+          <strong>Payments:</strong> Stripe, for OpenVPM subscriptions and for
+          card payments a clinic accepts from its clients.
+        </li>
+        <li>
+          <strong>Email delivery:</strong> Resend.
+        </li>
+        <li>
+          <strong>Text messages:</strong> Telnyx.
+        </li>
+        <li>
+          <strong>AI features:</strong> Google Cloud Vertex AI, for the
+          assistant and for Scribe&apos;s transcription and note drafting.
+        </li>
+      </ul>
 
       <h2>Retention and deletion</h2>
       <ul>
@@ -97,6 +185,15 @@ export default function PrivacyPage() {
         affects your data, we will notify you as the law requires.
       </p>
 
+      <h2>Cookies and browser storage</h2>
+      <p>
+        We use only the cookies needed for secure sign-in (including
+        recognizing a device you have signed in from before), the client
+        portal, and entering the demo. Advertising cookies are never used. The anonymous journey id
+        described above lives in your browser&apos;s local storage; clearing
+        this site&apos;s data removes it.
+      </p>
+
       <h2>Your choices</h2>
       <ul>
         <li>Export your data at any time.</li>
@@ -106,7 +203,15 @@ export default function PrivacyPage() {
           from any such email or from Practice Info in Settings. This choice
           does not apply to required security, billing, and service notices.
         </li>
-        <li>Change the analytics cookie choice from the cookie preferences link.</li>
+        <li>
+          Clear this site&apos;s data in your browser to reset the anonymous
+          journey id.
+        </li>
+        <li>
+          If you run OpenVPM yourself, keep usage statistics off (the default),
+          turn them off in Settings at any time, or remove the option with{" "}
+          <code>TELEMETRY_DISABLED=true</code>.
+        </li>
         <li>
           Pet owners: your vet&apos;s practice controls your records. Contact
           the practice for questions, corrections, or deletion.

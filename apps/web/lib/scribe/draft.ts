@@ -1,9 +1,15 @@
 import { generateText } from "ai";
-import { configuredModel } from "@/lib/agent/runner";
+import {
+  configuredModel,
+  configuredModelId,
+  thinkingProviderOptions,
+} from "@/lib/agent/runner";
+import { modelUsageFromSdk } from "@/lib/ai/model-usage";
 import {
   buildSoapChartContextBlock,
   parseSoapDraft,
   SoapDraftUnavailableError,
+  type ModelUsageOptions,
   type SoapDraft,
   type SoapDraftContext,
 } from "@/lib/ai/soap-draft";
@@ -76,14 +82,18 @@ export function buildScribePrompt(input: ScribeDraftInput): string {
  */
 export async function draftScribeNote(
   input: ScribeDraftInput,
+  options: ModelUsageOptions = {},
 ): Promise<SoapDraft> {
+  const modelId = configuredModelId();
   const result = await generateText({
     model: configuredModel(),
     system: SCRIBE_SYSTEM_PROMPT,
     prompt: buildScribePrompt(input),
     maxOutputTokens: SCRIBE_MAX_OUTPUT_TOKENS,
     abortSignal: AbortSignal.timeout(SCRIBE_DRAFT_TIMEOUT_MS),
+    providerOptions: thinkingProviderOptions(modelId, "low"),
   });
+  options.onUsage?.(modelUsageFromSdk(modelId, result.usage));
 
   const draft = parseSoapDraft(result.text);
   if (!draft) {

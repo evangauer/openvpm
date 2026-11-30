@@ -42,7 +42,7 @@ describe("newsletter consent and pacing", () => {
   });
   it("renders confirmation and honest interest-specific notes with an unsubscribe link", async () => {
     for (const step of [0, 1, 2, 3] as const) {
-      const result = await renderNewsletterEmail({ brand: openvpmBrand(), step, interest: "labs", senderName: null, actionUrl: "https://app.openvpm.com/clinic-fit", unsubscribeUrl: "https://app.openvpm.com/email-preferences" });
+      const result = await renderNewsletterEmail({ brand: openvpmBrand(), step, interest: "labs", senderName: null, actionUrl: "https://openvpm.com/clinic-fit", unsubscribeUrl: "https://app.openvpm.com/email-preferences" });
       expect(result.html).toContain("email-preferences");
       expect(result.subject).toBeTruthy();
       if (step === 0) expect(result.html).toContain("48 hours");

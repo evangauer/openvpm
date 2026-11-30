@@ -154,45 +154,78 @@ export function buildCloudSignupUrl(opts: CloudSignupUrlOptions = {}): string {
   }
 }
 
+/** The readiness guide ("What's ready today") is a page on the public website. */
+export const CLINIC_FIT_WEBSITE_URL = "https://openvpm.com/clinic-fit";
+
 /**
- * Carry the validated marketing journey through the public clinic-fit page.
- * Only registration attribution fields are read, so contact data, redirect
- * targets, and arbitrary query parameters cannot reach the signup URL.
+ * Forward an old link to this app's /clinic-fit to the guide on the website.
+ * Only validated attribution fields travel with it, so contact data, redirect
+ * targets, and arbitrary query parameters never reach the destination.
  */
-export function buildClinicFitSignupUrl(
+export function buildClinicFitWebsiteUrl(
   searchParams: SearchParamsReader,
 ): string {
-  const params = new URLSearchParams({ intent: "cloud" });
-  for (const [name, value] of clinicFitAttributionParams(searchParams)) {
-    params.set(name, value);
-  }
-  return `/register?${params.toString()}`;
-}
+  const url = new URL(CLINIC_FIT_WEBSITE_URL);
 
-/** Preserve the same safe journey fields when clinic-fit opens the demo. */
-export function buildClinicFitDemoUrl(
-  searchParams: SearchParamsReader,
-): string {
-  const params = clinicFitAttributionParams(searchParams);
-  return `https://demo.openvpm.com/login?${params.toString()}`;
-}
-
-function clinicFitAttributionParams(
-  searchParams: SearchParamsReader,
-): URLSearchParams {
-  const params = new URLSearchParams({
-    source: cleanParam(searchParams.get("source")) ?? "clinic_fit",
-  });
+  const source = cleanParam(searchParams.get("source"));
+  if (source) url.searchParams.set("source", source);
 
   for (const name of REGISTRATION_UTM_PARAMS) {
     const value = cleanParam(searchParams.get(name));
-    if (value) params.set(name, value);
+    if (value) url.searchParams.set(name, value);
   }
 
   const funnelId = cleanFunnelId(searchParams.get("funnel_id"));
-  if (funnelId) params.set("funnel_id", funnelId);
+  if (funnelId) url.searchParams.set("funnel_id", funnelId);
 
-  return params;
+  return url.toString();
+}
+
+export const DEMO_UTM_PARAMS = [
+  "utm_source",
+  "utm_medium",
+  "utm_campaign",
+  "utm_content",
+  "utm_term",
+] as const;
+export type DemoUtmParam = (typeof DEMO_UTM_PARAMS)[number];
+
+export type DemoAttribution = {
+  /** `source`, else `utm_source`: what signup stores as the acquisition source. */
+  source?: string;
+} & Partial<Record<DemoUtmParam, string>>;
+
+/**
+ * Read where a demo visitor came from. Only `source` and the `utm_*` fields
+ * are read, and only short values made of URL-safe characters survive, so
+ * contact details and arbitrary parameters never reach analytics.
+ */
+export function demoAttributionFromSearchParams(
+  searchParams: SearchParamsReader,
+): DemoAttribution {
+  const attribution: DemoAttribution = {};
+  for (const name of DEMO_UTM_PARAMS) {
+    const value = cleanParam(searchParams.get(name));
+    if (value) attribution[name] = value;
+  }
+  const source =
+    cleanParam(searchParams.get("source")) ?? attribution.utm_source;
+  if (source) attribution.source = source;
+  return attribution;
+}
+
+/** The demo's own "Start my clinic" link, keeping the visitor's attribution. */
+export function buildDemoLoginSignupUrl(
+  attribution: DemoAttribution,
+  options: { appOrigin?: string | null; visitorId?: string | null } = {},
+): string {
+  return buildCloudSignupUrl({
+    appOrigin: options.appOrigin,
+    source: attribution.source ?? "demo",
+    medium: attribution.utm_medium ?? "product",
+    campaign: attribution.utm_campaign ?? "demo_login",
+    visitorId: options.visitorId,
+  });
 }
 
 export function cloudSignupAppOrigin(): string | undefined {

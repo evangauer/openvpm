@@ -206,6 +206,7 @@ const resolutionGlobalDelivery = randomUUID();
 const resolutionGlobalDeliveryOperation = randomUUID();
 const resolutionOccurredAt = new Date(Date.now() - 5 * 60 * 1000);
 const funnelEventId = randomUUID();
+const telemetryInstanceId = randomUUID();
 const platformEmailPreferenceId = randomUUID();
 const systemUpsertPlatformEmailPreferenceId = randomUUID();
 const platformEmailPreferenceEventId = randomUUID();
@@ -683,6 +684,9 @@ try {
     (${bMigrationRun}, ${bId}, ${bUser}, 'clients', 'other', ${"b".repeat(64)}, ${"d".repeat(64)}, 10, now() + interval '1 day')`;
   await owner`insert into funnel_events (id, event_name, practice_id)
     values (${funnelEventId}, 'registration', ${aId})`;
+  await owner`insert into telemetry_instances
+    (instance_id, schema_version, app_version, country)
+    values (${telemetryInstanceId}, 1, '0.1.0', 'GB')`;
   await owner`insert into practice_conversion_milestones
     (practice_id, milestone, occurred_at, evidence_source, evidence_key)
     values
@@ -3706,6 +3710,59 @@ try {
     "tenant context cannot read system-only funnel events",
     hiddenFunnelRows.length === 0,
   );
+  // Anonymous usage statistics are installation-wide and system-only: no
+  // clinic session may read, add, or change them, and the application role
+  // can never delete a received ping even in system context.
+  const tenantTelemetryRows = await appTransaction(async (tx) => {
+    await tx`select set_config('app.current_practice_id', ${aId}, true)`;
+    const instances = await tx`select id from telemetry_instances
+      where instance_id = ${telemetryInstanceId}`;
+    const settings = await tx`select id from telemetry_settings`;
+    const changed = await tx`update telemetry_instances set country = 'US'
+      where instance_id = ${telemetryInstanceId} returning id`;
+    return instances.length + settings.length + changed.length;
+  });
+  check(
+    "tenant context cannot read or change usage statistics",
+    tenantTelemetryRows === 0,
+  );
+  let tenantCannotInsertTelemetry = false;
+  try {
+    await appTransaction(async (tx) => {
+      await tx`select set_config('app.current_practice_id', ${aId}, true)`;
+      await tx`insert into telemetry_settings (sharing_enabled) values (true)`;
+    });
+  } catch {
+    tenantCannotInsertTelemetry = true;
+  }
+  check(
+    "tenant context cannot create the usage statistics setting",
+    tenantCannotInsertTelemetry,
+  );
+  const systemTelemetryRows = await appTransaction(async (tx) => {
+    await tx`select set_config('app.rls_bypass', 'on', true)`;
+    return tx`select country from telemetry_instances
+      where instance_id = ${telemetryInstanceId}`;
+  });
+  check(
+    "system context reads received usage statistics",
+    systemTelemetryRows.length === 1 && systemTelemetryRows[0]?.country === "GB",
+  );
+  let appCannotDeleteTelemetry = false;
+  try {
+    await appTransaction(async (tx) => {
+      await tx`select set_config('app.rls_bypass', 'on', true)`;
+      await tx`delete from telemetry_instances
+        where instance_id = ${telemetryInstanceId}`;
+    });
+  } catch {
+    appCannotDeleteTelemetry = true;
+  }
+  check(
+    "application role cannot delete received usage statistics",
+    appCannotDeleteTelemetry,
+  );
+
   const tenantConversionRows = await appTransaction(async (tx) => {
     await tx`select set_config('app.current_practice_id', ${aId}, true)`;
     return tx`select practice_id from practice_conversion_milestones
@@ -4757,6 +4814,7 @@ try {
     await cleanup`delete from prescription_events where id in (${aPrescriptionEvent}, ${bPrescriptionEvent})`;
     await cleanup`delete from visit_closeouts where id in (${aCloseout}, ${bCloseout})`;
     await cleanup`delete from funnel_events where id = ${funnelEventId}`;
+    await cleanup`delete from telemetry_instances where instance_id = ${telemetryInstanceId}`;
     await cleanup`delete from practice_conversion_milestones where practice_id in (${aId}, ${bId})`;
     await cleanup`delete from clinic_pilot_events where id = ${clinicPilotEventId}`;
     await cleanup`delete from clinic_pilots where id = ${clinicPilotId}`;

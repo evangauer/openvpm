@@ -225,16 +225,16 @@ integration("Scribe in a visit", () => {
           .select({
             key: schema.scribeRecordings.recordingKey,
             audioSeconds: schema.scribeRecordings.audioSeconds,
-            meteredRuns: schema.scribeRecordings.meteredRuns,
+            meteredMinutes: schema.scribeRecordings.meteredMinutes,
             source: schema.scribeRecordings.source,
           })
           .from(schema.scribeRecordings)
           .where(eq(schema.scribeRecordings.practiceId, practice!.id));
-      // Two one-second parts; the retry added nothing.
+      // Two one-second parts round up to one minute; the retry added nothing.
       expect(await recordingRows()).toEqual([
-        { key: recordingKey, audioSeconds: 2, meteredRuns: 1, source: "browser" },
+        { key: recordingKey, audioSeconds: 2, meteredMinutes: 1, source: "browser" },
       ]);
-      // Ten more minutes in the same recording is one more run, exactly.
+      // Ten more minutes in the same recording is ten more minutes, exactly.
       const more = await withTenant(fixture.db, practice!.id, (tx) =>
         recordings.addRecordingAudio(tx, {
           practiceId: practice!.id,
@@ -245,7 +245,12 @@ integration("Scribe in a visit", () => {
           seconds: 600,
         }),
       );
-      expect(more).toEqual({ runsDue: 1, first: false });
+      expect(more).toEqual({
+        recordingId: expect.any(String),
+        audioSeconds: 602,
+        minutesDue: 10,
+        first: false,
+      });
 
       // One audit entry for the recording: who, which visit, no words.
       const audit = await db
@@ -397,7 +402,7 @@ integration("Scribe in a visit", () => {
       // The link is its own recording, whatever the phone claims.
       expect(
         (await recordingRows()).find((row) => row.source === "phone"),
-      ).toMatchObject({ audioSeconds: 1, meteredRuns: 1 });
+      ).toMatchObject({ audioSeconds: 1, meteredMinutes: 1 });
 
       // --- A part still being transcribed when the note is finalized --------
       mocks.transcribeScribeSegment.mockImplementationOnce(async () => {
@@ -494,6 +499,162 @@ integration("Scribe in a visit", () => {
       }
     } finally {
       process.env.DATABASE_URL = originalUrl;
+      vi.unstubAllEnvs();
+      await fixture.close();
+    }
+  }, 240_000);
+
+  it("writes Scribe minutes and their usage record together, idempotently, with location-scaled overage", async () => {
+    vi.stubEnv("HOSTED_BILLING_ENABLED", "true");
+    const fixture = await disposableClinic();
+    try {
+      const { recordUsageEvent, practiceUsageSummary } = await import(
+        "@/lib/billing/usage"
+      );
+      const recordings = await import("@/lib/scribe/recordings");
+      const db = fixture.ownerDb;
+      const now = Date.now();
+      const [practice] = await db
+        .insert(schema.practices)
+        .values({
+          name: "Synthetic Usage",
+          country: "US",
+          currency: "usd",
+          taxRatePercent: "0.00",
+          subscriptionTier: "cloud",
+          billingStatus: "active",
+          billingCadence: "month",
+          usagePeriodStart: new Date(now - 24 * 60 * 60_000),
+          usagePeriodEnd: new Date(now + 24 * 60 * 60_000),
+          billedLocationQuantity: 2,
+        })
+        .returning();
+      const [vet] = await db
+        .insert(schema.users)
+        .values({
+          practiceId: practice!.id,
+          role: "veterinarian",
+          name: "Synthetic clinician",
+          email: `${randomUUID()}@example.invalid`,
+          passwordHash: "synthetic",
+        })
+        .returning();
+      const usageRows = () =>
+        db
+          .select({
+            sourceKey: schema.usageRecords.sourceKey,
+            billable: schema.usageRecords.billableQuantity,
+            overage: schema.usageRecords.overageQuantity,
+          })
+          .from(schema.usageRecords)
+          .where(eq(schema.usageRecords.practiceId, practice!.id));
+
+      // Two locations include 600 Scribe minutes; 598 are already used.
+      const first = await withTenant(fixture.db, practice!.id, (tx) =>
+        recordUsageEvent(tx, {
+          practiceId: practice!.id,
+          feature: "scribe_audio",
+          sourceKey: "recording:seed:1",
+          quantity: 598,
+        }),
+      );
+      expect(first).toMatchObject({ limit: 600, overageQuantity: 0 });
+
+      // The counter and its usage record commit together or not at all.
+      const recordingKey = randomUUID();
+      await expect(
+        withTenant(fixture.db, practice!.id, async (tx) => {
+          const added = await recordings.addRecordingAudio(tx, {
+            practiceId: practice!.id,
+            userId: vet!.id,
+            appointmentId: null,
+            recordingKey,
+            source: "browser",
+            seconds: 290,
+          });
+          await recordUsageEvent(tx, {
+            practiceId: practice!.id,
+            feature: "scribe_audio",
+            sourceKey: `recording:${added!.recordingId}:${added!.audioSeconds}`,
+            quantity: added!.minutesDue,
+          });
+          throw new Error("request failed after metering");
+        }),
+      ).rejects.toThrow("request failed after metering");
+      expect(await recordings.findRecording(db, practice!.id, recordingKey)).toBeNull();
+      expect(await usageRows()).toHaveLength(1);
+
+      // 290 seconds is 5 minutes: 2 included, 3 over the allowance.
+      const recordPart = () =>
+        withTenant(fixture.db, practice!.id, async (tx) => {
+          const added = await recordings.addRecordingAudio(tx, {
+            practiceId: practice!.id,
+            userId: vet!.id,
+            appointmentId: null,
+            recordingKey,
+            source: "browser",
+            seconds: 290,
+          });
+          return recordUsageEvent(tx, {
+            practiceId: practice!.id,
+            feature: "scribe_audio",
+            sourceKey: `recording:${added!.recordingId}:290`,
+            quantity: added!.minutesDue,
+          });
+        });
+      await expect(recordPart()).resolves.toMatchObject({
+        usedBefore: 598,
+        usedAfter: 603,
+        overageQuantity: 3,
+      });
+
+      // The same source key again is never counted twice.
+      const replayKey = (await usageRows()).find((row) =>
+        row.sourceKey.endsWith(":290"),
+      )!.sourceKey;
+      await expect(
+        withTenant(fixture.db, practice!.id, (tx) =>
+          recordUsageEvent(tx, {
+            practiceId: practice!.id,
+            feature: "scribe_audio",
+            sourceKey: replayKey,
+            quantity: 5,
+          }),
+        ),
+      ).resolves.toBeNull();
+      const rows = await usageRows();
+      expect(rows).toHaveLength(2);
+      expect(rows.reduce((sum, row) => sum + row.overage, 0)).toBe(3);
+
+      const scribeSummary = async () => {
+        const summary = await withTenant(fixture.db, practice!.id, (tx) =>
+          practiceUsageSummary(tx, practice!.id),
+        );
+        return summary?.units.find((unit) => unit.unit === "scribe_minute");
+      };
+
+      // The subscription does not carry the overage prices yet, so nothing
+      // above the allowance is charged and the clinic is shown no overage.
+      expect(await scribeSummary()).toMatchObject({
+        used: 603,
+        limit: 600,
+        overageUnits: 0,
+        overageUsd: 0,
+        warning: 0,
+      });
+
+      // Once it does, the same usage reads as overage.
+      await db
+        .update(schema.practices)
+        .set({ usageMetersAttachedAt: new Date(now - 60 * 60_000) })
+        .where(eq(schema.practices.id, practice!.id));
+      expect(await scribeSummary()).toMatchObject({
+        used: 603,
+        limit: 600,
+        overageUnits: 3,
+        overageUsd: 0.06,
+      });
+    } finally {
       vi.unstubAllEnvs();
       await fixture.close();
     }

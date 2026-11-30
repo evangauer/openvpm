@@ -8,6 +8,7 @@ import {
 import {
   buildSpeechServerPrompt,
   buildTranscriptionPrompt,
+  buildTranscriptionSystemPrompt,
 } from "../transcribe";
 
 describe("clinic spelling hints", () => {
@@ -57,12 +58,15 @@ describe("clinic spelling hints", () => {
     expect(server).toContain("Simparica Trio, Otomax, maropitant, Cerenia,");
     expect(server.endsWith("She gets a chewable once a month.")).toBe(true);
 
-    const model = buildTranscriptionPrompt(input);
+    // The model gets the names in its system prompt, which stays the same
+    // for every part of the clinic's recordings (so it can be cached).
+    const model = buildTranscriptionSystemPrompt(input.vocabulary);
     expect(model).toContain(
       "Drug and product names, for spelling only (the clinic's own first):\nSimparica Trio, Otomax, maropitant,",
     );
+    expect(buildTranscriptionPrompt(input)).not.toContain("Simparica Trio");
     // A brand-new clinic with no products still gets the common names.
-    expect(buildTranscriptionPrompt({ vocabulary: [] })).toContain(
+    expect(buildTranscriptionSystemPrompt([])).toContain(
       "maropitant, Cerenia, carprofen",
     );
   });

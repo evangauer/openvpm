@@ -3,7 +3,7 @@ import { isBillingInvoiceLineQuantityValid } from "../policy";
 import { tryCalculateInvoiceTaxTotals } from "../invoice-tax";
 import { isPrescriptionOptionalQuantityInputValid } from "@/lib/records/prescription-policy";
 
-describe("Dr. Jayne fractional medication reproduction", () => {
+describe("fractional medication quantity reproduction", () => {
   it("accepts 1.5 ml and sub-unit prescription quantities", () => {
     expect(isPrescriptionOptionalQuantityInputValid("1.5")).toBe(true);
     expect(isPrescriptionOptionalQuantityInputValid("0.125")).toBe(true);
