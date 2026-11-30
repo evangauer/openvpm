@@ -133,6 +133,8 @@ export default function AppointmentsPage() {
             {upcoming.map((appt) => (
               <div
                 key={appt.id}
+                role="article"
+                aria-label={`${appt.patientName || "Pet"} appointment`}
                 className="rounded-xl border border-gray-200 p-4 transition-colors hover:border-primary/30"
               >
                 <div className="flex flex-col gap-2 sm:flex-row sm:items-start sm:justify-between sm:gap-4">

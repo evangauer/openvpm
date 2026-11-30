@@ -74,6 +74,9 @@ run("persisted owner requests with real PostgreSQL and RLS",()=>{
       await ownerSql.unsafe("drop trigger test_decision_failure on owner_requests; drop function fail_request_decision();");
       const moved=await staff.reschedule(moveInput);
       expect(moved.status).toBe("scheduled");expect(moved.confirmationRequired).toBe(true);
+      expect((await staff.getById({id:a2})).isClientRequest).toBe(true);
+      expect((await owner().getAppointments({})).find(x=>x.id===a2)?.isClientRequest).toBe(true);
+      await expect(staff.updateStatus({id:a2,status:"checked_in"})).rejects.toMatchObject({code:"PRECONDITION_FAILED",message:"Confirm this owner request and record the owner's agreement before check-in."});
       expect((await staff.reschedule(moveInput)).confirmationRequired).toBe(true);
       await expect(staff.reschedule({...moveInput,doctorId:null})).rejects.toMatchObject({code:"CONFLICT"});
       await expect(staff.reschedule({...moveInput,startTime:new Date(newStart.getTime()+60_000).toISOString()})).rejects.toMatchObject({code:"CONFLICT"});

@@ -44,7 +44,7 @@ import {
 import { communicationStatusLabel } from "@/lib/communications/status";
 import { toast } from "sonner";
 import { browserUuid } from "@/lib/browser-uuid";
-import { useUnsavedChangesGuard } from "@/lib/use-unsaved-changes-guard";
+import { confirmDiscardGuardedChanges, useUnsavedChangesGuard } from "@/lib/use-unsaved-changes-guard";
 import { useVisibleMessageRead } from "@/lib/communications/use-visible-message-read";
 
 type FilterTab = "all" | "unread" | "sent";
@@ -613,7 +613,7 @@ export default function InboxPage() {
         ) : null}
       </div>
 
-      <div className="mb-3 flex gap-2" role="tablist" aria-label="Inbox view"><button role="tab" aria-selected={inboxView === "messages"} className="min-h-11 rounded border px-4" onClick={()=>setInboxView("messages")}>Messages</button><button role="tab" aria-selected={inboxView === "requests"} className="min-h-11 rounded border px-4" onClick={()=>{ if (discardCompose()) setInboxView("requests"); }}>Owner requests</button></div>
+      <div className="mb-3 flex gap-2" role="tablist" aria-label="Inbox view"><button role="tab" aria-selected={inboxView === "messages"} className="min-h-11 rounded border px-4" onClick={()=>{ if (inboxView !== "messages" && confirmDiscardGuardedChanges()) setInboxView("messages"); }}>Messages</button><button role="tab" aria-selected={inboxView === "requests"} className="min-h-11 rounded border px-4" onClick={()=>{ if (discardCompose()) setInboxView("requests"); }}>Owner requests</button></div>
       {inboxView === "requests" ? <OwnerRequestsPanel role={session?.user?.role} timezone={inboxTimeZone} /> : <>
       {(selectedClientId || selectedUnmatched) && (showSmsStatusError || showSmsBanner) ? <button type="button" aria-expanded={smsDetailsOpen} className="mb-2 min-h-11 shrink-0 rounded border px-3 text-left text-sm md:hidden" onClick={() => setSmsDetailsOpen(value => !value)}>
         {smsStatusUnavailable ? "Texting setup unavailable" : smsSummary?.title ?? "Texting setup"} · {smsDetailsOpen ? "Hide details" : "Show details"}

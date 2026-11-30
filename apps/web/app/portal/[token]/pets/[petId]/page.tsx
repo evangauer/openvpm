@@ -1,5 +1,6 @@
 "use client";
 
+import { confirmDiscardGuardedChanges } from "@/lib/use-unsaved-changes-guard";
 import { OwnerRequestAction, OwnerRequestHistory } from "@/components/portal/owner-requests";
 import { useState } from "react";
 import { useParams } from "next/navigation";
@@ -243,7 +244,7 @@ export default function PetDetailPage() {
               role="tab"
               aria-selected={activeTab === tab.key}
               aria-label={`${tab.label}${tab.count > 0 ? ` (${tab.count})` : ""}`}
-              onClick={() => setActiveTab(tab.key)}
+              onClick={() => { if (tab.key !== activeTab && confirmDiscardGuardedChanges()) setActiveTab(tab.key); }}
               className={`min-h-11 shrink-0 pb-3 text-sm font-medium border-b-2 transition-colors ${
                 activeTab === tab.key
                   ? "border-primary text-primary"
