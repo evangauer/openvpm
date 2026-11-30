@@ -1,3 +1,6 @@
+import { invoiceLocaleSql } from "@/lib/billing/invoice-locale";
+import { assertProposalWriteAccess, appendProposalRevision, assertCurrentProposal, assertEstimateMutable, assertProposalNotExpired, currentProposal, lockProposal, proposalConflict, proposalDecision } from "@/lib/billing/estimate-proposals";
+import { parseStripeCheckoutExternalId } from "@/lib/stripe";
 import { isSupportedQuantity, quantityLineTotalCents } from "@/lib/quantity";
 import { z } from "zod";
 import { randomUUID } from "node:crypto";
@@ -77,6 +80,7 @@ import { POSTGRES_INTEGER_MAX } from "./storage-bounds";
 import type { Database } from "@openpims/db/client";
 import {
   invoices,
+  estimateProposalRevisions,
   invoiceAdjustments,
   invoiceItems,
   services,
@@ -2434,6 +2438,8 @@ export const billingRouter = createRouter({
         ctx.db
           .select({
             id: invoices.id,
+          currency: invoiceLocaleSql("currency"),
+          country: invoiceLocaleSql("country"),
             status: invoices.status,
             subtotal: invoices.subtotal,
             tax: invoices.tax,
@@ -2494,6 +2500,12 @@ export const billingRouter = createRouter({
       const [invoice] = await ctx.db
         .select({
           id: invoices.id,
+          currency: invoiceLocaleSql("currency"),
+          country: invoiceLocaleSql("country"),
+          clientId: invoices.clientId,
+          patientId: invoices.patientId,
+          acceptedEstimateRevisionId: invoices.acceptedEstimateRevisionId,
+          acceptedEstimateDecisionId: invoices.acceptedEstimateDecisionId,
           status: invoices.status,
           isEstimate: invoices.isEstimate,
           subtotal: invoices.subtotal,
@@ -2859,6 +2871,7 @@ export const billingRouter = createRouter({
       }
 
       return ctx.db.transaction(async (tx) => {
+        if(input.isEstimate)await assertProposalWriteAccess(tx,ctx.practiceId,false);
         const txCtx: BillingContext = { db: tx, practiceId: ctx.practiceId };
         if (input.appointmentId) {
           // Serialize charge capture for one visit so two front-desk tabs
@@ -2974,9 +2987,41 @@ export const billingRouter = createRouter({
           );
         }
 
+        if (invoice!.isEstimate) await appendProposalRevision(tx, {practiceId:ctx.practiceId,invoiceId:invoice!.id,user:ctx.user,taxRatePercent:practice.taxRatePercent??"8.00"});
         return invoice!;
       });
     }),
+
+  updateEstimate: protectedProcedure.use(requireRole("admin","front_desk"))
+    .input(updateInvoiceItemsInput.safeExtend({operationId:z.string().guid(),dueDate:clinicalDateInput("Valid until").nullable()}))
+    .mutation(async({ctx,input})=>ctx.db.transaction(async tx=>{
+      await assertProposalWriteAccess(tx,ctx.practiceId,false);
+      const invoice=await lockProposal(tx,ctx.practiceId,input.id);
+      const [replay]=await tx.select().from(estimateProposalRevisions).where(and(eq(estimateProposalRevisions.practiceId,ctx.practiceId),eq(estimateProposalRevisions.operationId,input.operationId))).limit(1);
+      const projection=(rows:readonly {description:string;quantity:number;unitPrice:string;itemType:string;itemId?:string|null}[])=>rows.map(i=>({description:i.description,quantity:i.quantity,unitPrice:centsToMoney(moneyToCents(i.unitPrice)),itemType:i.itemType,itemId:i.itemId??null}));
+      if(replay){
+        if(replay.invoiceId!==invoice.id||replay.createdBy!==ctx.user.id||replay.snapshot.validUntil!==input.dueDate||JSON.stringify(projection(replay.snapshot.items))!==JSON.stringify(projection(input.items)))throw proposalConflict("This save operation already refers to a different proposal.");
+        return {invoiceId:invoice.id,revision:replay};
+      }
+      await assertEstimateMutable(tx,invoice);
+      if(invoice.updatedAt.getTime()!==input.expectedUpdatedAt.getTime())throw proposalConflict();
+      const txCtx:BillingContext={db:tx,practiceId:ctx.practiceId};
+      await assertClientBelongsToPractice(txCtx,invoice.clientId);
+      if(invoice.patientId)await assertPatientBelongsToClient(txCtx,invoice.patientId,invoice.clientId);
+      if(invoice.appointmentId)await assertAppointmentBelongsToClientPatient(txCtx,invoice.appointmentId,invoice.clientId,invoice.patientId??undefined);
+      const previousItems=await tx.select().from(invoiceItems).where(and(eq(invoiceItems.invoiceId,invoice.id),invoiceItemPracticeScope(txCtx),isNull(invoiceItems.deletedAt)));
+      if([...previousItems,...input.items].some(i=>i.sourcePrescriptionId||i.sourceDispenseChargeId))throw new TRPCError({code:"PRECONDITION_FAILED",message:"Medication dispense charges must be managed through Charge capture, not estimate amendments."});
+      const [practice]=await tx.select({taxRatePercent:practices.taxRatePercent}).from(practices).where(activePracticeWhere(ctx.practiceId)).limit(1);if(!practice)throw practiceNotFound();
+      const taxability=await assertLineItemReferences(txCtx,input.items);
+      const totals=invoiceLineTaxTotals(input.items,practice.taxRatePercent??"8.00",taxability);
+      // Estimates never reserve or dispense stock. Editing must not restore it either.
+      const changedAt=new Date(Math.max(Date.now(),invoice.updatedAt.getTime()+1));
+      await tx.update(invoiceItems).set({deletedAt:changedAt,updatedAt:changedAt}).where(and(eq(invoiceItems.invoiceId,invoice.id),invoiceItemPracticeScope(txCtx),isNull(invoiceItems.deletedAt)));
+      await tx.insert(invoiceItems).values(input.items.map((item,index)=>({invoiceId:invoice.id,description:item.description,quantity:item.quantity,unitPrice:item.unitPrice,total:centsToMoney(quantityLineTotalCents(moneyToCents(item.unitPrice),item.quantity)),taxable:invoiceLineTaxable(item,taxability),itemType:item.itemType,itemId:item.itemId??null,createdAt:new Date(changedAt.getTime()+index)})));
+      await tx.update(invoices).set({dueDate:input.dueDate,subtotal:centsToMoney(totals.subtotalCents),tax:centsToMoney(totals.taxCents),total:centsToMoney(totals.totalCents),updatedAt:changedAt}).where(and(eq(invoices.id,invoice.id),eq(invoices.practiceId,ctx.practiceId)));
+      const revision=await appendProposalRevision(tx,{practiceId:ctx.practiceId,invoiceId:invoice.id,user:ctx.user,operationId:input.operationId,taxRatePercent:practice.taxRatePercent??"8.00"});
+      return {invoiceId:invoice.id,revision};
+    })),
 
   updateInvoiceItems: protectedProcedure
     .use(requireRole("admin", "front_desk"))
@@ -3421,9 +3466,10 @@ export const billingRouter = createRouter({
     .input(z.object({ invoiceId: z.string().guid() }))
     .query(async ({ ctx, input }) => {
       await getInvoiceForPractice(ctx, input.invoiceId);
-      return ctx.db
+      const rows = await ctx.db
         .select({
           id: payments.id,
+          externalId: payments.externalId,
           amount: payments.amount,
           method: payments.method,
           receivedAt: payments.receivedAt,
@@ -3446,6 +3492,15 @@ export const billingRouter = createRouter({
           )
         )
         .orderBy(desc(payments.receivedAt));
+      return rows.map(({ externalId, ...payment }) => {
+        const refund = rows.find((row) => row.externalId === `refund:payment:${payment.id}`);
+        return { ...payment,
+          origin: parseStripeCheckoutExternalId(externalId) ? "stripe" as const : "recorded_external" as const,
+          refundPaymentId: refund?.id ?? null,
+          refundedAmount: centsToMoney(Math.abs(moneyToCents(refund?.amount))),
+          refundableAmount: refund ? "0.00" : centsToMoney(Math.max(0, moneyToCents(payment.amount))),
+        };
+      });
     }),
 
   /**
@@ -3746,54 +3801,33 @@ export const billingRouter = createRouter({
    * Accounts-receivable at a glance: open balance, the overdue slice of it,
    * and cash actually collected this calendar month.
    */
-  arSummary: protectedProcedure.query(async ({ ctx }) => {
-    const result = await ctx.db.execute(sql`
-      with balances as (
-        select
-          i.status,
-          greatest(
-            i.total::numeric
-              - i.paid_amount::numeric
-              - coalesce((
-                  select sum(a.amount::numeric)
-                  from invoice_adjustments a
-                  where a.invoice_id = i.id
-                    and a.deleted_at is null
-                ), 0),
-            0
-          ) as balance
-        from invoices i
-        where i.practice_id = ${ctx.practiceId}
-          and i.deleted_at is null
-          and i.is_estimate = false
-          and i.status in ('sent', 'overdue')
-      )
-      select
-        coalesce((select sum(balance) from balances), 0)::text as "outstanding",
-        coalesce((select sum(balance) from balances where status = 'overdue'), 0)::text as "overdue",
-        coalesce((
-          select sum(p.amount::numeric)
-          from payments p
-          join invoices pi on pi.id = p.invoice_id
-          where pi.practice_id = ${ctx.practiceId}
-            and pi.deleted_at is null
-            and p.deleted_at is null
-            and p.received_at >= date_trunc('month', now())
-        ), 0)::text as "collectedThisMonth"
+  arSummary: protectedProcedure.query(async ({ctx})=>{
+    // Never add different currencies together after a clinic changes its defaults.
+    const result=await ctx.db.execute(sql`
+      with scoped as (
+        select ${invoices.id} id, ${invoices.status} status, ${invoices.total} total,
+          ${invoices.paidAmount} paid_amount, ${invoiceLocaleSql("currency")} currency,
+          ${invoiceLocaleSql("country")} country
+        from ${invoices} where ${invoices.practiceId}=${ctx.practiceId}
+          and ${invoices.deletedAt} is null and ${invoices.isEstimate}=false
+      ), balances as (
+        select i.*, greatest(i.total::numeric-i.paid_amount::numeric-coalesce((
+          select sum(a.amount::numeric) from invoice_adjustments a
+          where a.invoice_id=i.id and a.deleted_at is null),0),0) balance
+        from scoped i
+      ), currencies as (select currency,min(country) country from scoped group by currency)
+      select c.currency,c.country,
+        coalesce((select sum(balance) from balances b where b.currency=c.currency and b.status in ('sent','overdue')),0)::text outstanding,
+        coalesce((select sum(balance) from balances b where b.currency=c.currency and b.status='overdue'),0)::text overdue,
+        coalesce((select sum(p.amount::numeric) from payments p join scoped i on i.id=p.invoice_id
+          where i.currency=c.currency and p.deleted_at is null and p.received_at>=date_trunc('month',now())),0)::text "collectedThisMonth"
+      from currencies c order by c.currency
     `);
-    const rows = Array.isArray(result)
-      ? result
-      : ((result as { rows?: unknown[] } | null)?.rows ?? []);
-    const row = (rows[0] ?? {}) as {
-      outstanding?: string;
-      overdue?: string;
-      collectedThisMonth?: string;
-    };
-    return {
-      outstanding: row.outstanding ?? "0",
-      overdue: row.overdue ?? "0",
-      collectedThisMonth: row.collectedThisMonth ?? "0",
-    };
+    const rows=(Array.isArray(result)?result:((result as {rows?:unknown[]}|null)?.rows??[])) as Array<{currency:string;country:string;outstanding:string;overdue:string;collectedThisMonth:string}>;
+    const [practice]=await ctx.db.select({currency:practices.currency,country:practices.country}).from(practices).where(activePracticeWhere(ctx.practiceId)).limit(1);
+    const currency=practice?.currency??"usd",country=practice?.country??"US";
+    const current=rows.find(row=>row.currency===currency)??{currency,country,outstanding:"0",overdue:"0",collectedThisMonth:"0"};
+    return {...current,byCurrency:rows.length?rows:[current]};
   }),
 
   createCardPaymentCheckout: protectedProcedure
@@ -3813,7 +3847,7 @@ export const billingRouter = createRouter({
           clientLastName: clients.lastName,
           clientEmail: clients.email,
           patientName: patients.name,
-          currency: practices.currency,
+          currency: invoiceLocaleSql("currency"),
         })
         .from(invoices)
         .innerJoin(
@@ -4330,6 +4364,9 @@ export const billingRouter = createRouter({
         // Conversion can deduct tracked inventory, so callers must confirm the
         // exact estimate version they displayed to the user.
         expectedUpdatedAt: z.date(),
+        acceptedRevisionId: z.string().guid().optional(),
+        acceptedDecisionId: z.string().guid().optional(),
+        expectedHash: z.string().regex(/^[a-f0-9]{64}$/).optional(),
       })
     )
     .mutation(async ({ ctx, input }) => {
@@ -4354,12 +4391,22 @@ export const billingRouter = createRouter({
       const expectedUpdatedAt = input.expectedUpdatedAt;
 
       return ctx.db.transaction(async (tx) => {
+        await assertProposalWriteAccess(tx,ctx.practiceId);
         const txCtx: BillingContext = { db: tx, practiceId: ctx.practiceId };
         // Serialize this estimate first, then share the appointment
         // advisory/row lock used by visit-linked invoice and refill paths.
         await tx.execute(
           sql`select pg_advisory_xact_lock(hashtextextended(${input.id}, 0))`
         );
+
+        if(!input.acceptedRevisionId||!input.acceptedDecisionId||!input.expectedHash)throw new TRPCError({code:"PRECONDITION_FAILED",message:"Open the proposal, share its current version and record the owner's acceptance before converting."});
+        const [conversionIdentity]=await tx.select().from(invoices).where(and(eq(invoices.id,input.id),eq(invoices.practiceId,ctx.practiceId),isNull(invoices.deletedAt))).limit(1);
+        if(!conversionIdentity)throw new TRPCError({code:"NOT_FOUND",message:"Invoice not found"});
+        if(!conversionIdentity.isEstimate){
+          const accepted=await tx.select({contentHash:estimateProposalRevisions.contentHash}).from(estimateProposalRevisions).where(and(eq(estimateProposalRevisions.id,input.acceptedRevisionId),eq(estimateProposalRevisions.practiceId,ctx.practiceId),eq(estimateProposalRevisions.invoiceId,input.id))).limit(1);
+          if(conversionIdentity.acceptedEstimateRevisionId===input.acceptedRevisionId&&conversionIdentity.acceptedEstimateDecisionId===input.acceptedDecisionId&&accepted[0]?.contentHash===input.expectedHash)return conversionIdentity;
+          throw proposalConflict("This estimate was already converted from a different accepted version.");
+        }
 
         let appointment:
           | {
@@ -4438,6 +4485,11 @@ export const billingRouter = createRouter({
           });
         }
         assertCanConvertEstimate(existing);
+        await assertEstimateMutable(tx,{...conversionIdentity,...existing});
+        const {revision:acceptedRevision}=await assertCurrentProposal(tx,ctx.practiceId,input.id,input.acceptedRevisionId,input.expectedHash);
+        const acceptedDecision=await proposalDecision(tx,ctx.practiceId,acceptedRevision.id);
+        if(!acceptedRevision.publishedAt||acceptedDecision?.id!==input.acceptedDecisionId||acceptedDecision.decision!=="accepted")throw new TRPCError({code:"PRECONDITION_FAILED",message:"The current proposal version needs attributable owner acceptance before conversion."});
+        assertProposalNotExpired(acceptedRevision.snapshot);
         if (existing.appointmentId !== identity.appointmentId) {
           throw new TRPCError({
             code: "CONFLICT",
@@ -4542,6 +4594,8 @@ export const billingRouter = createRouter({
           .update(invoices)
           .set({
             isEstimate: false,
+            acceptedEstimateRevisionId: acceptedRevision.id,
+            acceptedEstimateDecisionId: acceptedDecision.id,
             status: "draft",
             updatedAt: new Date(
               Math.max(Date.now(), existing.updatedAt.getTime() + 1)
@@ -4576,6 +4630,8 @@ export const billingRouter = createRouter({
           entityType: "invoice",
           entityId: input.id,
           changes: {
+            acceptedRevisionId: acceptedRevision.id,
+            acceptedDecisionId: acceptedDecision.id,
             priorStatus: existing.status,
             nextStatus: "draft",
             visitLinked: Boolean(existing.appointmentId),

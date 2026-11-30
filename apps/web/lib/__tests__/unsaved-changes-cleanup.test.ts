@@ -39,3 +39,20 @@ it.each([false,true])("cleans the sentinel once without rewinding a completed na
   effect!();
   expect(back).toHaveBeenCalledTimes(navigated ? 0 : 1);
 });
+
+it("does not schedule history cleanup after save starts a document navigation",async()=>{
+  let effect:(()=>void|(()=>void))|undefined;
+  const token={current:Symbol("saving")};
+  vi.doMock("react",()=>({useRef:()=>token,useEffect:(callback:typeof effect)=>{effect=callback;}}));
+  const history={state:{} as Record<string,unknown>,pushState:vi.fn((state:Record<string,unknown>)=>{history.state=state}),back:vi.fn()};
+  const location={href:"http://localhost/billing/new",assign:vi.fn()};
+  const events=new EventTarget();
+  vi.stubGlobal("window",{history,location,addEventListener:events.addEventListener.bind(events),removeEventListener:events.removeEventListener.bind(events)});
+  vi.stubGlobal("document",new EventTarget());
+  const {useUnsavedChangesGuard,leaveGuardedPage}=await import("../use-unsaved-changes-guard");
+  useUnsavedChangesGuard(true);const cleanup=effect!();
+  leaveGuardedPage("/billing/estimates/saved");
+  // React commits saved=true while the network navigation is still pending.
+  if(typeof cleanup==="function")cleanup();useUnsavedChangesGuard(false);effect!();
+  expect(location.assign).toHaveBeenCalledWith("/billing/estimates/saved");expect(history.back).not.toHaveBeenCalled();
+});

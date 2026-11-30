@@ -1,3 +1,4 @@
+import { assertProposalWriteAccess, appendProposalRevision } from "@/lib/billing/estimate-proposals";
 import { z } from "zod";
 import { eq, and, isNull, asc, inArray, sql, or } from "drizzle-orm";
 import { TRPCError } from "@trpc/server";
@@ -949,6 +950,7 @@ export const templatesRouter = createRouter({
       }
 
       return ctx.db.transaction(async (tx) => {
+        if(routeIdentity.isEstimate)await assertProposalWriteAccess(tx,ctx.practiceId,false);
         // Share the invoice serialization key used by direct charge edits so
         // concurrent template applications cannot calculate competing totals.
         await tx.execute(
@@ -1205,6 +1207,7 @@ export const templatesRouter = createRouter({
           });
         }
 
+        if(updatedInvoice.isEstimate)await appendProposalRevision(tx,{practiceId:ctx.practiceId,invoiceId:updatedInvoice.id,user:ctx.user});
         return updatedInvoice;
       });
     }),

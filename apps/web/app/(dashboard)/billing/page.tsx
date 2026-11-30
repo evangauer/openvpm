@@ -24,6 +24,7 @@ import {
 } from "lucide-react";
 import { toast } from "sonner";
 import { trpc } from "@/lib/trpc";
+import { formatCurrency as formatMoney } from "@/lib/locale/format";
 import { useCurrencyFormatter } from "@/lib/locale/useCurrency";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
@@ -38,8 +39,10 @@ import {
   BILLING_PAYMENT_AMOUNT_MIN,
   BILLING_UNIT_PRICE_MAX,
   isBillingAmountWithinBalance,
+  isBillingCurrencyAmountInputValid,
 } from "@/lib/billing/policy";
 import { isSafeCheckoutRedirectUrl } from "@/lib/checkout-redirect";
+import { browserUuid } from "@/lib/browser-uuid";
 
 const STATUS_TABS = [
   { label: "All", value: undefined, isEstimate: false as const },
@@ -159,11 +162,6 @@ export default function BillingPage() {
   const [pendingInvoiceVoidId, setPendingInvoiceVoidId] = useState<
     string | null
   >(null);
-  const [pendingEstimateConversion, setPendingEstimateConversion] = useState<{
-    id: string;
-    updatedAt: Date;
-    appointmentId: string | null;
-  } | null>(null);
   const [invoiceVoidReason, setInvoiceVoidReason] = useState("");
   const limit = 25;
 
@@ -218,38 +216,6 @@ export default function BillingPage() {
     },
   });
 
-  const convertEstimate = trpc.billing.convertEstimateToInvoice.useMutation({
-    onSuccess: () => {
-      toast.success("Estimate converted to draft invoice");
-    },
-    onError: (err) => {
-      toast.error(err.message);
-    },
-    onSettled: async (_invoice, _error, variables) => {
-      const appointmentId = pendingEstimateConversion?.appointmentId ?? null;
-      try {
-        await Promise.all([
-          utils.billing.listInvoices.invalidate(),
-          utils.billing.getInvoice.invalidate({ id: variables.id }),
-          utils.billing.arSummary.invalidate(),
-          utils.billing.listProducts.invalidate(),
-          utils.inventory.list.invalidate(),
-          utils.billing.listDispenseChargeQueue.invalidate(),
-          ...(appointmentId
-            ? [
-                utils.encounters.getCloseout.invalidate({ appointmentId }),
-                utils.encounters.getVisitReconciliation.invalidate({
-                  appointmentId,
-                }),
-              ]
-            : []),
-        ]);
-      } finally {
-        setPendingEstimateConversion(null);
-      }
-    },
-  });
-
   const voidInvoice = trpc.billing.voidInvoice.useMutation({
     onSuccess: () => {
       toast.success("Invoice voided");
@@ -281,24 +247,7 @@ export default function BillingPage() {
     }
   ) => {
     e.stopPropagation();
-    setPendingEstimateConversion({
-      id: estimate.id,
-      updatedAt: new Date(estimate.updatedAt),
-      appointmentId: estimate.appointmentId,
-    });
-  };
-
-  const closeEstimateConversionDialog = () => {
-    if (convertEstimate.isPending) return;
-    setPendingEstimateConversion(null);
-  };
-
-  const confirmEstimateConversion = () => {
-    if (!pendingEstimateConversion || convertEstimate.isPending) return;
-    convertEstimate.mutate({
-      id: pendingEstimateConversion.id,
-      expectedUpdatedAt: pendingEstimateConversion.updatedAt,
-    });
+    router.push(`/billing/estimates/${estimate.id}`);
   };
 
   const handleVoidInvoice = (e: React.MouseEvent, id: string) => {
@@ -342,12 +291,15 @@ export default function BillingPage() {
           </p>
         </div>
         {canManageBilling && (
+          <div className="flex flex-wrap gap-2">
+          <Button asChild variant="outline"><Link href="/billing/new?estimate=true">New Estimate</Link></Button>
           <Button asChild>
             <Link href="/billing/new">
               <Plus className="mr-1 h-4 w-4" />
               New Invoice
             </Link>
           </Button>
+          </div>
         )}
       </div>
 
@@ -364,44 +316,18 @@ export default function BillingPage() {
         canManageBilling={canManageBilling}
       />
 
-      {/* Accounts receivable at a glance */}
+      {/* Keep currencies separate instead of silently treating them as one balance. */}
       <div className="mt-6 grid gap-4 sm:grid-cols-3">
-        <div className="rounded-lg border border-border bg-card p-4">
-          <p className="text-sm text-muted-foreground">Outstanding</p>
-          <p className="mt-1 font-heading text-2xl font-semibold">
-            {arSummary.isError
-              ? "—"
-              : arSummary.data
-                ? formatCurrency(arSummary.data.outstanding)
-                : "…"}
-          </p>
-        </div>
-        <div className="rounded-lg border border-border bg-card p-4">
-          <p className="text-sm text-muted-foreground">Overdue</p>
-          <p
-            className={`mt-1 font-heading text-2xl font-semibold ${
-              arSummary.data && Number(arSummary.data.overdue) > 0
-                ? "text-destructive"
-                : ""
-            }`}
-          >
-            {arSummary.isError
-              ? "—"
-              : arSummary.data
-                ? formatCurrency(arSummary.data.overdue)
-                : "…"}
-          </p>
-        </div>
-        <div className="rounded-lg border border-border bg-card p-4">
-          <p className="text-sm text-muted-foreground">Collected this month</p>
-          <p className="mt-1 font-heading text-2xl font-semibold">
-            {arSummary.isError
-              ? "—"
-              : arSummary.data
-                ? formatCurrency(arSummary.data.collectedThisMonth)
-                : "…"}
-          </p>
-        </div>
+        {([ ["Outstanding","outstanding"], ["Overdue","overdue"], ["Collected this month","collectedThisMonth"] ] as const).map(([label,key])=>(
+          <div key={key} className="rounded-lg border border-border bg-card p-4">
+            <p className="text-sm text-muted-foreground">{label}</p>
+            {arSummary.isError?<p>—</p>:arSummary.data?arSummary.data.byCurrency.map(row=>(
+              <p key={row.currency} className={`mt-1 font-heading text-2xl font-semibold ${key==="overdue"&&Number(row[key])>0?"text-destructive":""}`}>
+                {formatMoney(row[key],row.currency,row.country)} <span className="text-xs font-normal text-muted-foreground">{row.currency.toUpperCase()}</span>
+              </p>
+            )):<p>…</p>}
+          </div>
+        ))}
       </div>
 
       {/* Status filter tabs */}
@@ -482,7 +408,6 @@ export default function BillingPage() {
                     canManageBilling={canManageBilling}
                     isMutating={
                       updateStatus.isPending ||
-                      convertEstimate.isPending ||
                       voidInvoice.isPending
                     }
                   />
@@ -539,23 +464,13 @@ export default function BillingPage() {
             canManageBilling
               ? {
                   label: tab.isEstimate ? "Create estimate" : "Create invoice",
-                  onClick: () => router.push("/billing/new"),
+                  onClick: () => router.push(tab.isEstimate?"/billing/new?estimate=true":"/billing/new"),
                   icon: Plus,
                 }
               : undefined
           }
         />
       )}
-
-      <ActionConfirmationDialog
-        open={pendingEstimateConversion !== null}
-        title="Convert estimate to invoice?"
-        description="This deducts tracked product stock and creates a draft invoice. It does not charge the client or automatically reconcile visit work."
-        confirmLabel="Convert to invoice"
-        isPending={convertEstimate.isPending}
-        onCancel={closeEstimateConversionDialog}
-        onConfirm={confirmEstimateConversion}
-      />
 
       <ActionConfirmationDialog
         open={pendingInvoiceVoidId !== null}
@@ -1039,6 +954,8 @@ function InvoiceRow({
 }: {
   invoice: {
     id: string;
+    currency:string;
+    country:string;
     status: string;
     subtotal: string | null;
     tax: string | null;
@@ -1075,7 +992,7 @@ function InvoiceRow({
   canManageBilling: boolean;
   isMutating: boolean;
 }) {
-  const formatCurrency = useCurrencyFormatter();
+  const formatCurrency=(amount:number|string|null|undefined)=>formatMoney(amount,invoice.currency,invoice.country);
   const detail = trpc.billing.getInvoice.useQuery(
     { id: invoice.id },
     { enabled: isExpanded }
@@ -1139,7 +1056,7 @@ function InvoiceRow({
                 size="sm"
                 disabled={isMutating}
                 onClick={(e) => onConvertEstimate(e, invoice)}
-                title="Convert to Invoice"
+                title="Review proposal"
               >
                 <ArrowRightLeft className="h-3.5 w-3.5" />
               </Button>
@@ -1152,7 +1069,7 @@ function InvoiceRow({
                 size="sm"
                 disabled={isMutating}
                 onClick={(e) => onStatusChange(e, invoice.id, "sent")}
-                title="Mark as Sent"
+                title="Issue to portal"
               >
                 <Send className="h-3.5 w-3.5" />
               </Button>
@@ -1167,7 +1084,7 @@ function InvoiceRow({
                       size="sm"
                       disabled={isMutating}
                       onClick={(e) => onStatusChange(e, invoice.id, "sent")}
-                      title="Mark as Sent"
+                      title="Issue to portal"
                     >
                       <Send className="h-3.5 w-3.5" />
                     </Button>
@@ -1223,51 +1140,10 @@ function InvoiceRow({
                       <Button
                         variant="outline"
                         size="sm"
-                        onClick={async (e) => {
-                          e.stopPropagation();
-                          const d = detail.data!;
-                          const clientName = [d.clientFirstName, d.clientLastName]
-                            .filter(Boolean)
-                            .join(" ");
-                          const { generateInvoicePdf } = await import("@/lib/pdf");
-                          generateInvoicePdf({
-                            practiceName,
-                            clientName,
-                            clientEmail: d.clientEmail ?? undefined,
-                            patientName: d.patientName ?? undefined,
-                            invoiceDate: d.createdAt
-                              ? formatBillingInstantDate(
-                                  d.createdAt,
-                                  billingTimeZone
-                                )
-                              : formatBillingInstantDate(
-                                  new Date(),
-                                  billingTimeZone
-                                ),
-                            dueDate: d.dueDate
-                              ? formatBillingDateInput(
-                                  d.dueDate,
-                                  billingTimeZone
-                                )
-                              : undefined,
-                            status: "estimate",
-                            items: d.items.map((item) => ({
-                              description: item.description ?? "",
-                              quantity: Number(item.quantity ?? 1),
-                              unitPrice: formatCurrency(item.unitPrice),
-                              total: formatCurrency(item.total),
-                            })),
-                            subtotal: formatCurrency(d.subtotal),
-                            tax: formatCurrency(d.tax),
-                            total: formatCurrency(d.total),
-                            paidAmount: formatCurrency(d.paidAmount),
-                            adjustedAmount: formatCurrency(d.adjustedAmount),
-                            balanceDue: formatCurrency(d.balanceDue),
-                          }).save(`estimate-${clientName || "unknown"}.pdf`);
-                        }}
+                        onClick={(e) => onConvertEstimate(e,invoice)}
                       >
                         <Download className="mr-1 h-3.5 w-3.5" />
-                        Present to Client
+                        Review version and PDF
                       </Button>
                       {canManageBilling && (
                         <Button
@@ -1276,7 +1152,7 @@ function InvoiceRow({
                           onClick={(e) => onConvertEstimate(e, invoice)}
                         >
                           <CheckCircle className="mr-1 h-3.5 w-3.5" />
-                          Approve &amp; Convert
+                          Review proposal
                         </Button>
                       )}
                     </div>
@@ -1418,6 +1294,7 @@ function InvoiceRow({
                             .join(" ");
                           const { generateInvoicePdf } = await import("@/lib/pdf");
                           generateInvoicePdf({
+                            isEstimate: invoice.isEstimate,
                             practiceName,
                             clientName,
                             clientEmail: d.clientEmail ?? undefined,
@@ -1469,6 +1346,8 @@ function InvoiceRow({
                 {!invoice.isEstimate && (
                   <PaymentSection
                     invoiceId={invoice.id}
+                    currency={invoice.currency}
+                    country={invoice.country}
                     invoicePaidAmount={detail.data.paidAmount}
                     invoiceAdjustedAmount={detail.data.adjustedAmount}
                     invoiceBalanceDue={detail.data.balanceDue}
@@ -1523,6 +1402,8 @@ function EmailInvoiceButton({ invoiceId }: { invoiceId: string }) {
 
 function PaymentSection({
   invoiceId,
+  currency,
+  country,
   invoicePaidAmount,
   invoiceAdjustedAmount,
   invoiceBalanceDue,
@@ -1532,6 +1413,8 @@ function PaymentSection({
   canManageBilling,
 }: {
   invoiceId: string;
+  currency: string;
+  country: string;
   invoicePaidAmount: string | null;
   invoiceAdjustedAmount: string | null;
   invoiceBalanceDue: string | null;
@@ -1540,7 +1423,7 @@ function PaymentSection({
   billingTimeZone?: string | null;
   canManageBilling: boolean;
 }) {
-  const formatCurrency = useCurrencyFormatter();
+  const formatCurrency = (amount:number|string|null|undefined)=>formatMoney(amount,currency,country);
   const [showPaymentForm, setShowPaymentForm] = useState(false);
   const [showAdjustmentForm, setShowAdjustmentForm] = useState(false);
   const [paymentAmount, setPaymentAmount] = useState("");
@@ -1554,7 +1437,9 @@ function PaymentSection({
   const [refundTarget, setRefundTarget] = useState<{
     paymentId: string;
     amount: string;
+    origin: "stripe" | "recorded_external";
   } | null>(null);
+  const [refundAmount, setRefundAmount] = useState("");
   const [refundReason, setRefundReason] = useState("");
   const [refundDueDate, setRefundDueDate] = useState("");
   const paymentOperationId = useRef<string | null>(null);
@@ -1686,7 +1571,7 @@ function PaymentSection({
 
   const handleRecordPayment = () => {
     if (!canRecordPayment) return;
-    paymentOperationId.current ??= crypto.randomUUID();
+    paymentOperationId.current ??= browserUuid();
     recordPayment.mutate({
       invoiceId,
       operationId: paymentOperationId.current,
@@ -1698,7 +1583,7 @@ function PaymentSection({
 
   const handleApplyAdjustment = () => {
     if (!canApplyAdjustment) return;
-    adjustmentOperationId.current ??= crypto.randomUUID();
+    adjustmentOperationId.current ??= browserUuid();
     applyAdjustment.mutate({
       invoiceId,
       operationId: adjustmentOperationId.current,
@@ -1722,8 +1607,10 @@ function PaymentSection({
     ) {
       return;
     }
+    if (!isBillingCurrencyAmountInputValid(refundAmount) || Number(refundAmount) <= 0 || Number(refundAmount) > Number(refundTarget.amount)) { toast.error("Enter a refund within the refundable balance."); return; }
     refundPayment.mutate({
       paymentId: refundTarget.paymentId,
+      amount: refundAmount.trim(),
       reason: refundReason.trim(),
       dueDate: refundDueDate || undefined,
     });
@@ -1795,6 +1682,9 @@ function PaymentSection({
       {/* Payment form */}
       {showPaymentForm && (
         <div className="rounded-lg border border-border bg-background p-4 space-y-3">
+          <p className="text-sm text-muted-foreground">
+            Record money already received outside OpenVPM. This does not charge a card or transfer money. Use Take Card for processor collection.
+          </p>
           <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
             <div>
               <label className="block text-xs font-medium text-muted-foreground mb-1">
@@ -1997,21 +1887,25 @@ function PaymentSection({
                 </td>
                 <td className="py-2 text-muted-foreground">
                   {payment.notes || "\u2014"}
+                  {payment.refundPaymentId ? <span className="block text-xs">Refunded {formatCurrency(payment.refundedAmount)} · no further refund available</span> : null}
+                  {Number(payment.amount) > 0 ? <span className="block text-xs">{payment.origin === "stripe" ? "Collected through Stripe" : "Recorded external payment"}</span> : null}
                 </td>
                 {canRefund && (
                   <td className="py-2 text-right">
-                    {Number(payment.amount) > 0 && (
+                    {Number(payment.refundableAmount) > 0 && (
                       <Button
                         variant="ghost"
                         size="sm"
                         className="h-7 px-2 text-xs text-muted-foreground hover:text-destructive"
                         disabled={refundPayment.isPending}
                         onClick={() => {
+                          setRefundAmount(payment.refundableAmount);
                           setRefundReason("");
                           setRefundDueDate(invoiceDueDate ?? "");
                           setRefundTarget({
                             paymentId: payment.id,
-                            amount: payment.amount,
+                            amount: payment.refundableAmount,
+                            origin: payment.origin,
                           });
                         }}
                       >
@@ -2092,7 +1986,7 @@ function PaymentSection({
       <ActionConfirmationDialog
         open={refundTarget !== null}
         title="Refund payment?"
-        description={`Refund ${formatCurrency(refundTarget?.amount ?? "0")}? Card payments are refunded through Stripe.`}
+        description={refundTarget?.origin === "stripe" ? "This refunds the selected amount through Stripe." : "Record a refund made outside OpenVPM. This does not transfer money."}
         confirmLabel="Refund payment"
         confirmVariant="destructive"
         isPending={refundPayment.isPending}
@@ -2107,6 +2001,9 @@ function PaymentSection({
         onCancel={closeRefundDialog}
         onConfirm={confirmRefund}
       >
+        <label className="text-sm font-medium" htmlFor={`refund-amount-${invoiceId}`}>Refund amount (maximum {formatCurrency(refundTarget?.amount ?? "0")})</label>
+        <Input id={`refund-amount-${invoiceId}`} value={refundAmount} onChange={(event) => setRefundAmount(event.target.value)} inputMode="decimal" disabled={refundPayment.isPending} />
+        <p className="text-xs text-muted-foreground">One refund operation is supported per payment, including partial refunds. Any remaining amount cannot be refunded again here.</p>
         <label
           htmlFor={`refund-due-date-${invoiceId}`}
           className="text-sm font-medium"

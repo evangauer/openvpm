@@ -8,7 +8,7 @@ import { pathToFileURL } from "node:url";
 const MAX_CATALOG_BYTES = 1_000_000;
 const MAX_BACKUP_BYTES = 50_000_000;
 const SUPPORTED_EXPORT_FORMAT_VERSIONS = [9, 10];
-const OWNER_EVIDENCE_SECTIONS = ["bookingIntakeSubmissions", "ownerRequests", "ownerDocumentShares"];
+const OWNER_EVIDENCE_SECTIONS = ["bookingIntakeSubmissions", "ownerRequests", "ownerDocumentShares", "estimateProposalRevisions", "estimateProposalDecisions"];
 const PRACTICE_EXPORT_SECTIONS = [
   "locations",
   "locationMessaging",

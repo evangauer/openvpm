@@ -272,6 +272,13 @@ function detachListenersIfIdle() {
 
 /** Navigate after an explicit discard or an acknowledged save, without racing history cleanup. */
 export function leaveGuardedPage(href: string) {
+  // A save clears React's dirty state before the new document finishes loading.
+  // Disarm synchronously so effect cleanup cannot history.back() and cancel it.
+  activeGuards.clear();
+  sentinelActive = false;
+  sentinelHref = null;
+  pendingPopAction = null;
+  removeListeners();
   bypassBeforeUnload = true;
   window.location.assign(href);
 }

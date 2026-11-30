@@ -106,6 +106,7 @@ export default function PortalHomePage() {
       <section>
         <h2 className="text-lg font-semibold text-gray-800 mb-4">Quick Links</h2>
         <div className="grid gap-3 sm:grid-cols-3">
+          <Link href="/portal/estimates" className="rounded-xl border p-4"><p className="font-medium">Estimates and proposals</p><p className="text-sm text-gray-500">Review and respond to a shared proposal</p></Link>
           <Link
             href="/portal/messages"
             className="flex items-center gap-3 rounded-xl border border-gray-200 p-4 transition-all hover:border-primary/60 hover:shadow-sm"

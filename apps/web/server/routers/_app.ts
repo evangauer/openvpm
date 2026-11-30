@@ -1,4 +1,5 @@
 import { ownerDocumentsRouter } from "./owner-documents";
+import { estimateProposalsRouter } from "./estimate-proposals";
 import { ownerRequestsRouter } from "./owner-requests";
 import { offlineFieldRouter } from "./offline-field";
 import { labReportsRouter } from "./lab-reports";
@@ -64,6 +65,7 @@ export const appRouter = createRouter({
   portal: portalRouter,
   ownerRequests: ownerRequestsRouter,
   ownerDocuments: ownerDocumentsRouter,
+  estimateProposals: estimateProposalsRouter,
   settings: settingsRouter,
   communications: communicationsRouter,
   inventory: inventoryRouter,

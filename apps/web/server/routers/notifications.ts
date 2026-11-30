@@ -1,3 +1,4 @@
+import { invoiceLocaleSql } from "@/lib/billing/invoice-locale";
 import { z } from "zod";
 import { eq, and, isNull, gte, lte, lt, inArray, or, sql } from "drizzle-orm";
 import { TRPCError } from "@trpc/server";
@@ -701,6 +702,8 @@ export const notificationsRouter = createRouter({
       const [invoice] = await ctx.db
         .select({
           id: invoices.id,
+          currency:invoiceLocaleSql("currency"),
+          country:invoiceLocaleSql("country"),
           total: invoices.total,
           paidAmount: invoices.paidAmount,
           dueDate: invoices.dueDate,
@@ -811,8 +814,8 @@ export const notificationsRouter = createRouter({
       const practice = await practiceNotificationSettings(ctx);
       const totalFormatted = formatCurrency(
         amountDue,
-        practice.currency,
-        practice.country,
+        invoice.currency??practice.currency,
+        invoice.country??practice.country,
       );
 
       await assertStaffOutboundEmailAllowed(ctx, "invoice");

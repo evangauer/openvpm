@@ -1,3 +1,5 @@
+import { validateEstimateProposalEvidence } from "./estimate-proposals";
+import { estimateProposalRevisions, estimateProposalDecisions } from "@openpims/db";
 import { validateOwnerDocumentEvidence } from "./owner-documents";
 import { validateOwnerEvidence } from "./owner-evidence";
 import { bookingIntakeSubmissions, ownerRequests, ownerDocumentShares } from "@openpims/db";
@@ -250,6 +252,8 @@ export const PRACTICE_EXPORT_SECTIONS = [
   "bookingIntakeSubmissions",
   "ownerRequests",
   "ownerDocumentShares",
+  "estimateProposalRevisions",
+  "estimateProposalDecisions",
   "externalPrescriptions",
   "externalPrescriptionFills",
   "legacyFinancialDocuments",
@@ -294,6 +298,8 @@ const PRACTICE_EXPORT_OPTIONAL_RESTORE_SECTIONS = [
   "bookingIntakeSubmissions",
   "ownerRequests",
   "ownerDocumentShares",
+  "estimateProposalRevisions",
+  "estimateProposalDecisions",
   "dispenseChargeQueue",
   // Backward compatibility for backups created before durable patient lineage.
   "patientMergeEvents",
@@ -482,6 +488,19 @@ function optionalRef(
 }
 
 const RESTORE_REFERENCE_RULES: RestoreReferenceRule[] = [
+  requiredRef("estimateProposalRevisions","invoiceId","invoices"),
+  requiredRef("estimateProposalRevisions","clientId","clients"),
+  requiredRef("estimateProposalRevisions","createdBy","users"),
+  optionalRef("estimateProposalRevisions","patientId","patients"),
+  optionalRef("estimateProposalRevisions","appointmentId","appointments"),
+  optionalRef("estimateProposalRevisions","publishedBy","users"),
+  optionalRef("estimateProposalRevisions","previousRevisionId","estimateProposalRevisions"),
+  requiredRef("estimateProposalDecisions","revisionId","estimateProposalRevisions"),
+  requiredRef("estimateProposalDecisions","invoiceId","invoices"),
+  requiredRef("estimateProposalDecisions","clientId","clients"),
+  optionalRef("estimateProposalDecisions","recordedBy","users"),
+  optionalRef("invoices","acceptedEstimateRevisionId","estimateProposalRevisions"),
+  optionalRef("invoices","acceptedEstimateDecisionId","estimateProposalDecisions"),
   requiredRef("ownerDocumentShares","patientId","patients"),
   requiredRef("ownerDocumentShares","clientId","clients"),
   requiredRef("ownerDocumentShares","publishedBy","users"),
@@ -1113,7 +1132,7 @@ export function validatePracticeExportRestore(data: unknown): {
       const countKeys = Object.keys(exportRecord.counts);
       const missingCountKeys = PRACTICE_EXPORT_SECTIONS.filter(
         (section) =>
-          !Object.prototype.hasOwnProperty.call(exportRecord.counts, section) && !(section === "offlineFieldBatches" && predatesOfflineField) && !(exportRecord.formatVersion === 9 && (section === "ownerRequests" || section === "bookingIntakeSubmissions" || section === "ownerDocumentShares")),
+          !Object.prototype.hasOwnProperty.call(exportRecord.counts, section) && !(section === "offlineFieldBatches" && predatesOfflineField) && !(exportRecord.formatVersion === 9 && (section === "ownerRequests" || section === "bookingIntakeSubmissions" || section === "ownerDocumentShares" || section === "estimateProposalRevisions" || section === "estimateProposalDecisions")),
       );
       const unknownCountKeys = countKeys.filter(
         (key) => !PRACTICE_EXPORT_SECTIONS.includes(key as never),
@@ -1130,7 +1149,7 @@ export function validatePracticeExportRestore(data: unknown): {
       }
       for (const section of PRACTICE_EXPORT_SECTIONS) {
         if (section === "offlineFieldBatches" && predatesOfflineField) continue;
-        if (exportRecord.formatVersion === 9 && (section === "ownerRequests" || section === "bookingIntakeSubmissions" || section === "ownerDocumentShares") && !Object.prototype.hasOwnProperty.call(exportRecord.counts,section)) continue;
+        if (exportRecord.formatVersion === 9 && (section === "ownerRequests" || section === "bookingIntakeSubmissions" || section === "ownerDocumentShares" || section === "estimateProposalRevisions" || section === "estimateProposalDecisions") && !Object.prototype.hasOwnProperty.call(exportRecord.counts,section)) continue;
         const count = exportRecord.counts[section];
         if (!Number.isSafeInteger(count) || (count as number) < 0) {
           pushError(
@@ -1146,6 +1165,7 @@ export function validatePracticeExportRestore(data: unknown): {
   validateRestoreRows(data, pushError);
   for (const error of validateOwnerEvidence(exportRecord)) pushError(error);
   for (const error of validateOwnerDocumentEvidence(exportRecord)) pushError(error);
+  for(const error of validateEstimateProposalEvidence(exportRecord))pushError(error);
 
   const signedEvidenceIds = new Set<string>();
   const filesById = new Map(
@@ -2935,6 +2955,7 @@ async function tenantParentChildRows(
   parentTable: any,
   parentIdColumn: any,
   practiceId: string,
+  options:{includeDeletedParents?:boolean;retainIds?:string[]}={},
 ) {
   if (parentIds.length === 0) return [];
   return db
@@ -2948,9 +2969,9 @@ async function tenantParentChildRows(
           from ${parentTable}
           where ${parentIdColumn} = ${parentColumn}
             and ${parentTable.practiceId} = ${practiceId}
-            and ${parentTable.deletedAt} is null
+            ${options.includeDeletedParents?sql``:sql`and ${parentTable.deletedAt} is null`}
         )`,
-        isNull(table.deletedAt),
+        options.retainIds?.length ? or(isNull(table.deletedAt),inArray(table.id,options.retainIds)) : isNull(table.deletedAt),
       ),
     );
 }
@@ -3097,6 +3118,8 @@ export async function exportPracticeData(
     bookingIntakeRows,
     ownerRequestRows,
     ownerDocumentShareRows,
+    estimateRevisionRows,
+    estimateDecisionRows,
     allLocationRows,
     locationMessagingRows,
     smsSuppressionRows,
@@ -3126,7 +3149,7 @@ export async function exportPracticeData(
     treatmentTemplateRows,
     supplierRows,
     purchaseOrderRows,
-    invoiceRows,
+    allInvoiceRows,
     insurancePolicyRows,
     insuranceClaimRows,
     wellnessPlanRows,
@@ -3174,6 +3197,8 @@ export async function exportPracticeData(
     allPracticeRows(db, bookingIntakeSubmissions, practiceId),
     allPracticeRows(db, ownerRequests, practiceId),
     allPracticeRows(db, ownerDocumentShares, practiceId),
+    allPracticeRows(db, estimateProposalRevisions, practiceId),
+    allPracticeRows(db, estimateProposalDecisions, practiceId),
     allPracticeRows(db, locations, practiceId),
     activeRows(db, locationMessaging, practiceId),
     activeRows(db, smsSuppressions, practiceId),
@@ -3203,7 +3228,7 @@ export async function exportPracticeData(
     activeRows(db, treatmentTemplates, practiceId),
     activeRows(db, suppliers, practiceId),
     activeRows(db, purchaseOrders, practiceId),
-    activeRows(db, invoices, practiceId),
+    allPracticeRows(db, invoices, practiceId),
     activeRows(db, insurancePolicies, practiceId),
     activeRows(db, insuranceClaims, practiceId),
     activeRows(db, wellnessPlans, practiceId),
@@ -3322,8 +3347,13 @@ export async function exportPracticeData(
       vaccination.deletedAt == null ||
       referencedVaccinationRecordIds.has(vaccination.id),
   );
+  const proposalInvoiceIds=new Set(estimateRevisionRows.map(row=>row.invoiceId));
+  const invoiceRows=allInvoiceRows.filter(row=>row.deletedAt==null||proposalInvoiceIds.has(row.id));
+  const proposalLines=estimateRevisionRows.flatMap(row=>row.snapshot.items);
+  const proposalLineIds=proposalLines.map(line=>line.id);
   const referencedAppointmentIds = new Set(
     [
+      ...estimateRevisionRows.map(row=>row.appointmentId),
       ...bookingIntakeRows.map(row=>row.appointmentId),
       ...ownerRequestRows.map(row=>row.appointmentId),
       ...ownerDocumentShareRows.map(row=>row.appointmentId),
@@ -3346,6 +3376,7 @@ export async function exportPracticeData(
   );
   const referencedPatientIds = new Set(
     [
+      ...estimateRevisionRows.map(row=>row.patientId),
       ...bookingIntakeRows.map(row=>row.patientId),
       ...ownerRequestRows.map(row=>row.patientId),
       ...ownerDocumentShareRows.map(row=>row.patientId),
@@ -3380,6 +3411,7 @@ export async function exportPracticeData(
   );
   const referencedProductIds = new Set(
     [
+      ...proposalLines.filter(line=>line.itemType==="product").map(line=>line.itemId),
       ...prescriptionEventRows.map((event) => event.productId),
       ...prescriptionRows.map((prescription) => prescription.productId),
       ...visitTreatmentPlanRevisionLineRows.map((line) => line.productId),
@@ -3397,6 +3429,7 @@ export async function exportPracticeData(
   const userRows = allUserRows;
   const referencedClientIds = new Set(
     [
+      ...estimateRevisionRows.map(row=>row.clientId),
       ...bookingIntakeRows.map(row=>row.clientId),
       ...ownerRequestRows.map(row=>row.clientId),
       ...ownerDocumentShareRows.map(row=>row.clientId),
@@ -3416,9 +3449,7 @@ export async function exportPracticeData(
     (client) => client.deletedAt == null || referencedClientIds.has(client.id),
   );
   const referencedServiceIds = new Set(
-    visitTreatmentPlanRevisionLineRows
-      .map((line) => line.serviceId)
-      .filter((id): id is string => typeof id === "string"),
+    [...visitTreatmentPlanRevisionLineRows.map(line=>line.serviceId),...proposalLines.filter(line=>line.itemType==="service").map(line=>line.itemId)].filter((id):id is string=>typeof id==="string"),
   );
   const serviceRows = allServiceRows.filter(
     (service) =>
@@ -3521,6 +3552,7 @@ export async function exportPracticeData(
       invoices,
       invoices.id,
       practiceId,
+      {includeDeletedParents:true,retainIds:proposalLineIds},
     ),
     tenantParentChildRows(
       db,
@@ -3530,6 +3562,7 @@ export async function exportPracticeData(
       invoices,
       invoices.id,
       practiceId,
+      {includeDeletedParents:true},
     ),
     tenantParentChildRows(
       db,
@@ -3539,6 +3572,7 @@ export async function exportPracticeData(
       invoices,
       invoices.id,
       practiceId,
+      {includeDeletedParents:true},
     ),
     tenantParentChildRows(
       db,
@@ -3663,6 +3697,8 @@ export async function exportPracticeData(
     bookingIntakeSubmissions: bookingIntakeRows,
     ownerRequests: ownerRequestRows,
     ownerDocumentShares: ownerDocumentShareRows,
+    estimateProposalRevisions:estimateRevisionRows,
+    estimateProposalDecisions:estimateDecisionRows,
     externalPrescriptions: externalPrescriptionRows,
     externalPrescriptionFills: externalPrescriptionFillRows,
     legacyFinancialDocuments: legacyFinancialDocumentRows,
@@ -3983,9 +4019,7 @@ async function restorePracticeDataRows(
     db,
     invoices,
     "invoices",
-    invoiceRestoreRows.map((row) =>
-      deferredInvoiceIds.has(row.id) ? { ...row, isEstimate: true } : row,
-    ),
+    invoiceRestoreRows.map(row=>({...row,acceptedEstimateRevisionId:null,acceptedEstimateDecisionId:null,...(deferredInvoiceIds.has(row.id)?{isEstimate:true}:{})})),
     { practiceId, requireAllRows: true },
   );
   restored.invoiceItems = await restoreRows(
@@ -4319,6 +4353,19 @@ async function restorePracticeDataRows(
     restoredOwnerShareIds.add(row!.id);
   }
   if (restored.ownerDocumentShares) await db.execute(sql`select set_config('app.owner_evidence_restore_practice', '', true)`);
+  const proposalRows=[...rowsFor(data,"estimateProposalRevisions")].sort((a,b)=>Number(a.version)-Number(b.version));
+  const proposalDecisionRows=rowsFor(data,"estimateProposalDecisions");
+  restored.estimateProposalRevisions=0;restored.estimateProposalDecisions=0;
+  if(proposalRows.length){
+    await db.execute(sql`select set_config('app.estimate_evidence_restore_practice',${practiceId},true)`);
+    for(const row of proposalRows)restored.estimateProposalRevisions+=await restoreRows(db,estimateProposalRevisions,"estimateProposalRevisions",[row],{practiceId,requireAllRows:true});
+    restored.estimateProposalDecisions=await restoreRows(db,estimateProposalDecisions,"estimateProposalDecisions",proposalDecisionRows,{practiceId,requireAllRows:true});
+    for(const row of invoiceRestoreRows){if(typeof row.acceptedEstimateRevisionId!=="string")continue;
+      const restoredLink=await db.update(invoices).set({acceptedEstimateRevisionId:row.acceptedEstimateRevisionId,acceptedEstimateDecisionId:row.acceptedEstimateDecisionId as string,updatedAt:row.updatedAt as Date}).where(and(eq(invoices.id,row.id as string),eq(invoices.practiceId,practiceId))).returning({id:invoices.id});
+      if(restoredLink.length!==1)throw new Error("Proposal restore could not attach an accepted invoice version.");
+    }
+    await db.execute(sql`select set_config('app.estimate_evidence_restore_practice','',true)`);
+  }
   const signedEvidenceRows = rowsFor(data, "signedConsentEvidence");
   if (signedEvidenceRows.length > 0 && !options.allowOwnerLegalEvidenceRestore) {
     throw new Error(
@@ -4440,7 +4487,7 @@ export async function restorePracticeData(
     );
   }
 
-  const terminalOwnerEvidence = rowsFor(data,"ownerDocumentShares").length > 0 || rowsFor(data,"bookingIntakeSubmissions").some(row=>row.reviewedAt != null) || rowsFor(data,"ownerRequests").some(row=>row.state !== "pending");
+  const terminalOwnerEvidence = rowsFor(data,"estimateProposalRevisions").length > 0 || rowsFor(data,"estimateProposalDecisions").length > 0 || rowsFor(data,"ownerDocumentShares").length > 0 || rowsFor(data,"bookingIntakeSubmissions").some(row=>row.reviewedAt != null) || rowsFor(data,"ownerRequests").some(row=>row.state !== "pending");
   if (terminalOwnerEvidence && options.allowOwnerLegalEvidenceRestore !== true) throw new Error("This backup contains reviewed owner evidence and must be restored through the explicit database-owner recovery workflow.");
 
   const commitRecoveryHold = async (holdDb: Database) => {

@@ -1,3 +1,6 @@
+import { loadOwnerInvoice } from "@/lib/billing/owner-invoice";
+import { ownerInvoicePatientVisible } from "@/lib/billing/owner-invoice-access";
+import { invoiceLocaleSql } from "@/lib/billing/invoice-locale";
 import { loadOwnerShare, lastOwnerShare } from "@/lib/owner-documents/service";
 import { ownerDocumentShares } from "@openpims/db";
 import { submitOwnerRequest } from "@/lib/portal/owner-requests";
@@ -941,8 +944,8 @@ export const portalRouter = createRouter({
           practiceName: practices.name,
           practicePhone: practices.phone,
           practiceEmail: practices.email,
-          currency: practices.currency,
-          country: practices.country,
+          currency: invoiceLocaleSql("currency"),
+          country: invoiceLocaleSql("country"),
           timezone: practices.timezone,
           tier: practices.subscriptionTier,
           billingStatus: practices.billingStatus,
@@ -970,6 +973,7 @@ export const portalRouter = createRouter({
             eq(invoices.clientId, credential.clientId),
             eq(invoices.practiceId, credential.practiceId),
             isNull(invoices.deletedAt),
+            ownerInvoicePatientVisible(),
           ),
         )
         .limit(1);
@@ -1046,6 +1050,13 @@ export const portalRouter = createRouter({
       newerShareId:latest?.id!==share.id&&!latest?.revokedAt?latest?.id??null:null,downloadUrl:`/api/portal/documents/${share.id}`};
   }),
 
+  getInvoice:portalProcedure.input(z.object({id:z.string().guid()})).query(async({ctx,input})=>{
+    await assertPortalIpRateLimit(ctx.ip,{keyPrefix:"portal-read",...PORTAL_READ_IP_RATE_LIMIT});
+    await assertPortalReadRateLimit(ctx.portalSessionId);
+    const client=await getClientForPortalSession(ctx.db,ctx.portalClient);
+    return loadOwnerInvoice(ctx.db,client,input.id);
+  }),
+
   getInvoices: portalProcedure
     .input(z.object({ token: portalTokenCompatibilityInput }))
     .query(async ({ ctx }) => {
@@ -1097,6 +1108,8 @@ export const portalRouter = createRouter({
       const rows = await ctx.db
         .select({
           id: invoices.id,
+          currency:invoiceLocaleSql("currency"),
+          country:invoiceLocaleSql("country"),
           status: invoices.status,
           subtotal: invoices.subtotal,
           tax: invoices.tax,
@@ -1136,7 +1149,9 @@ export const portalRouter = createRouter({
             eq(invoices.clientId, client.id),
             eq(invoices.practiceId, client.practiceId),
             ne(invoices.status, "draft"),
+            eq(invoices.isEstimate,false),
             isNull(invoices.deletedAt),
+            ownerInvoicePatientVisible(),
           ),
         )
         .orderBy(desc(invoices.createdAt));
@@ -1147,8 +1162,8 @@ export const portalRouter = createRouter({
           ...r,
           adjustedAmount: centsToMoney(adjustedCents),
           balanceDue: centsToMoney(invoiceBalanceCents(r, adjustedCents)),
-          currency,
-          country,
+          currency:r.currency??currency,
+          country:r.country??country,
           timezone,
           onlinePaymentsEnabled,
         };
