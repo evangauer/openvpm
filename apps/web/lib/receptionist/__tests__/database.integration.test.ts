@@ -1,4 +1,4 @@
-import { randomUUID } from "node:crypto";
+import { randomBytes, randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { and, eq, sql } from "drizzle-orm";
@@ -135,7 +135,7 @@ describeWithPostgres("receptionist PostgreSQL admission and recovery", () => {
     return withSystem(db, (tx) => dispatchInternalRequest(tx, request, time));
   }
   function incoming(id: string, calledNumber = "+12025550110", workerId = "worker-a"): Extract<InternalRequest, { action: "admit" }> {
-    return { action: "admit", providerCallId: id, webhookEventId: `webhook-${id}`, calledNumber, callerNumber: "+12025550199", workerId };
+    return { action: "admit", providerCallId: id, webhookEventId: `webhook-${id}`, calledNumber, callerNumber: "+12025550199", workerId, admissionToken: randomBytes(32).toString("hex") };
   }
   function owner(call: Admitted, workerId = "worker-a") {
     return { callId: call.callId, leaseToken: call.leaseToken, workerId };
@@ -158,6 +158,36 @@ describeWithPostgres("receptionist PostgreSQL admission and recovery", () => {
     expect(results.filter((result) => result.status === "duplicate")).toHaveLength(7);
     expect(await db.select().from(schema.receptionistCalls)).toHaveLength(1);
     expect(await usage()).toMatchObject({ activeCount: 1, usedSeconds: 0, reservedSeconds: 300 });
+  });
+
+  it("reconciles only the exact lost admission acknowledgement without reserving twice", async () => {
+    const request = incoming("lost-admission-ack");
+    const call = admitted(await dispatch(request));
+    expect(call.leaseToken).toBe(request.admissionToken);
+    const retry = await dispatch(request, at(3));
+    expect(retry).toEqual({ status: "admission_recovery", callId: call.callId, leaseToken: call.leaseToken, startedAt: now.toISOString(), maxCallSeconds: 300 });
+    expect(await db.select().from(schema.receptionistCalls)).toHaveLength(1);
+    expect(await usage()).toMatchObject({ activeCount: 1, reservedSeconds: 300, usedSeconds: 0 });
+    expect(await dispatch({ action: "complete", ...owner(call), reason: "recovered", durationSeconds: 300, usageVerified: false, providerTerminated: true }, at(4))).toEqual({ status: "completed" });
+    expect(await dispatch(request, at(5))).toEqual({ status: "duplicate" });
+    expect(await usage()).toMatchObject({ activeCount: 0, reservedSeconds: 0, usedSeconds: 300 });
+  });
+
+  it("never gives a different admission attempt or worker reconciliation authority", async () => {
+    const request = incoming("admission-proof");
+    admitted(await dispatch(request));
+    const alternatives = [
+      { ...request, admissionToken: randomBytes(32).toString("hex") },
+      { ...request, workerId: "another-worker" },
+      { ...request, callerNumber: "+12025550198" },
+      { ...request, calledNumber: "+12025550112" },
+      { ...request, webhookEventId: "another-event" },
+      { ...request, providerCallId: "another-call" },
+    ];
+    for (const alternative of alternatives) expect(await dispatch(alternative, at(2))).toEqual({ status: "duplicate" });
+    await dispatch({ action: "recover", workerId: request.workerId, limit: 10 }, at(91));
+    expect(await dispatch(request, at(92))).toEqual({ status: "duplicate" });
+    expect(await usage()).toMatchObject({ activeCount: 1, reservedSeconds: 300 });
   });
 
   it("reserves one practice-wide allowance across simultaneously admitted locations", async () => {

@@ -24,11 +24,11 @@ async function main(): Promise<void> {
     stopping = true;
     clearInterval(recovery);
     server.close();
-    const deadline = setTimeout(() => process.exit(1), 25000);
-    deadline.unref();
+    // Never force exit with received data still in memory, or while REFER can
+    // still confirm an answered handoff. Local ingestion does not wait on HTTP;
+    // pending delivery remains durable if the service manager later stops us.
     await supervisor.shutdown();
     server.closeAllConnections();
-    clearTimeout(deadline);
   };
   process.once("SIGTERM", () => void shutdown());
   process.once("SIGINT", () => void shutdown());

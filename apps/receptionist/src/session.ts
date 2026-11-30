@@ -19,18 +19,21 @@ export class CallSession {
   readonly ownership: Ownership;
   private connection: VoiceConnection | null = null;
   private queue: Promise<void> = Promise.resolve();
+  private effects: Promise<void> = Promise.resolve();
   private stopPromise: Promise<void> | null = null;
   private stopping = false;
   private greeted = false;
   private hasToolOutputs = false;
   private queued = 0;
   private readonly toolResults = new Map<string, Record<string, unknown>>();
+  private readonly pendingTools = new Set<string>();
   private readonly truncatedItems = new Set<string>();
   private heartbeatTimer?: ReturnType<typeof setInterval>;
   private durationTimer?: ReturnType<typeof setTimeout>;
   private setupTimer?: ReturnType<typeof setTimeout>;
   private heartbeatRunning = false;
   private transferPending = false;
+  private activeTransfer: Promise<void> | null = null;
   private closedDuringTransfer = false;
   private confirmedTransfer = false;
 
@@ -80,12 +83,24 @@ export class CallSession {
     }).catch(() => { this.report("call_event_delivery_failed"); void this.stop("failed"); });
   }
 
-  /** Test/drain hook; shutdown separately prevents new events before draining. */
-  async drain(): Promise<void> { await this.queue; }
+  /** Disk ingestion is independent of provider actions and HTTP delivery. */
+  async drainReceived(): Promise<void> { await this.queue; }
+  /** Test/drain hook including effects that may enqueue further delivery. */
+  async drain(): Promise<void> {
+    await this.queue;
+    let effects;
+    do { effects = this.effects; await effects; } while (effects !== this.effects);
+  }
+
+  private effect(action: () => Promise<void> | void): void {
+    this.effects = this.effects.then(async () => {
+      if (!this.stopping) await action();
+    }).catch(() => { this.report("call_event_delivery_failed"); void this.stop("failed"); });
+  }
 
   private async record(eventId: string, event: ReceptionistEvent): Promise<void> {
     await this.outbox.append(this.ownership.callId, eventId, event);
-    await this.outbox.flush(this.client, this.ownership);
+    this.effect(() => this.outbox.flush(this.client, this.ownership));
   }
   private send(value: Record<string, unknown>): void {
     if (!this.stopping) {
@@ -139,7 +154,9 @@ export class CallSession {
       if (candidate.success && Object.values(candidate.data).some((value) => typeof value === "number")) await this.record(this.eventIdentity(event), candidate.data);
       // xAI can emit parallel tools in one response. All outputs precede this
       // response.done boundary; send one continuation after persisting them.
-      if (this.hasToolOutputs) { this.hasToolOutputs = false; this.send({ type: "response.create" }); }
+      this.effect(() => {
+        if (this.hasToolOutputs) { this.hasToolOutputs = false; this.send({ type: "response.create" }); }
+      });
     }
   }
 
@@ -148,6 +165,7 @@ export class CallSession {
     if (!toolCallId || typeof event.name !== "string" || typeof event.arguments !== "string" || event.arguments.length > 16000) throw new Error("Invalid tool event");
     const cached = this.toolResults.get(toolCallId);
     if (cached) { this.toolOutput(toolCallId, cached); return; }
+    if (this.pendingTools.has(toolCallId)) return;
     if (this.toolResults.size >= 100) throw new Error("Tool limit exceeded");
     let args: unknown;
     try { args = JSON.parse(event.arguments); }
@@ -169,38 +187,49 @@ export class CallSession {
         this.toolOutput(toolCallId, { transferred: false, error: "Staff transfer is unavailable. Offer to take a message." }); return;
       }
       await this.record(`${eventId}:requested`, { type: "transfer", state: "requested" });
-      if (this.stopping) return;
-      this.transferPending = true;
-      const result = await this.provider.transfer(this.providerCallId, this.admission.config.transferNumber);
-      this.transferPending = false;
-      if (this.stopping) return;
-      if (result === "connected") {
-        this.confirmedTransfer = true;
-        // Persist termination evidence before attempting to deliver the
-        // transfer event. A delivery outage must never trigger a later hangup
-        // against the answered staff leg.
-        await this.outbox.recordTerminal(this.ownership, this.terminal("transferred"));
-        await this.record(`${eventId}:connected`, { type: "transfer", state: "connected" });
-        this.toolResults.set(toolCallId, { transferred: true });
-        // Successful REFER confirms the caller moved to the answered staff leg.
-        // Do not hang up the caller's new leg.
-        void this.stop("transferred", true);
-        return;
-      }
-      await this.record(`${eventId}:${result}`, { type: "transfer", state: result === "failed" ? "failed" : "unknown", detail: result === "failed" ? "Staff could not be reached." : "Transfer outcome could not be confirmed." });
-      if (result === "unknown") { void this.stop("failed"); return; }
-      const output = { transferred: false, error: "Staff could not be reached. The caller is still with you; offer to save a message." };
-      this.toolResults.set(toolCallId, output);
-      if (this.closedDuringTransfer) void this.stop("completed");
-      else this.toolOutput(toolCallId, output);
+      this.pendingTools.add(toolCallId);
+      this.effect(async () => {
+        this.activeTransfer = this.transfer(toolCallId, eventId);
+        try { await this.activeTransfer; }
+        finally { this.activeTransfer = null; this.pendingTools.delete(toolCallId); }
+      });
       return;
     }
     this.toolOutput(toolCallId, { error: "This action is unavailable. Offer a message or staff transfer." });
   }
 
   private toolOutput(callId: string, output: Record<string, unknown>): void {
+    this.effect(() => this.writeToolOutput(callId, output));
+  }
+
+  private writeToolOutput(callId: string, output: Record<string, unknown>): void {
     this.send({ type: "conversation.item.create", item: { type: "function_call_output", call_id: callId, output: JSON.stringify(output) } });
     this.hasToolOutputs = true;
+  }
+
+  private async transfer(toolCallId: string, eventId: string): Promise<void> {
+    this.transferPending = true;
+    try {
+      let result: "connected" | "failed" | "unknown";
+      try { result = await this.provider.transfer(this.providerCallId, this.admission.config.transferNumber!); }
+      catch { result = "unknown"; }
+      // A stop request does not erase a REFER outcome. Finalization waits for
+      // this bounded operation before deciding whether hangup is appropriate.
+      if (result === "connected") {
+        this.confirmedTransfer = true;
+        await this.outbox.recordTerminal(this.ownership, this.terminal("transferred"));
+        await this.record(`${eventId}:connected`, { type: "transfer", state: "connected" });
+        this.toolResults.set(toolCallId, { transferred: true });
+        void this.stop("transferred", true);
+        return;
+      }
+      await this.record(`${eventId}:${result}`, { type: "transfer", state: result, detail: result === "failed" ? "Staff could not be reached." : "Transfer outcome could not be confirmed." });
+      if (result === "unknown") { void this.stop("failed"); return; }
+      const output = { transferred: false, error: "Staff could not be reached. The caller is still with you; offer to save a message." };
+      this.toolResults.set(toolCallId, output);
+      if (this.closedDuringTransfer) void this.stop("completed");
+      else this.writeToolOutput(toolCallId, output);
+    } finally { this.transferPending = false; }
   }
 
   async heartbeat(): Promise<void> {
@@ -227,11 +256,15 @@ export class CallSession {
 
   private async finalize(reason: Reason, transferred: boolean): Promise<void> {
     try {
+      // Ingestion contains only local writes, so an API outage cannot leave
+      // already-received messages behind an HTTP retry or pending REFER.
+      await this.queue;
+      await this.activeTransfer;
+      if (this.confirmedTransfer) { reason = "transferred"; transferred = true; }
       const terminated = transferred || await this.provider.hangup(this.providerCallId);
       this.connection?.close();
       const terminal = this.terminal(reason);
       if (terminated) await this.outbox.recordTerminal(this.ownership, terminal);
-      await this.queue;
       if (!terminated) { this.report("call_termination_unconfirmed"); return; }
       await this.outbox.settle(this.client, this.ownership, terminal);
     } catch { this.report("call_settlement_pending"); }

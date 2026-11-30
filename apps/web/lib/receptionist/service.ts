@@ -48,8 +48,21 @@ async function admit(db: Database, request: Extract<InternalRequest, { action: "
   // The practice lock serializes reservations across every location and concurrent worker.
   const [practice] = await db.select().from(practices).where(and(eq(practices.id, binding.practiceId), isNull(practices.deletedAt))).for("update").limit(1);
   if (!practice) return { status: "denied", reason: "practice_unavailable" };
-  const [existing] = await db.select({ id: receptionistCalls.id }).from(receptionistCalls).where(or(eq(receptionistCalls.providerCallId, request.providerCallId), eq(receptionistCalls.webhookEventId, request.webhookEventId))).limit(1);
-  if (existing) return { status: "duplicate" };
+  const [existing] = await db.select().from(receptionistCalls).where(or(eq(receptionistCalls.providerCallId, request.providerCallId), eq(receptionistCalls.webhookEventId, request.webhookEventId))).for("update").limit(1);
+  if (existing) {
+    // A transport retry can follow a committed admission whose ACK was lost.
+    // Only the exact original attempt can reconcile it. Never grant another
+    // webhook delivery or worker authority over an already owned call.
+    if (existing.status === "active" && !existing.deletedAt &&
+        existing.practiceId === binding.practiceId && existing.locationId === binding.locationId &&
+        existing.providerCallId === request.providerCallId && existing.webhookEventId === request.webhookEventId &&
+        existing.calledNumber === request.calledNumber && existing.callerNumber === request.callerNumber &&
+        ownsCall(existing, { workerId: request.workerId, leaseToken: request.admissionToken })) {
+      return { status: "admission_recovery", callId: existing.id, leaseToken: request.admissionToken,
+        startedAt: existing.startedAt.toISOString(), maxCallSeconds: existing.reservedSeconds };
+    }
+    return { status: "duplicate" };
+  }
   const reason = await admissionReason(db, binding.practiceId);
   if (reason) return { status: "denied", reason };
   const [config] = await db.select().from(receptionistConfigs).where(configWhere(binding.practiceId, binding.locationId)).limit(1);
@@ -58,7 +71,7 @@ async function admit(db: Database, request: Extract<InternalRequest, { action: "
   const usage = await practiceUsage(db, binding.practiceId, now);
   const denied = canReserveCall({ ...usage, maxConcurrentCalls: config.maxConcurrentCalls, requestedSeconds: config.maxCallSeconds, hosted: billingEnforced() });
   if (denied) return { status: "denied", reason: denied };
-  const leaseToken = token();
+  const leaseToken = request.admissionToken;
   const leaseExpiresAt = expiresAt(now);
   const [call] = await db.insert(receptionistCalls).values({
     practiceId: binding.practiceId, locationId: binding.locationId, configId: config.id,

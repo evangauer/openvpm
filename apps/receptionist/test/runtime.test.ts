@@ -249,6 +249,89 @@ describe("synthetic telephone flow", () => {
     expect(f.client.requests.slice(completionIndex).every((r) => r.action !== "event")).toBe(true);
   });
 
+  it("persists all received messages while earlier HTTP delivery is blocked during shutdown", async () => {
+    const f = await fixture(); await f.supervisor.receive(call);
+    const session = f.supervisor.sessions.get(call.providerCallId)!;
+    let releaseDelivery!: () => void;
+    let deliveryStarted!: () => void;
+    const blocked = new Promise<void>((resolve) => { releaseDelivery = resolve; });
+    const started = new Promise<void>((resolve) => { deliveryStarted = resolve; });
+    const request = f.client.request.bind(f.client);
+    vi.spyOn(f.client, "request").mockImplementation(async (payload) => {
+      if (payload.action === "event") { deliveryStarted(); await blocked; }
+      return request(payload);
+    });
+    f.client.failEvents = true;
+    f.provider.emit({ type: "conversation.item.input_audio_transcription.completed", event_id: "blocked_text", item_id: "first_item", transcript: "First transcript" });
+    await started;
+    f.provider.emit({ type: "conversation.item.input_audio_transcription.completed", event_id: "later_text", item_id: "second_item", transcript: "Second transcript" });
+    f.provider.emit({ type: "response.function_call_arguments.done", call_id: "received_message", name: "take_message", arguments: JSON.stringify({ callerName: "Alex", callbackNumber: null, petName: null, body: "Do not lose this callback request." }) });
+    const stopping = session.stop("failed");
+    try {
+      // This must complete without resolving the HTTP request, even with a
+      // queue of earlier events. A restarted process can read all three.
+      await session.drainReceived();
+      const name = (await readdir(f.directory)).find((file) => file.endsWith(".json"))!;
+      const state = JSON.parse(await readFile(join(f.directory, name), "utf8"));
+      expect(state.pending.map((item: { event: { type: string } }) => item.event.type)).toEqual(["transcript", "transcript", "message"]);
+      expect(JSON.stringify(state)).toContain("Do not lose this callback request.");
+      expect(f.client.requests.some((item) => item.action === "complete")).toBe(false);
+    } finally { releaseDelivery(); }
+    await stopping;
+    f.client.failEvents = false;
+    const disk = new DiskOutbox(f.directory); await disk.initialize();
+    const restarted = new CallSupervisor(f.client, f.provider, disk, f.report);
+    f.client.recovery = [{ callId, providerCallId: call.providerCallId, leaseToken: "b".repeat(64), startedAt: admission().startedAt, maxCallSeconds: 60 }];
+    await restarted.recover();
+    expect(f.client.requests.filter((item) => item.action === "event" && item.leaseToken === "b".repeat(64) && item.event.type === "message")).toHaveLength(1);
+    expect(await disk.pendingCount()).toBe(0);
+  });
+
+  it.each(["failed", "duration_limit", "admission_revoked"] as const)("preserves an answered transfer when stopping for %s during REFER", async (reason) => {
+    const f = await fixture(); await f.supervisor.receive(call);
+    const session = f.supervisor.sessions.get(call.providerCallId)!;
+    let resolveTransfer!: (value: "connected") => void;
+    let transferStarted!: () => void;
+    const started = new Promise<void>((resolve) => { transferStarted = resolve; });
+    vi.spyOn(f.provider, "transfer").mockImplementation(() => {
+      transferStarted();
+      return new Promise((resolve) => { resolveTransfer = resolve; });
+    });
+    f.provider.emit({ type: "response.function_call_arguments.done", call_id: "inflight_transfer", name: "transfer_to_staff", arguments: "{}" });
+    await started;
+    // Receipt must remain durable while a phone operation is outstanding too.
+    f.provider.emit({ type: "response.function_call_arguments.done", call_id: "message_during_transfer", name: "take_message", arguments: JSON.stringify({ callerName: "Alex", callbackNumber: null, petName: null, body: "Please tell the team." }) });
+    const stopping = session.stop(reason);
+    await session.drainReceived();
+    expect(f.provider.hangups).toHaveLength(0);
+    resolveTransfer("connected");
+    await stopping;
+    expect(f.provider.hangups).toHaveLength(0);
+    expect(f.client.requests.some((item) => item.action === "event" && item.event.type === "transfer" && item.event.state === "connected")).toBe(true);
+    expect(f.client.requests.some((item) => item.action === "event" && item.event.type === "message")).toBe(true);
+    expect(f.client.requests.some((item) => item.action === "complete" && item.reason === "transferred")).toBe(true);
+  });
+
+  it.each(["failed", "unknown"] as const)("terminates only after an in-flight REFER returns %s", async (outcome) => {
+    const f = await fixture(); await f.supervisor.receive(call);
+    const session = f.supervisor.sessions.get(call.providerCallId)!;
+    let resolveTransfer!: (value: "failed" | "unknown") => void;
+    let transferStarted!: () => void;
+    const started = new Promise<void>((resolve) => { transferStarted = resolve; });
+    vi.spyOn(f.provider, "transfer").mockImplementation(() => {
+      transferStarted();
+      return new Promise((resolve) => { resolveTransfer = resolve; });
+    });
+    f.provider.emit({ type: "response.function_call_arguments.done", call_id: "inflight_failure", name: "transfer_to_staff", arguments: "{}" });
+    await started;
+    const stopping = session.stop("failed");
+    expect(f.provider.hangups).toHaveLength(0);
+    resolveTransfer(outcome); await stopping;
+    expect(f.provider.hangups).toHaveLength(1);
+    expect(f.client.requests.some((item) => item.action === "event" && item.event.type === "transfer" && item.event.state === outcome)).toBe(true);
+    expect(f.client.requests.some((item) => item.action === "complete" && item.reason === "failed")).toBe(true);
+  });
+
   it("recovers transferred-call delivery without hanging up the staff leg, with a stable worker identity", async () => {
     const f = await fixture(); await f.supervisor.receive(call); const session = f.supervisor.sessions.get(call.providerCallId)!;
     vi.spyOn(f.provider, "transfer").mockImplementation(async () => { f.client.failEvents = true; return "connected"; });

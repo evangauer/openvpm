@@ -52,7 +52,7 @@ export type ReceptionistEvent = z.infer<typeof receptionistEventSchema>;
 const ownership = { callId: z.string().uuid(), leaseToken: z.string().regex(/^[a-f0-9]{64}$/), workerId };
 export const terminalReasonSchema = z.enum(["completed", "failed", "transferred", "duration_limit", "admission_revoked", "recovered"]);
 export const internalRequestSchema = z.discriminatedUnion("action", [
-  z.object({ action: z.literal("admit"), providerCallId: externalId, calledNumber: phoneNumberSchema, callerNumber: phoneNumberSchema.nullable(), webhookEventId: externalId, workerId }).strict(),
+  z.object({ action: z.literal("admit"), providerCallId: externalId, calledNumber: phoneNumberSchema, callerNumber: phoneNumberSchema.nullable(), webhookEventId: externalId, workerId, admissionToken: ownership.leaseToken }).strict(),
   z.object({ action: z.literal("heartbeat"), ...ownership }).strict(),
   z.object({ action: z.literal("event"), ...ownership, eventId: externalId, event: receptionistEventSchema }).strict(),
   z.object({ action: z.literal("complete"), ...ownership, reason: terminalReasonSchema, durationSeconds: z.number().int().min(0).max(86400).optional(), usageVerified: z.boolean(), providerTerminated: z.literal(true) }).strict(),
@@ -72,6 +72,7 @@ export type RuntimeConfig = {
 };
 export type InternalResponse =
   | { status: "admitted"; callId: string; leaseToken: string; leaseExpiresAt: string; startedAt: string; config: RuntimeConfig }
+  | { status: "admission_recovery"; callId: string; leaseToken: string; startedAt: string; maxCallSeconds: number }
   | { status: "duplicate" }
   | { status: "denied"; reason: string }
   | { status: "recorded" }
@@ -90,6 +91,7 @@ export const runtimeConfigSchema = z.object({
 }).strict();
 export const internalResponseSchema = z.discriminatedUnion("status", [
   z.object({ status: z.literal("admitted"), callId: z.string().uuid(), leaseToken: ownership.leaseToken, leaseExpiresAt: isoDate, startedAt: isoDate, config: runtimeConfigSchema }).strict(),
+  z.object({ status: z.literal("admission_recovery"), callId: z.string().uuid(), leaseToken: ownership.leaseToken, startedAt: isoDate, maxCallSeconds: z.number().int().min(60).max(900) }).strict(),
   z.object({ status: z.literal("duplicate") }).strict(),
   z.object({ status: z.literal("denied"), reason: z.string().max(200) }).strict(),
   z.object({ status: z.literal("recorded") }).strict(),

@@ -20,6 +20,7 @@ export type CallOutbox = z.infer<typeof recordSchema>;
 export class DiskOutbox {
   readonly directory: string;
   private readonly locks = new Map<string, Promise<unknown>>();
+  private readonly deliveries = new Map<string, Promise<unknown>>();
   private stableWorkerId: string | null = null;
   constructor(directory: string) { this.directory = resolve(directory); }
   get workerId(): string {
@@ -103,30 +104,46 @@ export class DiskOutbox {
     });
   }
   async flush(client: OpenVpmClient, ownership: Ownership): Promise<void> {
-    await this.locked(ownership.callId, async () => {
-      const state = await this.load(ownership.callId);
-      if (!state) return;
-      while (state.pending.length) {
-        const item = state.pending[0];
-        const result = await client.request({ action: "event", ...ownership, ...item });
-        if (result.status !== "recorded" && result.status !== "duplicate") throw new Error("Event was not persisted");
-        state.pending.shift(); await this.save(state);
-      }
-    });
+    await this.delivering(ownership.callId, () => this.flushPending(client, ownership));
+  }
+  private async delivering<T>(callId: string, action: () => Promise<T>): Promise<T> {
+    const prior = this.deliveries.get(callId) ?? Promise.resolve();
+    const next = prior.catch(() => undefined).then(action);
+    this.deliveries.set(callId, next);
+    try { return await next; } finally { if (this.deliveries.get(callId) === next) this.deliveries.delete(callId); }
+  }
+  private async flushPending(client: OpenVpmClient, ownership: Ownership): Promise<void> {
+    while (true) {
+      const item = await this.locked(ownership.callId, async () => (await this.load(ownership.callId))?.pending[0]);
+      if (!item) return;
+      // Network delivery must never hold the disk mutation lock. Received
+      // messages can reach durable storage while this request times out.
+      const result = await client.request({ action: "event", ...ownership, ...item });
+      if (result.status !== "recorded" && result.status !== "duplicate") throw new Error("Event was not persisted");
+      await this.locked(ownership.callId, async () => {
+        const state = await this.load(ownership.callId);
+        if (!state || state.pending[0]?.eventId !== item.eventId) throw new Error("Outbox delivery order changed");
+        state.pending.shift();
+        await this.save(state);
+      });
+    }
   }
   async settle(client: OpenVpmClient, ownership: Ownership, terminal: NonNullable<CallOutbox["terminal"]>): Promise<void> {
     await this.recordTerminal(ownership, terminal);
-    await this.flush(client, ownership);
-    await this.locked(ownership.callId, async () => {
-      const state = await this.load(ownership.callId);
-      if (!state) throw new Error("Missing call outbox");
-      state.terminal = state.terminal ?? terminal;
-      state.terminalOwnership = ownership;
-      state.readyToSettle = true;
-      await this.save(state);
-      const result = await client.request({ action: "complete", ...ownership, ...state.terminal });
+    await this.delivering(ownership.callId, async () => {
+      await this.flushPending(client, ownership);
+      const terminalEvidence = await this.locked(ownership.callId, async () => {
+        const state = await this.load(ownership.callId);
+        if (!state || state.pending.length) throw new Error("Call is not ready to settle");
+        state.terminal = state.terminal ?? terminal;
+        state.terminalOwnership = ownership;
+        state.readyToSettle = true;
+        await this.save(state);
+        return state.terminal;
+      });
+      const result = await client.request({ action: "complete", ...ownership, ...terminalEvidence });
       if (result.status !== "completed" && result.status !== "duplicate") throw new Error("Call settlement was not persisted");
-      await unlink(this.path(ownership.callId));
+      await this.locked(ownership.callId, () => unlink(this.path(ownership.callId)));
     });
   }
   async recordTerminal(ownership: Ownership, terminal: NonNullable<CallOutbox["terminal"]>): Promise<void> {
