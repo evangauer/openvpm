@@ -377,7 +377,7 @@ export async function GET(request: Request) {
               ),
             }),
         );
-        if (providerResult.status === "superseded") {
+        if (providerResult.status === "superseded" || providerResult.status === "stopped") {
           return { result: "superseded" };
         }
         if (providerResult.status === "held") {

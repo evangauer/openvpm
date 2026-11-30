@@ -721,8 +721,49 @@ async function cancelledClaimNeverSends(f: ReminderFixture, databaseUrl: string)
   const emailClaim = (await claimOnce(f, emailAppointment, { channel: "email", source: "automated" }))!;
   await f.ownerDb.update(schema.appointments).set({ status: "cancelled" }).where(eq(schema.appointments.id, emailAppointment.id));
   const emailProvider = vi.fn(async () => ({ success: true, outcome: "accepted" as const, id: "should-not-send" }));
-  await expect(fencedSend(f, emailClaim, emailProvider, emailAppointment)).resolves.toEqual({ status: "superseded" });
+  await expect(fencedSend(f, emailClaim, emailProvider, emailAppointment)).resolves.toEqual({ status: "stopped" });
   expect(emailProvider).not.toHaveBeenCalled();
+  expect(await reminderRow(f, emailAppointment)).toMatchObject({
+    status: "failed",
+    reminderOutcome: "automated_failure",
+  });
+
+  // A definite stop remains retryable even after the original provider key's
+  // reuse window, because that provider was never called.
+  await f.ownerDb.update(schema.communications).set({
+    updatedAt: sql`now() - interval '25 hours'`,
+    reminderAttemptStartedAt: sql`now() - interval '25 hours'`,
+  }).where(eq(schema.communications.id, emailClaim.id));
+  await f.ownerDb.update(schema.appointments).set({ status: "confirmed" })
+    .where(eq(schema.appointments.id, emailAppointment.id));
+  const retry = await claimOnce(f, emailAppointment, { channel: "email", source: "automated" });
+  expect(retry).toMatchObject({ attempt: 2, redispatch: false });
+  await expect(fencedSend(f, retry!, emailProvider, emailAppointment))
+    .resolves.toMatchObject({ status: "called", result: { success: true } });
+  expect(emailProvider).toHaveBeenCalledTimes(1);
+  await record(f, retry!, "sent", "automated", { providerMessageId: "synthetic-retry-accepted" });
+
+  // Stopping a redispatch cannot prove the previous provider call failed.
+  const uncertainAppointment = newAppointment(14);
+  const original = (await claimOnce(f, uncertainAppointment, { channel: "email", source: "staff" }))!;
+  await record(f, original, "unknown", "staff");
+  const resumed = (await claimOnce(f, uncertainAppointment, { channel: "email", source: "staff" }))!;
+  expect(resumed).toMatchObject({ attempt: 1, redispatch: true });
+  await f.ownerDb.update(schema.appointments).set({ status: "cancelled" })
+    .where(eq(schema.appointments.id, uncertainAppointment.id));
+  const resumedProvider = vi.fn(async () => ({ success: true, outcome: "accepted" as const, id: "must-not-resend" }));
+  await expect(fencedSend(f, resumed, resumedProvider, uncertainAppointment))
+    .resolves.toEqual({ status: "stopped" });
+  expect(resumedProvider).not.toHaveBeenCalled();
+  expect(await reminderRow(f, uncertainAppointment)).toEqual({
+    status: "pending", reminderAttempt: 1, reminderOutcome: "outcome_unknown",
+  });
+  await f.ownerDb.update(schema.appointments).set({ status: "confirmed" })
+    .where(eq(schema.appointments.id, uncertainAppointment.id));
+  const resumedAgain = (await claimOnce(f, uncertainAppointment, { channel: "email", source: "staff" }))!;
+  expect(resumedAgain).toMatchObject({ attempt: 1, redispatch: true });
+  expect(appointmentReminderEmailIdempotencyKey(uncertainAppointment, resumedAgain.attempt))
+    .toBe(appointmentReminderEmailIdempotencyKey(uncertainAppointment, original.attempt));
 
   const smsAppointment = newAppointment(13);
   const smsClaim = (await claimOnce(f, smsAppointment, { channel: "sms", source: "automated" }))!;

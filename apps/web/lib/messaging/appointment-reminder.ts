@@ -637,6 +637,20 @@ export async function lockAppointmentReminderClaimForSend(
     channel: "sms" | "email";
   },
 ): Promise<boolean> {
+  return (await lockAppointmentReminderSendState(db, options)).status === "eligible";
+}
+
+async function lockAppointmentReminderSendState(
+  db: Pick<Database, "select">,
+  options: {
+    practiceId: string;
+    claim: Pick<AppointmentReminderClaim, "id" | "claimToken">;
+    channel: "sms" | "email";
+  },
+): Promise<
+  | { status: "superseded" | "eligible" }
+  | { status: "ineligible"; source: "staff" | "automated" }
+> {
   const [row] = await db
     .select({
       id: communications.id,
@@ -658,15 +672,20 @@ export async function lockAppointmentReminderClaimForSend(
     )
     .limit(1)
     .for("update");
-  if (!row?.clientId) return false;
+  if (!row) return { status: "superseded" };
+  const source = row.subject === AUTOMATED_APPOINTMENT_REMINDER_SUBJECT
+    ? "automated" as const
+    : "staff" as const;
+  const ineligible = { status: "ineligible" as const, source };
+  if (!row.clientId) return ineligible;
   const identity =
     /^reminder:appointment:([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}):(.+)$/i.exec(
       row.dedupeKey ?? "",
     );
-  if (!identity) return false;
+  if (!identity) return ineligible;
   const startTime = new Date(identity[2]!);
-  if (!Number.isFinite(startTime.getTime())) return false;
-  const automated = row.subject === AUTOMATED_APPOINTMENT_REMINDER_SUBJECT;
+  if (!Number.isFinite(startTime.getTime())) return ineligible;
+  const automated = source === "automated";
   const now = new Date();
   const [appointment] = await db
     .select({ id: appointments.id })
@@ -714,7 +733,7 @@ export async function lockAppointmentReminderClaimForSend(
     )
     .limit(1)
     .for("share", { of: appointments });
-  return Boolean(appointment);
+  return appointment ? { status: "eligible" } : ineligible;
 }
 
 type ReminderEmailProviderResult = {
@@ -748,6 +767,7 @@ export async function sendClaimedAppointmentReminderEmail(
 ): Promise<
   | { status: "held" }
   | { status: "superseded" }
+  | { status: "stopped" }
   | { status: "called"; result: ReminderEmailProviderResult }
 > {
   let providerCalled = false;
@@ -759,14 +779,29 @@ export async function sendClaimedAppointmentReminderEmail(
       ) {
         return { status: "held" as const };
       }
-      if (
-        !(await lockAppointmentReminderClaimForSend(tx, {
+      const state = await lockAppointmentReminderSendState(tx, {
+        practiceId: options.practiceId,
+        claim: options.claim,
+        channel: "email",
+      });
+      if (state.status === "superseded") {
+        return { status: "superseded" as const };
+      }
+      if (state.status === "ineligible") {
+        // We still own this claim, and this call never reached the provider.
+        // A resumed attempt may have been delivered earlier; the outcome
+        // recorder preserves that uncertainty and its original retry key.
+        await recordAppointmentReminderOutcome(tx, {
           practiceId: options.practiceId,
           claim: options.claim,
           channel: "email",
-        }))
-      ) {
-        return { status: "superseded" as const };
+          result: "failed",
+          source: state.source,
+          content: options.claim.redispatch
+            ? "Appointment reminder delivery unknown: this retry was stopped because the appointment is no longer eligible. An earlier attempt may have been delivered."
+            : "Appointment reminder not sent: the appointment is no longer eligible.",
+        });
+        return { status: "stopped" as const };
       }
       providerCalled = true;
       try {
