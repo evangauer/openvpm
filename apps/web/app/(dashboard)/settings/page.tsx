@@ -1990,7 +1990,7 @@ function PlanGrid({
       label: string;
       noun: { one: string; other: string };
       includedPerLocation: number;
-      overagePriceUsd: number;
+      overagePriceUsd: number | null;
     }> | null;
     selfServe: boolean;
     purchasable: boolean;
@@ -2050,8 +2050,10 @@ function PlanGrid({
               {p.usage?.map((usage) => (
                 <li key={usage.unit}>
                   {usage.includedPerLocation.toLocaleString()}{" "}
-                  {usage.noun.other} per location each month, then $
-                  {usage.overagePriceUsd.toFixed(2)} per {usage.noun.one}
+                  {usage.noun.other} per location each month
+                  {usage.overagePriceUsd === null
+                    ? ""
+                    : `, then $${usage.overagePriceUsd.toFixed(2)} per ${usage.noun.one}`}
                 </li>
               ))}
               {p.features.length > 0 ? (

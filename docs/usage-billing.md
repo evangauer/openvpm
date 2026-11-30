@@ -197,7 +197,11 @@ and texts (`STRIPE_PRICE_AI_OVERAGE`, `STRIPE_PRICE_SMS_OVERAGE`, meters
    they fall in and carry no overage), and marks Scribe recordings already
    metered as 10-minute runs so they are not billed again by minute.
 2. Deploy. From now on usage and overage are recorded; nothing is sent to the
-   old meters. Until the new prices are set, overage stays queued.
+   old meters. Until a clinic's subscription carries the new prices, usage
+   above its allowance is never charged, so the app says nothing about
+   overage to that clinic: Plan & Billing shows usage against the allowance
+   without overage figures or prices, and no allowance warning banner or
+   email is sent. Trial limits and their warnings apply from this step.
 3. Create the meters and prices above and set the three
    `STRIPE_PRICE_*_OVERAGE` variables (and the `STRIPE_OPENVPM_` ones if used).
 4. Within an hour, `/api/cron/usage-reconcile` attaches the new overage items
