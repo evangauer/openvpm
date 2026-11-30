@@ -1930,6 +1930,7 @@ function planCareReminderImport(
     notes: string | null;
     externalSource: string | null;
     externalId: string | null;
+    importFingerprint?: string | null;
   }>,
 ): {
   rows: CareReminderImportRow[];
@@ -1944,7 +1945,7 @@ function planCareReminderImport(
       .filter((reminder) => reminder.externalSource && reminder.externalId)
       .map((reminder) => [
         externalIdentityKey(reminder.externalSource!, reminder.externalId!),
-        careReminderPayloadSignature(reminder),
+        { payload: careReminderPayloadSignature(reminder), importFingerprint: reminder.importFingerprint },
       ]),
   );
   const rows: CareReminderImportRow[] = [];
@@ -2006,9 +2007,12 @@ function planCareReminderImport(
       notes: record.notes,
     });
     const sourceIdentity = externalIdentityKey(source, externalReminderId);
+    const fingerprint = migrationImportFingerprint("care_reminders", [source, externalReminderId, payload]);
     const existingPayload = existingBySourceId.get(sourceIdentity);
     if (existingPayload) {
-      if (existingPayload === payload) {
+      // Editing a clinic task must not make an identical original import look
+      // like changed source data. Preserve the original payload fingerprint.
+      if (existingPayload.importFingerprint === fingerprint || (!existingPayload.importFingerprint && existingPayload.payload === payload)) {
         duplicates++;
         reviewedDispositions.push(
           reviewedDisposition(index, "care_reminder", "duplicate"),
@@ -2025,7 +2029,7 @@ function planCareReminderImport(
       return;
     }
 
-    existingBySourceId.set(sourceIdentity, payload);
+    existingBySourceId.set(sourceIdentity, { payload, importFingerprint: fingerprint });
     reviewedDispositions.push(
       reviewedDisposition(index, "care_reminder", "insert"),
     );
@@ -2040,11 +2044,7 @@ function planCareReminderImport(
       completedBy: null,
       externalSource: source,
       externalId: externalReminderId,
-      importFingerprint: migrationImportFingerprint("care_reminders", [
-        source,
-        externalReminderId,
-        payload,
-      ]),
+      importFingerprint: fingerprint,
     });
   });
 
@@ -2076,6 +2076,7 @@ async function loadCareReminderCsvPlan(
       notes: careReminders.notes,
       externalSource: careReminders.externalSource,
       externalId: careReminders.externalId,
+      importFingerprint: careReminders.importFingerprint,
     })
     .from(careReminders)
     .where(

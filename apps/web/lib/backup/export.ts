@@ -603,6 +603,7 @@ const RESTORE_REFERENCE_RULES: RestoreReferenceRule[] = [
   optionalRef("careReminders", "createdBy", "users"),
   optionalRef("careReminders", "completedBy", "users"),
   optionalRef("careReminders", "dismissedBy", "users"),
+  optionalRef("careReminders", "assignedTo", "users"),
   requiredRef("labResults", "patientId", "patients"),
   optionalRef("labResults", "appointmentId", "appointments"),
   optionalRef("labResults", "orderedBy", "users"),
@@ -1390,6 +1391,11 @@ export function validatePracticeExportRestore(data: unknown): {
         `${label} must have a complete and mutually exclusive open, completed, or dismissed state.`,
       );
     }
+    if (typeof row.dueDate !== "string" || !isValidCalendarDate(row.dueDate)) pushError(`${label}.dueDate must be a valid calendar date.`);
+    if (row.assignedTo === "") pushError(`${label}.assignedTo must be a staff id or null.`);
+    if (row.snoozedUntil != null && (!isValidCalendarDate(row.snoozedUntil) || row.status !== "open")) {
+      pushError(`${label}.snoozedUntil requires an open reminder and a valid calendar date.`);
+    }
   });
 
   rowsFor(data, "vaccinationRecords").forEach((row, index) => {
@@ -1423,6 +1429,17 @@ export function validatePracticeExportRestore(data: unknown): {
     );
   const backupPracticeId = isRecord(data) ? data.practiceId : undefined;
   const userRows = rowsById("users");
+  const reminderPatientRows = rowsById("patients");
+  rowsFor(data, "careReminders").forEach((row, index) => {
+    const label = `careReminders[${rowLabel(row, index)}]`;
+    if (row.practiceId !== backupPracticeId) pushError(`${label}.practiceId must match the backup practiceId.`);
+    const patient = typeof row.patientId === "string" ? reminderPatientRows.get(row.patientId) : undefined;
+    if (patient && patient.practiceId !== row.practiceId) pushError(`${label}.patientId must belong to the same practice.`);
+    for (const field of ["createdBy", "completedBy", "dismissedBy", "assignedTo"]) {
+      const actor = typeof row[field] === "string" ? userRows.get(row[field] as string) : undefined;
+      if (actor && actor.practiceId !== row.practiceId) pushError(`${label}.${field} must belong to the same practice.`);
+    }
+  });
   const locationRows = rowsById("locations");
   const activePrimaryLocations = rowsFor(data, "locations").filter(
     (row) => row.deletedAt == null && row.isPrimary === true,
@@ -3376,6 +3393,8 @@ export async function exportPracticeData(
   );
   const referencedPatientIds = new Set(
     [
+      ...allCareReminderRows.map(row=>row.patientId),
+      ...allCommunicationRows.map(row=>row.careReminderDelivery?.patientId),
       ...estimateRevisionRows.map(row=>row.patientId),
       ...bookingIntakeRows.map(row=>row.patientId),
       ...ownerRequestRows.map(row=>row.patientId),

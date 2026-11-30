@@ -19,6 +19,12 @@ import {
 } from "lucide-react";
 import { toast } from "sonner";
 import { trpc } from "@/lib/trpc";
+import { browserUuid } from "@/lib/browser-uuid";
+import {
+  ReminderTaskEditor,
+  type EditableReminder,
+} from "@/components/care-reminders/task-editor";
+import { useUnsavedChangesGuard } from "@/lib/use-unsaved-changes-guard";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
@@ -26,7 +32,7 @@ import { EmptyState } from "@/components/common/empty-state";
 import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
 
-type ReminderStatusFilter = "open" | "completed" | "dismissed";
+type ReminderStatusFilter = "open" | "completed" | "dismissed" | "snoozed";
 type ReminderDueFilter = "all" | "overdue" | "upcoming";
 type OutreachChannel = "email" | "sms";
 const MAX_DISMISS_SELECTION = 100;
@@ -62,6 +68,11 @@ export default function CareRemindersPage() {
   const utils = trpc.useUtils();
   const [status, setStatus] = useState<ReminderStatusFilter>("open");
   const [due, setDue] = useState<ReminderDueFilter>("all");
+  const [editor, setEditor] = useState<{
+    item: EditableReminder;
+    mode: "edit" | "snooze";
+  } | null>(null);
+  const [previewStale, setPreviewStale] = useState(false);
   const [showCreate, setShowCreate] = useState(false);
   const [patientQuery, setPatientQuery] = useState("");
   const [selectedPatient, setSelectedPatient] = useState<{
@@ -81,7 +92,23 @@ export default function CareRemindersPage() {
   const [outreachChannel, setOutreachChannel] =
     useState<OutreachChannel>("email");
   const outreachRequestId = useRef<string | null>(null);
+  const outreachPanel = useRef<HTMLDivElement>(null);
   const query = trpc.careReminders.list.useQuery({ status, due, limit: 1000 });
+  const preview = trpc.careReminders.previewOutreach.useQuery(
+    {
+      reminderId:
+        outreachTarget?.reminderId ?? "00000000-0000-0000-0000-000000000000",
+      channel: outreachChannel,
+    },
+    { enabled: Boolean(outreachTarget), staleTime: 0, retry: false },
+  );
+  const resume = trpc.careReminders.snooze.useMutation({
+    onSuccess: async () => {
+      await utils.careReminders.list.invalidate();
+      toast.success("Reminder resumed");
+    },
+    onError: (error) => toast.error(error.message),
+  });
   const patientSearch = trpc.patients.search.useQuery(
     { query: patientQuery, status: "active" },
     {
@@ -113,15 +140,27 @@ export default function CareRemindersPage() {
     onError: (error) => toast.error(error.message),
   });
   const sendOutreach = trpc.careReminders.sendOutreach.useMutation({
-    onSuccess: (_, variables) => {
+    onSuccess: (result, variables) => {
+      if (!result.success) {
+        if (result.outcome === "definite_failure")
+          outreachRequestId.current = null;
+        setPreviewStale(true);
+        toast.error(result.error);
+        void utils.communications.listConversations.invalidate();
+        return;
+      }
       outreachRequestId.current = null;
       setOutreachTarget(null);
       toast.success(
-        `Care reminder sent by ${variables.channel === "sms" ? "text" : "email"} and recorded in the inbox`,
+        result.recordedOnly
+          ? "Care reminder recorded locally. No email was delivered."
+          : `Care reminder accepted for ${variables.channel === "sms" ? "text" : "email"} delivery and recorded in the inbox`,
       );
       utils.communications.listConversations.invalidate();
     },
     onError: (error) => {
+      setPreviewStale(true);
+      void utils.careReminders.list.invalidate();
       if (
         error.data?.code === "BAD_REQUEST" ||
         error.data?.code === "PRECONDITION_FAILED" ||
@@ -149,11 +188,40 @@ export default function CareRemindersPage() {
     onError: (error) => toast.error(error.message),
   });
 
+  const createDirty =
+    showCreate &&
+    Boolean(title.trim() || notes.trim() || dueDate || selectedPatient);
+  useUnsavedChangesGuard(
+    createDirty || create.isPending,
+    "Discard the unsaved reminder?",
+  );
+  function closeCreate() {
+    if (
+      !create.isPending &&
+      (!createDirty || window.confirm("Discard the unsaved reminder?"))
+    ) {
+      setShowCreate(false);
+      setTitle("");
+      setNotes("");
+      setDueDate("");
+      setSelectedPatient(null);
+      setPatientQuery("");
+    }
+  }
+  function closeEditor() {
+    setEditor(null);
+    void query.refetch();
+  }
   useEffect(() => {
     setSelectedIds(new Set());
     setShowDismiss(false);
     setDismissalReason("");
   }, [status, due]);
+  useEffect(() => {
+    if (!outreachTarget) return;
+    outreachPanel.current?.scrollIntoView({ block: "start" });
+    outreachPanel.current?.focus({ preventScroll: true });
+  }, [outreachTarget]);
 
   if (query.isLoading) {
     return (
@@ -163,7 +231,7 @@ export default function CareRemindersPage() {
     );
   }
 
-  if (query.error || !query.data) {
+  if (!query.data) {
     return (
       <EmptyState
         icon={AlertTriangle}
@@ -178,27 +246,30 @@ export default function CareRemindersPage() {
 
   const { counts, items, today } = query.data;
   const selectedItems = items.filter((item) => selectedIds.has(item.id));
-  const canSendOutreach =
-    Boolean(outreachTarget) &&
-    (outreachChannel === "email"
-      ? Boolean(outreachTarget?.clientEmail)
-      : Boolean(
-          outreachTarget?.clientPhone && outreachTarget.clientSmsConsent,
-        )) &&
-    !sendOutreach.isPending;
-  const outreachSubject = outreachTarget
-    ? `Care Reminder for ${outreachTarget.patientName}`
-    : "";
-  const outreachContent = outreachTarget
-    ? `Hello ${outreachTarget.clientName},\n\nThis is a reminder from our veterinary team about ${outreachTarget.patientName}: ${outreachTarget.title}. The reminder date is ${displayDate(outreachTarget.dueDate)}. Please contact us if you have questions or would like to schedule.`
-    : "";
+  const canSendOutreach = Boolean(
+    outreachTarget &&
+    preview.data?.eligible &&
+    !preview.isFetching &&
+    !preview.error &&
+    !previewStale &&
+    !sendOutreach.isPending,
+  );
+  const outreachSubject = preview.data?.subject ?? "";
+  const outreachContent = preview.data?.content ?? "";
 
-  function openOutreach(item: (typeof items)[number]) {
-    const channel: OutreachChannel = item.clientEmail
-      ? "email"
-      : item.clientSmsConsent && item.clientPhone
-        ? "sms"
-        : "email";
+  function openOutreach(
+    item: (typeof items)[number],
+    requestedChannel?: OutreachChannel,
+  ) {
+    if (sendOutreach.isPending) return;
+    setPreviewStale(false);
+    const channel: OutreachChannel =
+      requestedChannel ??
+      (item.clientEmail
+        ? "email"
+        : item.clientSmsConsent && item.clientPhone
+          ? "sms"
+          : "email");
     setOutreachTarget({
       reminderId: item.id,
       clientName: item.clientName,
@@ -214,7 +285,15 @@ export default function CareRemindersPage() {
   }
 
   return (
-    <div className="space-y-6">
+    <div className="space-y-6 [&_button]:min-h-11">
+      {query.error ? (
+        <p role="alert" className="text-sm text-destructive">
+          Could not refresh reminders. Your open form is preserved.{" "}
+          <Button variant="outline" onClick={() => void query.refetch()}>
+            Retry
+          </Button>
+        </p>
+      ) : null}
       <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
         <div>
           <h2 className="font-heading text-xl font-semibold">Care reminders</h2>
@@ -232,12 +311,26 @@ export default function CareRemindersPage() {
             <Link href="/schedule">Appointment reminders</Link>
           </Button>
           {manageable ? (
-            <Button className="gap-2" onClick={() => setShowCreate(true)}>
+            <Button
+              disabled={Boolean(editor) || create.isPending}
+              className="gap-2"
+              onClick={() => setShowCreate(true)}
+            >
               <Plus className="h-4 w-4" /> Add reminder
             </Button>
           ) : null}
         </div>
       </div>
+
+      {editor ? (
+        <ReminderTaskEditor
+          key={`${editor.item.id}:${editor.mode}`}
+          item={editor.item}
+          mode={editor.mode}
+          today={today}
+          onClose={closeEditor}
+        />
+      ) : null}
 
       {showCreate ? (
         <Card>
@@ -252,15 +345,17 @@ export default function CareRemindersPage() {
             <Button
               variant="ghost"
               size="icon"
+              className="h-11 w-11 shrink-0"
               aria-label="Close reminder form"
-              onClick={() => setShowCreate(false)}
+              disabled={create.isPending}
+              onClick={closeCreate}
             >
               <X className="h-4 w-4" />
             </Button>
           </CardHeader>
           <CardContent>
             <form
-              className="grid gap-4 md:grid-cols-2"
+              className="space-y-4"
               onSubmit={(event) => {
                 event.preventDefault();
                 if (!selectedPatient || !title.trim() || !dueDate) return;
@@ -272,152 +367,173 @@ export default function CareRemindersPage() {
                 });
               }}
             >
-              <div className="space-y-2 md:col-span-2">
-                <label
-                  className="text-sm font-medium"
-                  htmlFor="care-reminder-patient"
-                >
-                  Patient
-                </label>
-                {selectedPatient ? (
-                  <div className="flex items-center justify-between rounded-md border border-border px-3 py-2">
-                    <div>
-                      <p className="text-sm font-medium">
-                        {selectedPatient.name}
-                      </p>
-                      <p className="text-xs text-muted-foreground">
-                        {selectedPatient.clientName}
-                      </p>
-                    </div>
-                    <Button
-                      type="button"
-                      size="sm"
-                      variant="ghost"
-                      onClick={() => {
-                        setSelectedPatient(null);
-                        setPatientQuery("");
-                      }}
-                    >
-                      Change
-                    </Button>
-                  </div>
-                ) : (
-                  <>
-                    <Input
-                      id="care-reminder-patient"
-                      value={patientQuery}
-                      onChange={(event) => setPatientQuery(event.target.value)}
-                      placeholder="Search active patients or owners"
-                      autoComplete="off"
-                    />
-                    {patientSearch.isFetching ? (
-                      <p className="text-xs text-muted-foreground">
-                        Searching...
-                      </p>
-                    ) : null}
-                    {patientSearch.data?.length ? (
-                      <div className="max-h-44 overflow-y-auto rounded-md border border-border">
-                        {patientSearch.data.map((patient) => (
-                          <button
-                            key={patient.id}
-                            type="button"
-                            className="block w-full border-b border-border px-3 py-2 text-left last:border-0 hover:bg-accent"
-                            onClick={() =>
-                              setSelectedPatient({
-                                id: patient.id,
-                                name: patient.name,
-                                clientName:
-                                  [
-                                    patient.clientFirstName,
-                                    patient.clientLastName,
-                                  ]
-                                    .filter(Boolean)
-                                    .join(" ") || "Client",
-                              })
-                            }
-                          >
-                            <span className="text-sm font-medium">
-                              {patient.name}
-                            </span>
-                            <span className="ml-2 text-xs text-muted-foreground">
-                              {[patient.clientFirstName, patient.clientLastName]
-                                .filter(Boolean)
-                                .join(" ")}
-                            </span>
-                          </button>
-                        ))}
+              <fieldset
+                disabled={create.isPending}
+                className="grid min-w-0 gap-4 md:grid-cols-2"
+              >
+                <div className="space-y-2 md:col-span-2">
+                  <label
+                    className="text-sm font-medium"
+                    htmlFor="care-reminder-patient"
+                  >
+                    Patient
+                  </label>
+                  {selectedPatient ? (
+                    <div className="flex items-center justify-between rounded-md border border-border px-3 py-2">
+                      <div>
+                        <p className="text-sm font-medium">
+                          {selectedPatient.name}
+                        </p>
+                        <p className="text-xs text-muted-foreground">
+                          {selectedPatient.clientName}
+                        </p>
                       </div>
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="ghost"
+                        onClick={() => {
+                          if (
+                            (title.trim() || notes.trim()) &&
+                            !window.confirm(
+                              "Clear this reminder draft and choose a different patient?",
+                            )
+                          )
+                            return;
+                          setTitle("");
+                          setNotes("");
+                          setDueDate("");
+                          setSelectedPatient(null);
+                          setPatientQuery("");
+                        }}
+                      >
+                        Change
+                      </Button>
+                    </div>
+                  ) : (
+                    <>
+                      <Input
+                        id="care-reminder-patient"
+                        value={patientQuery}
+                        onChange={(event) =>
+                          setPatientQuery(event.target.value)
+                        }
+                        placeholder="Search active patients or owners"
+                        autoComplete="off"
+                      />
+                      {patientSearch.isFetching ? (
+                        <p className="text-xs text-muted-foreground">
+                          Searching...
+                        </p>
+                      ) : null}
+                      {patientSearch.data?.length ? (
+                        <div className="max-h-44 overflow-y-auto rounded-md border border-border">
+                          {patientSearch.data.map((patient) => (
+                            <button
+                              key={patient.id}
+                              type="button"
+                              className="block w-full border-b border-border px-3 py-2 text-left last:border-0 hover:bg-accent"
+                              onClick={() =>
+                                setSelectedPatient({
+                                  id: patient.id,
+                                  name: patient.name,
+                                  clientName:
+                                    [
+                                      patient.clientFirstName,
+                                      patient.clientLastName,
+                                    ]
+                                      .filter(Boolean)
+                                      .join(" ") || "Client",
+                                })
+                              }
+                            >
+                              <span className="text-sm font-medium">
+                                {patient.name}
+                              </span>{" "}
+                              <span className="ml-2 text-xs text-muted-foreground">
+                                {[
+                                  patient.clientFirstName,
+                                  patient.clientLastName,
+                                ]
+                                  .filter(Boolean)
+                                  .join(" ")}
+                              </span>
+                            </button>
+                          ))}
+                        </div>
+                      ) : null}
+                    </>
+                  )}
+                </div>
+                <div className="space-y-2">
+                  <label
+                    className="text-sm font-medium"
+                    htmlFor="care-reminder-title"
+                  >
+                    Reminder
+                  </label>
+                  <Input
+                    id="care-reminder-title"
+                    value={title}
+                    onChange={(event) => setTitle(event.target.value)}
+                    maxLength={255}
+                    required
+                  />
+                </div>
+                <div className="space-y-2">
+                  <label
+                    className="text-sm font-medium"
+                    htmlFor="care-reminder-date"
+                  >
+                    Due date
+                  </label>
+                  <Input
+                    id="care-reminder-date"
+                    type="date"
+                    value={dueDate}
+                    onChange={(event) => setDueDate(event.target.value)}
+                    required
+                  />
+                </div>
+                <div className="space-y-2 md:col-span-2">
+                  <label
+                    className="text-sm font-medium"
+                    htmlFor="care-reminder-notes"
+                  >
+                    Notes (optional)
+                  </label>
+                  <Textarea
+                    id="care-reminder-notes"
+                    value={notes}
+                    onChange={(event) => setNotes(event.target.value)}
+                    maxLength={4000}
+                  />
+                </div>
+                <div className="flex justify-end gap-2 md:col-span-2">
+                  <Button
+                    type="button"
+                    variant="outline"
+                    disabled={create.isPending}
+                    onClick={closeCreate}
+                  >
+                    Cancel
+                  </Button>
+                  <Button
+                    type="submit"
+                    disabled={
+                      !selectedPatient ||
+                      !title.trim() ||
+                      !dueDate ||
+                      create.isPending
+                    }
+                  >
+                    {create.isPending ? (
+                      <Loader2 className="mr-2 h-4 w-4 animate-spin" />
                     ) : null}
-                  </>
-                )}
-              </div>
-              <div className="space-y-2">
-                <label
-                  className="text-sm font-medium"
-                  htmlFor="care-reminder-title"
-                >
-                  Reminder
-                </label>
-                <Input
-                  id="care-reminder-title"
-                  value={title}
-                  onChange={(event) => setTitle(event.target.value)}
-                  maxLength={255}
-                  required
-                />
-              </div>
-              <div className="space-y-2">
-                <label
-                  className="text-sm font-medium"
-                  htmlFor="care-reminder-date"
-                >
-                  Due date
-                </label>
-                <Input
-                  id="care-reminder-date"
-                  type="date"
-                  value={dueDate}
-                  onChange={(event) => setDueDate(event.target.value)}
-                  required
-                />
-              </div>
-              <div className="space-y-2 md:col-span-2">
-                <label
-                  className="text-sm font-medium"
-                  htmlFor="care-reminder-notes"
-                >
-                  Notes (optional)
-                </label>
-                <Textarea
-                  id="care-reminder-notes"
-                  value={notes}
-                  onChange={(event) => setNotes(event.target.value)}
-                  maxLength={4000}
-                />
-              </div>
-              <div className="flex justify-end gap-2 md:col-span-2">
-                <Button
-                  type="button"
-                  variant="outline"
-                  onClick={() => setShowCreate(false)}
-                >
-                  Cancel
-                </Button>
-                <Button
-                  type="submit"
-                  disabled={
-                    !selectedPatient ||
-                    !title.trim() ||
-                    !dueDate ||
-                    create.isPending
-                  }
-                >
-                  {create.isPending ? (
-                    <Loader2 className="mr-2 h-4 w-4 animate-spin" />
-                  ) : null}
-                  Save reminder
-                </Button>
-              </div>
+                    Save reminder
+                  </Button>
+                </div>
+              </fieldset>
             </form>
           </CardContent>
         </Card>
@@ -436,6 +552,7 @@ export default function CareRemindersPage() {
             <Button
               variant="ghost"
               size="icon"
+              className="h-11 w-11 shrink-0"
               aria-label="Close dismissal form"
               onClick={() => setShowDismiss(false)}
             >
@@ -498,10 +615,12 @@ export default function CareRemindersPage() {
       ) : null}
 
       {outreachTarget ? (
-        <Card>
+        <Card ref={outreachPanel} tabIndex={-1} aria-label="Reminder outreach">
           <CardHeader className="flex-row items-start justify-between space-y-0">
             <div>
-              <CardTitle>Contact {outreachTarget.clientName}</CardTitle>
+              <CardTitle>
+                Contact {preview.data?.clientName ?? outreachTarget.clientName}
+              </CardTitle>
               <p className="mt-1 text-sm text-muted-foreground">
                 Sending is deliberate and separate from completing the internal
                 reminder. Email suppression, SMS consent, sender, and quiet-hour
@@ -511,7 +630,9 @@ export default function CareRemindersPage() {
             <Button
               variant="ghost"
               size="icon"
+              className="h-11 w-11 shrink-0"
               aria-label="Close outreach composer"
+              disabled={sendOutreach.isPending}
               onClick={() => {
                 outreachRequestId.current = null;
                 setOutreachTarget(null);
@@ -525,92 +646,139 @@ export default function CareRemindersPage() {
               className="space-y-4"
               onSubmit={(event) => {
                 event.preventDefault();
-                if (!canSendOutreach) return;
-                outreachRequestId.current ??= crypto.randomUUID();
+                if (!canSendOutreach || !preview.data) return;
+                outreachRequestId.current ??= browserUuid();
                 sendOutreach.mutate({
                   reminderId: outreachTarget.reminderId,
                   channel: outreachChannel,
                   requestId: outreachRequestId.current,
+                  previewFingerprint: preview.data.fingerprint,
                 });
               }}
             >
-              <div className="flex flex-wrap gap-2">
-                <Button
-                  type="button"
-                  size="sm"
-                  variant={outreachChannel === "email" ? "default" : "outline"}
-                  disabled={!outreachTarget.clientEmail}
-                  onClick={() => {
-                    outreachRequestId.current = null;
-                    setOutreachChannel("email");
-                  }}
-                >
-                  <Mail className="mr-2 h-4 w-4" />
-                  Email
-                </Button>
-                <Button
-                  type="button"
-                  size="sm"
-                  variant={outreachChannel === "sms" ? "default" : "outline"}
-                  disabled={
-                    !outreachTarget.clientPhone ||
-                    !outreachTarget.clientSmsConsent
-                  }
-                  onClick={() => {
-                    outreachRequestId.current = null;
-                    setOutreachChannel("sms");
-                  }}
-                >
-                  <MessageSquare className="mr-2 h-4 w-4" />
-                  Text
-                </Button>
-              </div>
-              {!outreachTarget.clientEmail &&
-              (!outreachTarget.clientPhone ||
-                !outreachTarget.clientSmsConsent) ? (
-                <p className="rounded-md border border-destructive/30 bg-destructive/10 p-3 text-sm text-destructive">
-                  This client has no deliverable email and no SMS-consented
-                  phone number. Update the client record before sending
-                  outreach.
-                </p>
-              ) : null}
-              {outreachChannel === "email" ? (
-                <div className="space-y-2 text-sm font-medium">
-                  <p>Subject</p>
-                  <div className="rounded-md border border-border bg-muted/30 px-3 py-2 font-normal">
-                    {outreachSubject}
+              <fieldset
+                disabled={sendOutreach.isPending}
+                className="min-w-0 space-y-4"
+              >
+                <div className="flex flex-wrap gap-2">
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant={
+                      outreachChannel === "email" ? "default" : "outline"
+                    }
+                    aria-pressed={outreachChannel === "email"}
+                    onClick={() => {
+                      outreachRequestId.current = null;
+                      setPreviewStale(false);
+                      setOutreachChannel("email");
+                    }}
+                  >
+                    <Mail className="mr-2 h-4 w-4" />
+                    Email
+                  </Button>
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant={outreachChannel === "sms" ? "default" : "outline"}
+                    aria-pressed={outreachChannel === "sms"}
+                    onClick={() => {
+                      outreachRequestId.current = null;
+                      setPreviewStale(false);
+                      setOutreachChannel("sms");
+                    }}
+                  >
+                    <MessageSquare className="mr-2 h-4 w-4" />
+                    Text
+                  </Button>
+                </div>
+                {preview.isFetching ? (
+                  <p role="status" className="text-sm">
+                    Checking current reminder and delivery eligibility…
+                  </p>
+                ) : null}
+                {preview.error || previewStale ? (
+                  <div role="alert" className="space-y-2 text-sm">
+                    <p>
+                      {preview.error?.message ??
+                        "Review a fresh preview before sending."}
+                    </p>
+                    <Button
+                      type="button"
+                      variant="outline"
+                      onClick={async () => {
+                        const result = await preview.refetch();
+                        if (result.data && !result.error) {
+                          setPreviewStale(false);
+                        }
+                      }}
+                    >
+                      Refresh preview
+                    </Button>
                   </div>
+                ) : null}
+                {preview.data?.reason ? (
+                  <p
+                    role="status"
+                    className="rounded-md border border-border bg-muted p-3 text-sm"
+                  >
+                    {preview.data.reason}
+                  </p>
+                ) : null}
+                {preview.data ? (
+                  <p className="break-words text-sm">
+                    {preview.data.patientName} · {preview.data.clientName}
+                    <br />
+                    To: {preview.data.recipient ?? "No contact address"}
+                  </p>
+                ) : null}
+                {outreachChannel === "email" ? (
+                  <div className="space-y-2 text-sm font-medium">
+                    <p>Subject</p>
+                    <div className="rounded-md border border-border bg-muted/30 px-3 py-2 font-normal">
+                      {outreachSubject}
+                    </div>
+                  </div>
+                ) : null}
+                <div className="space-y-2 text-sm font-medium">
+                  <p>Template preview</p>
+                  <div className="min-h-36 whitespace-pre-wrap rounded-md border border-border bg-muted/30 px-3 py-2 font-normal">
+                    {outreachContent}
+                  </div>
+                  {outreachChannel === "email" && preview.data ? (
+                    <p className="text-xs font-normal text-muted-foreground">
+                      Clinic header and footer: {preview.data.practiceName}
+                      {preview.data.practiceAddress
+                        ? ` · ${preview.data.practiceAddress}`
+                        : ""}
+                    </p>
+                  ) : null}
+                  <p className="text-xs font-normal text-muted-foreground">
+                    Reminder wording is generated server-side and cannot be
+                    changed into free-form external email.
+                  </p>
                 </div>
-              ) : null}
-              <div className="space-y-2 text-sm font-medium">
-                <p>Template preview</p>
-                <div className="min-h-36 whitespace-pre-wrap rounded-md border border-border bg-muted/30 px-3 py-2 font-normal">
-                  {outreachContent}
+                <div className="flex justify-end">
+                  <Button type="submit" disabled={!canSendOutreach}>
+                    {sendOutreach.isPending ? (
+                      <Loader2 className="mr-2 h-4 w-4 animate-spin" />
+                    ) : (
+                      <Send className="mr-2 h-4 w-4" />
+                    )}
+                    Send {outreachChannel === "sms" ? "text" : "email"}
+                  </Button>
                 </div>
-                <p className="text-xs font-normal text-muted-foreground">
-                  Reminder wording is generated server-side and cannot be
-                  changed into free-form external email.
-                </p>
-              </div>
-              <div className="flex justify-end">
-                <Button type="submit" disabled={!canSendOutreach}>
-                  {sendOutreach.isPending ? (
-                    <Loader2 className="mr-2 h-4 w-4 animate-spin" />
-                  ) : (
-                    <Send className="mr-2 h-4 w-4" />
-                  )}
-                  Send {outreachChannel === "sms" ? "text" : "email"}
-                </Button>
-              </div>
+              </fieldset>
             </form>
           </CardContent>
         </Card>
       ) : null}
 
-      <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
+      <div className="grid grid-cols-2 gap-3 lg:grid-cols-5">
         <Metric label="Open" value={counts.open} icon={BellRing} />
         <Metric label="Due or overdue" value={counts.overdue} icon={Clock3} />
         <Metric label="Upcoming" value={counts.upcoming} icon={CheckCircle2} />
+        <Metric label="Snoozed" value={counts.snoozed} icon={Clock3} />
         <Metric label="Dismissed" value={counts.dismissed} icon={Trash2} />
       </div>
 
@@ -627,13 +795,31 @@ export default function CareRemindersPage() {
             <Button
               size="sm"
               variant={status === "open" ? "default" : "outline"}
+              aria-pressed={status === "open"}
+              className="min-h-11"
+              disabled={Boolean(editor)}
               onClick={() => setStatus("open")}
             >
               Open
             </Button>
             <Button
               size="sm"
+              className="min-h-11"
+              aria-pressed={status === "snoozed"}
+              variant={status === "snoozed" ? "default" : "outline"}
+              disabled={Boolean(editor)}
+              onClick={() => {
+                setStatus("snoozed");
+                setDue("all");
+              }}
+            >
+              Snoozed
+            </Button>
+            <Button
+              size="sm"
+              aria-pressed={status === "completed"}
               variant={status === "completed" ? "default" : "outline"}
+              disabled={Boolean(editor)}
               onClick={() => {
                 setStatus("completed");
                 setDue("all");
@@ -643,7 +829,9 @@ export default function CareRemindersPage() {
             </Button>
             <Button
               size="sm"
+              aria-pressed={status === "dismissed"}
               variant={status === "dismissed" ? "default" : "outline"}
+              disabled={Boolean(editor)}
               onClick={() => {
                 setStatus("dismissed");
                 setDue("all");
@@ -652,19 +840,26 @@ export default function CareRemindersPage() {
               Dismissed
             </Button>
             {status === "open" ? (
-              <>
+              <div
+                role="group"
+                aria-label="Due date filter"
+                className="flex w-full flex-wrap items-center gap-2"
+              >
+                <span className="text-sm text-muted-foreground">Due:</span>
                 {(["all", "overdue", "upcoming"] as const).map((value) => (
                   <Button
                     key={value}
                     size="sm"
+                    aria-pressed={due === value}
                     variant={due === value ? "secondary" : "ghost"}
+                    disabled={Boolean(editor)}
                     onClick={() => setDue(value)}
                     className="capitalize"
                   >
                     {value}
                   </Button>
                 ))}
-              </>
+              </div>
             ) : null}
           </div>
         </CardHeader>
@@ -697,14 +892,14 @@ export default function CareRemindersPage() {
                     : Trash2
               }
               title={
-                status === "open"
+                status === "open" || status === "snoozed"
                   ? "No reminders in this view"
                   : status === "completed"
                     ? "No completed reminders"
                     : "No dismissed reminders"
               }
               description={
-                status === "open"
+                status === "open" || status === "snoozed"
                   ? "Try another due-date filter, or add a reminder from a patient record."
                   : status === "completed"
                     ? "Completed care reminders will remain available here for review."
@@ -712,9 +907,9 @@ export default function CareRemindersPage() {
               }
             />
           ) : (
-            <div className="overflow-x-auto">
-              <table className="w-full min-w-[800px] text-sm">
-                <thead>
+            <div className="lg:overflow-x-auto">
+              <table className="block w-full text-sm lg:table">
+                <thead className="hidden lg:table-header-group">
                   <tr className="border-b border-border text-left text-muted-foreground">
                     {status === "open" && manageable ? (
                       <th className="w-10 py-3 pr-3 font-medium">
@@ -748,17 +943,18 @@ export default function CareRemindersPage() {
                     <th className="py-3 text-right font-medium">Action</th>
                   </tr>
                 </thead>
-                <tbody>
+                <tbody className="block space-y-4 lg:table-row-group lg:space-y-0">
                   {items.map((item) => {
                     const overdue =
                       item.status === "open" && item.dueDate <= today;
                     return (
                       <tr
                         key={item.id}
-                        className="border-b border-border align-top last:border-0"
+                        data-reminder-id={item.id}
+                        className="grid min-w-0 gap-2 rounded-lg border border-border p-3 align-top lg:table-row lg:rounded-none lg:border-x-0 lg:border-t-0 lg:p-0"
                       >
                         {status === "open" && manageable ? (
-                          <td className="py-4 pr-3">
+                          <td className="block lg:table-cell lg:py-4 lg:pr-3">
                             <input
                               type="checkbox"
                               aria-label={`Select ${item.title} for ${item.patientName}`}
@@ -777,7 +973,7 @@ export default function CareRemindersPage() {
                             />
                           </td>
                         ) : null}
-                        <td className="py-4 pr-4">
+                        <td className="block min-w-0 break-words lg:table-cell lg:py-4 lg:pr-4">
                           <span
                             className={
                               overdue
@@ -785,15 +981,21 @@ export default function CareRemindersPage() {
                                 : "font-medium"
                             }
                           >
+                            <span className="lg:hidden">Due </span>
                             {displayDate(item.dueDate)}
                           </span>
+                          {item.snoozedUntil && item.snoozedUntil > today ? (
+                            <p className="mt-1 text-xs">
+                              Snoozed until {displayDate(item.snoozedUntil)}
+                            </p>
+                          ) : null}
                           {overdue ? (
                             <p className="mt-1 text-xs text-destructive">
                               Due or overdue
                             </p>
                           ) : null}
                         </td>
-                        <td className="py-4 pr-4">
+                        <td className="block min-w-0 break-words lg:table-cell lg:py-4 lg:pr-4">
                           <Link
                             href={`/patients/${item.patientId}`}
                             className="font-medium text-primary hover:underline"
@@ -812,8 +1014,11 @@ export default function CareRemindersPage() {
                             </Badge>
                           ) : null}
                         </td>
-                        <td className="py-4 pr-4">
+                        <td className="block min-w-0 break-words lg:table-cell lg:py-4 lg:pr-4">
                           <p className="font-medium">{item.title}</p>
+                          <p className="mt-1 text-xs text-muted-foreground">
+                            Assigned: {item.assignedToName ?? "Unassigned"}
+                          </p>
                           {item.notes ? (
                             <p className="mt-1 max-w-xl whitespace-pre-wrap text-xs text-muted-foreground">
                               {item.notes}
@@ -835,16 +1040,69 @@ export default function CareRemindersPage() {
                             </div>
                           ) : null}
                         </td>
-                        <td className="py-4 pr-4">
+                        <td className="block min-w-0 break-words lg:table-cell lg:py-4 lg:pr-4">
                           <Badge
                             variant={item.imported ? "secondary" : "outline"}
                           >
                             {item.imported ? "Imported" : "OpenVPM"}
                           </Badge>
                         </td>
-                        <td className="py-4 text-right">
+                        <td className="block lg:table-cell lg:py-4 lg:text-right">
                           {manageable ? (
-                            <div className="flex flex-col items-end gap-2">
+                            <div className="flex flex-wrap items-start gap-2 [&_button]:min-h-11 lg:max-w-56 lg:justify-end">
+                              {item.status === "open" ? (
+                                <>
+                                  <Button
+                                    size="sm"
+                                    variant="outline"
+                                    disabled={
+                                      Boolean(editor) ||
+                                      showCreate ||
+                                      sendOutreach.isPending
+                                    }
+                                    onClick={() =>
+                                      setEditor({ item, mode: "edit" })
+                                    }
+                                  >
+                                    Edit
+                                  </Button>
+                                  {item.snoozedUntil &&
+                                  item.snoozedUntil > today ? (
+                                    <Button
+                                      size="sm"
+                                      variant="outline"
+                                      disabled={
+                                        resume.isPending || Boolean(editor)
+                                      }
+                                      onClick={() =>
+                                        resume.mutate({
+                                          id: item.id,
+                                          expectedUpdatedAt:
+                                            item.updatedAt.toISOString(),
+                                          until: null,
+                                        })
+                                      }
+                                    >
+                                      Resume
+                                    </Button>
+                                  ) : (
+                                    <Button
+                                      size="sm"
+                                      variant="outline"
+                                      disabled={
+                                        Boolean(editor) ||
+                                        showCreate ||
+                                        sendOutreach.isPending
+                                      }
+                                      onClick={() =>
+                                        setEditor({ item, mode: "snooze" })
+                                      }
+                                    >
+                                      Snooze
+                                    </Button>
+                                  )}
+                                </>
+                              ) : null}
                               {item.status === "dismissed" ? (
                                 <Button
                                   size="sm"
@@ -874,7 +1132,7 @@ export default function CareRemindersPage() {
                                       ? "default"
                                       : "outline"
                                   }
-                                  disabled={update.isPending}
+                                  disabled={update.isPending || Boolean(editor)}
                                   onClick={() =>
                                     update.mutate({
                                       id: item.id,
@@ -894,11 +1152,40 @@ export default function CareRemindersPage() {
                                 <Button
                                   size="sm"
                                   variant="outline"
+                                  disabled={
+                                    sendOutreach.isPending || Boolean(editor)
+                                  }
                                   onClick={() => openOutreach(item)}
                                 >
                                   <Send className="mr-2 h-4 w-4" />
                                   Contact client
                                 </Button>
+                              ) : null}
+                              {item.status === "open" ? (
+                                <div className="w-full space-y-1 text-left lg:text-right">
+                                  <Button
+                                    size="sm"
+                                    variant="outline"
+                                    disabled={
+                                      !item.texting.eligible ||
+                                      sendOutreach.isPending ||
+                                      Boolean(editor)
+                                    }
+                                    onClick={() => openOutreach(item, "sms")}
+                                    aria-describedby={`text-reason-${item.id}`}
+                                  >
+                                    <MessageSquare className="mr-2 h-4 w-4" />
+                                    Text
+                                  </Button>
+                                  {item.texting.reason ? (
+                                    <p
+                                      id={`text-reason-${item.id}`}
+                                      className="max-w-sm text-xs text-muted-foreground"
+                                    >
+                                      {item.texting.reason}
+                                    </p>
+                                  ) : null}
+                                </div>
                               ) : null}
                             </div>
                           ) : (
@@ -931,7 +1218,7 @@ function Metric({
 }) {
   return (
     <Card>
-      <CardContent className="flex items-center gap-3 pt-6">
+      <CardContent className="flex items-center gap-3 p-3 lg:p-6">
         <div className="rounded-lg bg-primary/10 p-2 text-primary">
           <Icon className="h-4 w-4" />
         </div>

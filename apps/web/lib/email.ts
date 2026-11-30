@@ -1,3 +1,4 @@
+import { careReminderEmailCopy } from "@/lib/messaging/care-reminder-copy";
 import { Resend } from "resend";
 import {
   openvpmBrand,
@@ -502,21 +503,23 @@ export async function sendCareReminder(data: {
   practicePhone?: string;
   practiceAddress?: string;
   idempotencyKey: string;
-}): Promise<{ success: boolean; id?: string; error?: string }> {
+}): Promise<EmailProviderEvidence> {
+  const copy = careReminderEmailCopy(data);
+  const escape = (value: string) => value.replace(/[&<>"']/g, char => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[char]!);
   const body = `
-    <p style="margin:0 0 16px;color:#111827;font-size:15px;line-height:1.6;">Hi ${data.clientName},</p>
-    <p style="margin:0 0 24px;color:#111827;font-size:15px;line-height:1.6;">This is a reminder from our veterinary team about <strong>${data.patientName}</strong>.</p>
+    <p style="margin:0 0 16px;color:#111827;font-size:15px;line-height:1.6;">${escape(copy.greeting)}</p>
+    <p style="margin:0 0 24px;color:#111827;font-size:15px;line-height:1.6;">${escape(copy.introduction)}</p>
     <table role="presentation" cellpadding="0" cellspacing="0" style="width:100%;background-color:#f0fdfa;border:1px solid #ccfbf1;border-radius:8px;margin-bottom:24px;">
       <tr>
         <td style="padding:20px 24px;">
           <p style="margin:0 0 4px;color:#6b7280;font-size:13px;font-weight:600;text-transform:uppercase;letter-spacing:0.05em;">Reminder</p>
-          <p style="margin:0 0 16px;color:#0f172a;font-size:18px;font-weight:600;">${data.reminderTitle}</p>
+          <p style="margin:0 0 16px;color:#0f172a;font-size:18px;font-weight:600;">${escape(data.reminderTitle)}</p>
           <p style="margin:0 0 4px;color:#6b7280;font-size:13px;font-weight:600;text-transform:uppercase;letter-spacing:0.05em;">Reminder Date</p>
-          <p style="margin:0;color:#0f172a;font-size:18px;font-weight:600;">${data.dueDate}</p>
+          <p style="margin:0;color:#0f172a;font-size:18px;font-weight:600;">${escape(data.dueDate)}</p>
         </td>
       </tr>
     </table>
-    <p style="margin:0;color:#111827;font-size:15px;line-height:1.6;">Please contact us${data.practicePhone ? ` at <strong>${data.practicePhone}</strong>` : ""} if you have questions or would like to schedule.</p>
+    <p style="margin:0;color:#111827;font-size:15px;line-height:1.6;">${escape(copy.contact)}</p>
   `;
 
   const html = emailLayout(
@@ -528,13 +531,13 @@ export async function sendCareReminder(data: {
       practiceAddress: data.practiceAddress,
     }),
   );
-  const result = await sendEmail({
+  const result = await dispatchEmail({
     to: data.to,
     subject: `Care Reminder for ${data.patientName}`,
     html,
     idempotencyKey: data.idempotencyKey,
   });
-  return { success: result.success, id: result.id, error: result.error };
+  return result;
 }
 
 // ---------------------------------------------------------------------------

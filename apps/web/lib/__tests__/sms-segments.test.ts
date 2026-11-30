@@ -1,9 +1,8 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
+import { SMS_COMPLIANCE_FOOTER } from "../messaging/campaign-sms-body";
 import { countSmsSegments, isGsm7, smsSegmentsFor } from "../sms-segments";
 
-// The footer every hosted text carries (kept in sync with sms-dispatch.ts).
-const SMS_COMPLIANCE_FOOTER = "Reply STOP to opt out or HELP for help.";
 
 describe("SMS segment counting", () => {
   it("sends plain text as GSM-7: 160 in one segment, 153 per part after", () => {
@@ -43,7 +42,7 @@ describe("SMS segment counting", () => {
 
   it("counts the opt-out footer as part of the billed body", () => {
     const dispatch = readFileSync(new URL("../sms-dispatch.ts", import.meta.url), "utf8");
-    expect(dispatch).toContain(`SMS_COMPLIANCE_FOOTER = "${SMS_COMPLIANCE_FOOTER}"`);
+    expect(SMS_COMPLIANCE_FOOTER).toBe("Reply STOP to opt out or HELP for help.");
     // Usage is metered from the attempt's final body, footer included.
     expect(dispatch).toContain("body: attempt.body,");
     const body = `Example Vet: Bella is due for her rabies booster next week. ${SMS_COMPLIANCE_FOOTER}`;

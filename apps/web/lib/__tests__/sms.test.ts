@@ -1262,7 +1262,8 @@ describe("durable SMS dispatch", () => {
       error: "No active texting sender is configured for this location.",
     });
     expect(mocks.getMessagingProvider).not.toHaveBeenCalled();
-    expect(mocks.withSystem).not.toHaveBeenCalled();
+    expect(mocks.practiceAllowsExternalSideEffects).toHaveBeenCalled();
+    expect(state().attempts).toHaveLength(0);
     expect(mocks.providerSend).not.toHaveBeenCalled();
   });
 

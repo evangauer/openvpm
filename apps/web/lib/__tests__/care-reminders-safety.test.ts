@@ -37,7 +37,7 @@ describe("care reminder safety contract", () => {
 
   it("keeps client outreach deliberate, templated, and safeguarded", () => {
     expect(page).toContain("trpc.careReminders.sendOutreach.useMutation");
-    expect(page).toContain("outreachRequestId.current ??= crypto.randomUUID()");
+    expect(page).toContain("outreachRequestId.current ??= browserUuid()");
     expect(page).toContain("clientSmsConsent");
     expect(page).toContain("Template preview");
     expect(page).toContain("generated server-side");

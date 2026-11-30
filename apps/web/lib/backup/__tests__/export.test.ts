@@ -1541,6 +1541,16 @@ describe("care reminder recovery", () => {
     });
   }
 
+  it("rejects malformed due dates and assignments while accepting old optional fields", () => {
+    for (const dueDate of [null, undefined, "", "2026-02-30"]) {
+      expect(validatePracticeExportRestore(backupWithReminder({ status: "open", dueDate })).errors.some(error => error.includes(".dueDate"))).toBe(true);
+    }
+    expect(validatePracticeExportRestore(backupWithReminder({ status: "open", assignedTo: "" })).errors.some(error => error.includes(".assignedTo"))).toBe(true);
+    expect(validatePracticeExportRestore(backupWithReminder({ status: "open" })).valid).toBe(true);
+    expect(validatePracticeExportRestore(backupWithReminder({ status: "open", snoozedUntil: "2026-12-01", assignedTo: "00000000-0000-4000-8000-000000000061" })).valid).toBe(true);
+    expect(validatePracticeExportRestore(backupWithReminder({ status: "completed", completedAt: "2026-01-01T12:00:00Z", completedBy: "00000000-0000-4000-8000-000000000061", snoozedUntil: "2026-12-01" })).valid).toBe(false);
+  });
+
   it("accepts an attributed dismissed reminder", () => {
     const backup = backupWithReminder({
       status: "dismissed",

@@ -56,6 +56,14 @@ export const communications = pgTable(
     // treats NULLs as distinct, so the unique index only constrains real keys
     // and makes "send exactly once" race-safe under webhook/cron retries.
     dedupeKey: varchar("dedupe_key", { length: 160 }),
+    // Reviewed care-reminder destination and content. Nullable for historical
+    // messages; used to reconcile retries without silently changing recipients.
+    careReminderDelivery: jsonb("care_reminder_delivery").$type<{
+      reminderId: string;
+      patientId: string;
+      recipient: string;
+      previewFingerprint: string;
+    }>(),
     // Appointment reminder retry bookkeeping. Null on every other
     // communication and on reminder rows written before retries existed;
     // those are never reclaimed automatically.
