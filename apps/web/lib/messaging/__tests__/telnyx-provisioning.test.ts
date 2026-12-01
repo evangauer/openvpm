@@ -308,6 +308,8 @@ describe("Telnyx provisioning requests", () => {
     ).resolves.toHaveLength(3);
 
     expect(fetchMock).toHaveBeenCalledTimes(5);
+    const helpRule = JSON.parse(fetchMock.mock.calls[3]![1].body);
+    expect(helpRule).toMatchObject({ op: "info", keywords: ["HELP", "INFO"] });
     expect(String(fetchMock.mock.calls[0]?.[0])).toBe(
       `https://api.telnyx.com/v2/messaging_profiles/${profileId}/autoresp_configs`,
     );
@@ -958,6 +960,7 @@ describe("Telnyx provisioning requests", () => {
     ) as Record<string, unknown>;
     expect(campaignBody).toMatchObject({
       usecase: "MIXED",
+      subUsecases: ["ACCOUNT_NOTIFICATION", "CUSTOMER_CARE"],
       referenceId: "openvpm-clinic-1",
       subscriberOptin: true,
       subscriberOptout: true,

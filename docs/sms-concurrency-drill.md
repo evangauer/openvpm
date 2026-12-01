@@ -27,12 +27,17 @@ creates an immutable `sms_provider_event_resolutions` row.
 3. **Callback-first DLR convergence.** A delivery callback arrives before its
    accepted send, remains durable as retryable evidence, and later converges to
    one attributed, projected delivery after the exact accepted-send identity is
-   inserted. The linked communication becomes delivered.
+   inserted. The drill shifts the app clock two minutes ahead of and behind
+   PostgreSQL during intake and retry. The retry waits for its due time and the
+   linked communication becomes delivered.
 4. **Recovery drain, savepoint, and release.** One event projects successfully;
    a deliberate PostgreSQL error aborts only the next event savepoint. The
    outer recovery transaction commits the first projection and a blocked-release
    audit while keeping the hold true. A later locked drain reaches zero backlog
    before the synthetic hold is released.
+5. **Consent on formatted numbers.** STOP revokes consent and START restores
+   it on the matching client record for both international and formatted US
+   national numbers.
 
 ## Run locally
 
@@ -53,7 +58,7 @@ MESSAGING_INBOUND_ENABLED=false
 MESSAGING_SENDING_ENABLED=false
 ```
 
-Expected result: one test file and four tests pass. A skip means the dedicated
+Expected result: one test file and six tests pass. A skip means the dedicated
 command was not used. A timeout, PostgreSQL deadlock, residual backlog, provider
 call, or cleanup failure is a release blocker; do not “fix” the drill by
 increasing timeouts or enabling an SMS capability.

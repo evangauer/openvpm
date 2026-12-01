@@ -26,6 +26,17 @@ import { DEMO_DISCLOSURE_FOLLOWUP_V2 } from "@/lib/growth/demo-disclosure";
 const EMPTY_UUID = "00000000-0000-4000-8000-000000000000";
 const MESSAGING_HISTORY_LIMIT = 50;
 
+const TELNYX_ACCESS_MESSAGES = {
+  connected: "Connected. This key can read the Telnyx phone number inventory.",
+  missing_key: "Set TELNYX_API_KEY on this deployment, then check again.",
+  invalid_key: "Telnyx rejected this API key. Check that it is active.",
+  permission_denied:
+    "Telnyx denied access to the phone number inventory. Check the key’s permissions.",
+  rate_limited: "Telnyx rate-limited the request. Try again later.",
+  provider_error: "Telnyx returned an unexpected response. Try again later.",
+  unreachable: "The connection to Telnyx failed or timed out. Try again.",
+};
+
 function formatUsd(n: number) {
   return new Intl.NumberFormat("en-US", {
     style: "currency",
@@ -144,6 +155,14 @@ export default function AdminPage() {
     trpc.admin.smsOperationsHealth.useQuery(undefined, { retry: false });
   const { data: smsConfiguration, error: smsConfigurationError } =
     trpc.admin.hostedSmsConfiguration.useQuery(undefined, { retry: false });
+  const telnyxAccess = trpc.admin.checkTelnyxAccountAccess.useQuery(undefined, {
+    enabled: false,
+    retry: false,
+    gcTime: 0,
+  });
+  const telnyxAccessMessage = telnyxAccess.isError
+    ? "OpenVPM could not run the connection check. Try again."
+    : telnyxAccess.data && TELNYX_ACCESS_MESSAGES[telnyxAccess.data];
   const [extendTrialError, setExtendTrialError] = useState<string | null>(null);
   const [analyticsError, setAnalyticsError] = useState<string | null>(null);
   const [messagingError, setMessagingError] = useState<string | null>(null);
@@ -418,6 +437,21 @@ export default function AdminPage() {
               {smsConfiguration.sendingLocationScopeCount} (provisioning /
               sending practice / sending location). No secret values are shown.
             </p>
+            <div className="mt-3 flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                className="rounded-md border border-border bg-background px-3 py-1.5 text-xs font-medium disabled:opacity-50"
+                disabled={telnyxAccess.isFetching}
+                onClick={() => void telnyxAccess.refetch()}
+              >
+                {telnyxAccess.isFetching
+                  ? "Checking Telnyx…"
+                  : "Check Telnyx connection"}
+              </button>
+              <span role="status" className="text-xs text-muted-foreground">
+                {telnyxAccess.isFetching ? "" : telnyxAccessMessage}
+              </span>
+            </div>
           </div>
         ) : smsConfigurationError ? (
           <p className="mt-3 text-sm text-red-700">

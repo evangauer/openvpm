@@ -62,10 +62,10 @@ function envSender(providerName: MessagingProviderName): MessagingSender {
       from: envValue("TWILIO_PHONE_NUMBER"),
     };
   }
-  return {
-    messagingServiceId: envValue("TELNYX_MESSAGING_PROFILE_ID"),
-    from: envValue("TELNYX_FROM_NUMBER"),
-  };
+  // Unscoped installations with a configured pool retain pool selection.
+  const profile = envValue("TELNYX_MESSAGING_PROFILE_ID");
+  if (profile) return { messagingServiceId: profile };
+  return { from: envValue("TELNYX_FROM_NUMBER") };
 }
 
 /** Resolve a persisted provider name without consulting global provider env. */

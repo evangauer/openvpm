@@ -16,10 +16,8 @@ function apiKey(): string | undefined {
 }
 
 /**
- * Telnyx adapter (recommended provider — supports text-enabling a clinic's
- * existing number). Sends via a messaging profile when one is set (lets Telnyx
- * pick from the number pool / sticky sender and binds the A2P campaign), and
- * otherwise from a bare number.
+ * An explicit number sends through its assigned profile. Only a pool send
+ * omits the number and asks Telnyx to choose a sender.
  */
 export const telnyxProvider: MessagingProvider = {
   name: "telnyx",
@@ -42,11 +40,15 @@ export const telnyxProvider: MessagingProvider = {
     }
 
     const configuredSender = cleanSender(sender);
-    const payload: Record<string, string> = { to, text: body };
-    if (configuredSender.messagingServiceId) {
-      payload.messaging_profile_id = configuredSender.messagingServiceId;
-    } else if (configuredSender.from) {
+    const payload: Record<string, string | boolean> = {
+      to,
+      text: body,
+      use_profile_webhooks: true,
+    };
+    if (configuredSender.from) {
       payload.from = configuredSender.from;
+    } else if (configuredSender.messagingServiceId) {
+      payload.messaging_profile_id = configuredSender.messagingServiceId;
     } else {
       return {
         status: "definite_failure",
