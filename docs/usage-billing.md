@@ -207,7 +207,8 @@ and texts (`STRIPE_PRICE_AI_OVERAGE`, `STRIPE_PRICE_SMS_OVERAGE`, meters
 4. Within an hour, `/api/cron/usage-reconcile` attaches the new overage items
    to every live subscription (25 per run, oldest first), migrating annual
    subscriptions to flexible billing mode first, and then removes the old
-   tiered items with their usage cleared. Each clinic's billing sync state in
+   tiered items (nothing is invoiced for them at removal). Each clinic's
+   billing sync state in
    Plan & Billing shows the result. Any subscription change (a location
    added, a renewal) does the same immediately.
 5. Overage is sent for usage after a clinic's subscription carries all three
