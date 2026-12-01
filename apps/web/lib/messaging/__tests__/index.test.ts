@@ -174,14 +174,13 @@ describe("requiredMessagingEnvNames", () => {
 });
 
 describe("resolveSender", () => {
-  it("returns the Telnyx messaging profile + from-number when Telnyx is active", async () => {
+  it("preserves the configured Telnyx pool for calls without a clinic location", async () => {
     clearMessagingEnv();
     vi.stubEnv("TELNYX_API_KEY", "KEY123");
     vi.stubEnv("TELNYX_MESSAGING_PROFILE_ID", "mp-1");
     vi.stubEnv("TELNYX_FROM_NUMBER", "+15555550100");
     await expect(resolveSender({ practiceId: "p1" })).resolves.toEqual({
       messagingServiceId: "mp-1",
-      from: "+15555550100",
     });
   });
 

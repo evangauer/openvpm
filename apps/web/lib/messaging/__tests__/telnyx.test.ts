@@ -29,41 +29,61 @@ describe("telnyxProvider", () => {
     expect(fetchMock).not.toHaveBeenCalled();
   });
 
-  it("posts sends with a timeout signal", async () => {
-    vi.stubEnv("TELNYX_API_KEY", " KEY123 ");
-    const fetchMock = vi.fn(
-      async () =>
-        new Response(JSON.stringify({ data: { id: "msg-1" } }), {
-          headers: { "Content-Type": "application/json" },
-        }),
-    );
-    vi.stubGlobal("fetch", fetchMock);
+  it.each([
+    {
+      name: "number pool",
+      sender: { messagingServiceId: " mp-1 " },
+      expected: { messaging_profile_id: "mp-1" },
+    },
+    {
+      name: "registered location number",
+      sender: { messagingServiceId: " mp-1 ", from: " +15555550100 " },
+      expected: { from: "+15555550100" },
+    },
+    {
+      name: "standalone number",
+      sender: { from: "+15555550101" },
+      expected: { from: "+15555550101" },
+    },
+  ])(
+    "sends from the $name with profile delivery callbacks",
+    async ({ sender, expected }) => {
+      vi.stubEnv("TELNYX_API_KEY", " KEY123 ");
+      const fetchMock = vi.fn(
+        async () =>
+          new Response(JSON.stringify({ data: { id: "msg-1" } }), {
+            headers: { "Content-Type": "application/json" },
+          }),
+      );
+      vi.stubGlobal("fetch", fetchMock);
 
-    await expect(
-      telnyxProvider.send({
-        to: "+15555550199",
-        body: "Reminder",
-        sender: { messagingServiceId: " mp-1 " },
-      }),
-    ).resolves.toEqual({ status: "accepted", id: "msg-1" });
-
-    expect(fetchMock).toHaveBeenCalledWith(
-      "https://api.telnyx.com/v2/messages",
-      expect.objectContaining({
-        method: "POST",
-        headers: {
-          Authorization: "Bearer KEY123",
-          "Content-Type": "application/json",
-        },
-        body: JSON.stringify({
+      await expect(
+        telnyxProvider.send({
           to: "+15555550199",
-          text: "Reminder",
-          messaging_profile_id: "mp-1",
+          body: "Reminder",
+          sender,
         }),
-        signal: expect.any(AbortSignal),
-      }),
-    );
-  });
+      ).resolves.toEqual({ status: "accepted", id: "msg-1" });
+
+      expect(fetchMock).toHaveBeenCalledWith(
+        "https://api.telnyx.com/v2/messages",
+        expect.objectContaining({
+          method: "POST",
+          headers: {
+            Authorization: "Bearer KEY123",
+            "Content-Type": "application/json",
+          },
+          body: JSON.stringify({
+            to: "+15555550199",
+            text: "Reminder",
+            use_profile_webhooks: true,
+            ...expected,
+          }),
+          signal: expect.any(AbortSignal),
+        }),
+      );
+    },
+  );
 
   it("aborts hung sends and reports the provider error", async () => {
     vi.useFakeTimers();

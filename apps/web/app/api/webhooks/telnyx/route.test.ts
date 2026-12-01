@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 const mocks = vi.hoisted(() => ({
+  after: vi.fn<(task: () => Promise<void>) => void>(),
   verifyTelnyxSignature: vi.fn(() => true),
   ingestSmsProviderEvent: vi.fn(async (_input: unknown) => ({
     eventId: "00000000-0000-0000-0000-000000000001",
@@ -10,6 +11,11 @@ const mocks = vi.hoisted(() => ({
   projectSmsProviderEvent: vi.fn(async (_eventId: string) => ({
     outcome: "projected",
   })),
+}));
+
+vi.mock("next/server", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("next/server")>()),
+  after: mocks.after,
 }));
 
 vi.mock("@/lib/messaging/telnyx-signature", () => ({
@@ -117,6 +123,7 @@ describe("Telnyx durable webhook intake", () => {
     const response = await POST(request(inboundBody()));
     expect(response.status).toBe(401);
     expect(mocks.ingestSmsProviderEvent).not.toHaveBeenCalled();
+    expect(mocks.after).not.toHaveBeenCalled();
   });
 
   it("captures signed inbound events even while hosted projection is disabled", async () => {
@@ -141,6 +148,9 @@ describe("Telnyx durable webhook intake", () => {
         rawBody: JSON.stringify(body),
       }),
     );
+    expect(mocks.projectSmsProviderEvent).not.toHaveBeenCalled();
+    expect(mocks.after).toHaveBeenCalledTimes(1);
+    await mocks.after.mock.calls[0]![0]();
     expect(mocks.projectSmsProviderEvent).toHaveBeenCalledWith(
       "00000000-0000-0000-0000-000000000001",
     );
@@ -221,9 +231,10 @@ describe("Telnyx durable webhook intake", () => {
         rawBody: JSON.stringify(body),
       }),
     );
-    expect(
-      mocks.ingestSmsProviderEvent.mock.invocationCallOrder[0],
-    ).toBeLessThan(mocks.projectSmsProviderEvent.mock.invocationCallOrder[0]!);
+    expect(mocks.after).toHaveBeenCalledTimes(1);
+    expect(mocks.projectSmsProviderEvent).not.toHaveBeenCalled();
+    await mocks.after.mock.calls[0]![0]();
+    expect(mocks.projectSmsProviderEvent).toHaveBeenCalledTimes(1);
   });
 
   it.each([
@@ -340,7 +351,8 @@ describe("Telnyx durable webhook intake", () => {
       duplicate: false,
       conflict: true,
     });
-    await POST(request(inboundBody()));
+    expect((await POST(request(inboundBody()))).status).toBe(200);
+    expect(mocks.after).not.toHaveBeenCalled();
     expect(mocks.projectSmsProviderEvent).not.toHaveBeenCalled();
   });
 
@@ -352,6 +364,61 @@ describe("Telnyx durable webhook intake", () => {
     await expect(POST(request(inboundBody()))).rejects.toThrow(
       "database unavailable",
     );
+    expect(mocks.after).not.toHaveBeenCalled();
     expect(mocks.projectSmsProviderEvent).not.toHaveBeenCalled();
   });
+
+  it("waits for the STOP transaction before acknowledging or scheduling work", async () => {
+    process.env.TELNYX_PUBLIC_KEY = "pub";
+    let finishCommit!: () => void;
+    const commit = new Promise<void>((resolve) => {
+      finishCommit = resolve;
+    });
+    mocks.ingestSmsProviderEvent.mockImplementationOnce(async () => {
+      await commit;
+      return { eventId: "committed-stop", duplicate: false, conflict: false };
+    });
+    let acknowledged = false;
+    const pending = POST(request(inboundBody({ text: "STOP" }))).then((response) => {
+      acknowledged = true;
+      return response;
+    });
+    await vi.waitFor(() => expect(mocks.ingestSmsProviderEvent).toHaveBeenCalled());
+    expect(acknowledged).toBe(false);
+    expect(mocks.after).not.toHaveBeenCalled();
+    finishCommit();
+    expect((await pending).status).toBe(200);
+    expect(mocks.after).toHaveBeenCalledTimes(1);
+    expect(mocks.projectSmsProviderEvent).not.toHaveBeenCalled();
+    await mocks.after.mock.calls[0]![0]();
+    expect(mocks.projectSmsProviderEvent).toHaveBeenCalledWith("committed-stop");
+  });
+
+  it.each(["scheduling", "projection"])(
+    "leaves committed work for the cron when deferred %s fails",
+    async (failure) => {
+      process.env.TELNYX_PUBLIC_KEY = "pub";
+      const privateFailure = new Error("private provider payload");
+      const log = vi.spyOn(console, "error").mockImplementation(() => {});
+      try {
+        if (failure === "scheduling") {
+          mocks.after.mockImplementationOnce(() => {
+            throw privateFailure;
+          });
+        } else {
+          mocks.projectSmsProviderEvent.mockRejectedValueOnce(privateFailure);
+        }
+        const response = await POST(request(inboundBody()));
+        expect(response.status).toBe(200);
+        expect(mocks.projectSmsProviderEvent).not.toHaveBeenCalled();
+        if (failure === "projection") {
+          await expect(mocks.after.mock.calls[0]![0]()).resolves.toBeUndefined();
+        }
+        expect(log).toHaveBeenCalledWith(expect.stringContaining("SMS worker"));
+        expect(JSON.stringify(log.mock.calls)).not.toContain(privateFailure.message);
+      } finally {
+        log.mockRestore();
+      }
+    },
+  );
 });

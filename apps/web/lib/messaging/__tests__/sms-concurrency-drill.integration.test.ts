@@ -1,8 +1,9 @@
 import { createHash, randomUUID } from "node:crypto";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { and, eq, inArray, sql } from "drizzle-orm";
 import {
   auditLog,
+  clients,
   communications,
   locationMessaging,
   locations,
@@ -28,6 +29,7 @@ import {
   projectSmsProviderEventForLockedPracticeInTransaction,
   projectSmsProviderEventInTransaction,
 } from "../sms-provider-events";
+import { projectInboundSmsReplyInTransaction } from "../inbound";
 import { acquireSmsRecipientLockInTransaction } from "../suppression";
 
 const describeWithPostgres = process.env.SMS_CONCURRENCY_DB_INTEGRATION
@@ -281,6 +283,7 @@ async function cleanupFixture(fixture: Fixture): Promise<void> {
       delete from communications
       where practice_id = ${fixture.practiceId}::uuid
     `);
+    await tx.delete(clients).where(eq(clients.practiceId, fixture.practiceId));
     await tx.execute(sql`
       delete from audit_log
       where practice_id = ${fixture.practiceId}::uuid
@@ -589,11 +592,62 @@ describeWithPostgres("provider-free SMS concurrency drill", () => {
     }
   });
 
-  it("converges a callback-first DLR after accepted-send evidence arrives", async () => {
+  it.each(["national", "international"])(
+    "updates the matching client after STOP and START with %s phone formatting",
+    async (format) => {
+      const fixture = await createFixture();
+      const digits = fixture.recipientE164.slice(2);
+      const phone =
+        format === "international"
+          ? fixture.recipientE164
+          : `(${digits.slice(0, 3)}) ${digits.slice(3, 6)}-${digits.slice(6)}`;
+      try {
+        await withSystem(db, async (tx) => {
+          const [client] = await tx
+            .insert(clients)
+            .values({
+              practiceId: fixture.practiceId,
+              firstName: "SMS",
+              lastName: "Drill",
+              phone,
+              smsConsent: true,
+            })
+            .returning({ id: clients.id });
+          const started = Date.now();
+          for (const [index, classification] of (
+            ["stop", "start"] as const
+          ).entries()) {
+            await projectInboundSmsReplyInTransaction(tx, {
+              provider: "telnyx",
+              practiceId: fixture.practiceId,
+              locationId: fixture.locationId,
+              fromPhone: fixture.recipientE164,
+              text: classification.toUpperCase(),
+              providerMessageId: `${fixture.prefix}-${classification}`,
+              classification,
+              occurredAt: new Date(started + index),
+            });
+            const [updated] = await tx
+              .select({ consent: clients.smsConsent })
+              .from(clients)
+              .where(eq(clients.id, client!.id));
+            expect(updated?.consent).toBe(classification === "start");
+          }
+        });
+      } finally {
+        await cleanupFixture(fixture);
+      }
+    },
+  );
+
+  it("converges a callback-first DLR across skewed app clocks after accepted-send evidence arrives", async () => {
     const fixture = await createFixture();
     const providerEventId = `${fixture.prefix}-callback-first-dlr`;
     const providerMessageId = `${fixture.prefix}-callback-first-message`;
+    const wallTime = Date.now();
+    vi.useFakeTimers({ toFake: ["Date"] });
     try {
+      vi.setSystemTime(wallTime + 120_000);
       const ingested = await ingestSmsProviderEvent({
         provider: "telnyx",
         kind: "delivery",
@@ -605,9 +659,21 @@ describeWithPostgres("provider-free SMS concurrency drill", () => {
         deliveryClassification: "delivered",
         providerStatus: "delivered",
       });
+      vi.setSystemTime(wallTime - 120_000);
       await expect(projectSmsProviderEvent(ingested.eventId)).resolves.toEqual({
         outcome: "retry",
       });
+
+      vi.setSystemTime(wallTime + 120_000);
+      await expect(projectSmsProviderEvent(ingested.eventId)).resolves.toEqual({
+        outcome: "retry",
+      });
+      const [waiting] = await db
+        .select({ attempts: smsProviderEvents.attemptCount })
+        .from(smsProviderEvents)
+        .where(eq(smsProviderEvents.id, ingested.eventId));
+      expect(waiting?.attempts).toBe(1);
+      vi.setSystemTime(wallTime - 120_000);
 
       const communicationId = randomUUID();
       const attemptId = randomUUID();
@@ -688,6 +754,7 @@ describeWithPostgres("provider-free SMS concurrency drill", () => {
         expect.arrayContaining(["unmatched", "attributed", "projected"]),
       );
     } finally {
+      vi.useRealTimers();
       await cleanupFixture(fixture);
     }
   });

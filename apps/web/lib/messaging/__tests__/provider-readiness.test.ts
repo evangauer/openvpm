@@ -62,7 +62,7 @@ beforeEach(() => {
     brandId: "brand-1",
     referenceId: "openvpm-clinic-practice-1",
     status: "ACTIVE",
-    campaignStatus: null,
+    campaignStatus: "MNO_PROVISIONED",
   });
   mocks.getA2pNumberAssignment.mockResolvedValue({
     phoneNumber: "+15555550100",
