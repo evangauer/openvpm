@@ -6,6 +6,7 @@ import type { Database } from "@openpims/db/client";
 
 export const messagingRegistrationReasonCodes = [
   "clinic_registration_saved",
+  "staff_pilot_registration_saved",
   "carrier_brand_submission_started",
   "carrier_brand_submitted",
   "carrier_brand_not_verified",

@@ -7,6 +7,7 @@ import {
   locations,
   locationMessaging,
   messagingRegistrations,
+  messagingProgramKindEnum,
   clients,
   smsSuppressions,
   practices,
@@ -46,6 +47,11 @@ import {
   encryptRegistrationTaxId,
   MessagingRegistrationEncryptionError,
 } from "@/lib/messaging/registration-crypto";
+import {
+  isDesignatedStaffPilot,
+  isStaffPilotRecipient,
+} from "@/lib/messaging/staff-pilot";
+import { isOwnedUsLocalNumber } from "@/lib/messaging/us-local-number";
 import { messagingProgramUrls } from "@/lib/messaging/public-program";
 import {
   releaseMessagingProfileAttempt,
@@ -159,6 +165,7 @@ const registrationWebsiteInput = httpsUrlInput.refine(
 );
 
 const a2pRegistrationInput = z.object({
+  programKind: z.enum(messagingProgramKindEnum.enumValues).default("clinic"),
   entityType: z.enum(["PRIVATE_PROFIT", "NON_PROFIT"]),
   displayName: registrationDisplayNameInput,
   legalName: z.string().trim().min(2).max(100),
@@ -220,6 +227,20 @@ function quotesMatch(
   );
 }
 
+async function verifyAvailableQuote(
+  phoneNumber: string,
+  selected: z.infer<typeof selectedQuoteInput>,
+  usLocalOnly: boolean,
+) {
+  const quotes = await findAvailableNumberQuotes(phoneNumber, usLocalOnly);
+  const quote = quotes[0];
+  if (quotes.length !== 1 || !quote || !quotesMatch(selected, quote)) {
+    throw provisioningConflict(
+      "The selected number or its price changed before purchase. No charge was made. Search again and review the current price.",
+    );
+  }
+}
+
 function isFailedOrderStatus(status: string): boolean {
   return ["failure", "failed", "cancelled", "canceled", "deleted"].includes(
     status.toLowerCase(),
@@ -260,6 +281,39 @@ async function assertActivePractice(ctx: {
   if (!practice) {
     throw practiceNotFound();
   }
+}
+
+/** A deployment change cannot turn a saved staff pilot into a clinic number purchase. */
+async function isStaffNumberProvisioning(ctx: {
+  db: Pick<Database, "select">;
+  practiceId: string;
+}) {
+  const [practice] = await ctx.db
+    .select({
+      programKind: messagingRegistrations.programKind,
+      registrationDeletedAt: messagingRegistrations.deletedAt,
+    })
+    .from(practices)
+    .leftJoin(
+      messagingRegistrations,
+      eq(messagingRegistrations.practiceId, practices.id),
+    )
+    .where(activePracticeWhere(ctx.practiceId))
+    .limit(1);
+  if (!practice) throw practiceNotFound();
+  const designated = isDesignatedStaffPilot(ctx.practiceId);
+  if (
+    (practice.programKind &&
+      designated !== (practice.programKind === "staff_pilot")) ||
+    (practice.programKind === "staff_pilot" && practice.registrationDeletedAt)
+  ) {
+    throw new TRPCError({
+      code: "PRECONDITION_FAILED",
+      message:
+        "Number provisioning requires an active SMS program matching this practice's deployment designation.",
+    });
+  }
+  return designated;
 }
 
 /**
@@ -404,6 +458,7 @@ export const messagingRouter = createRouter({
     await assertActivePractice(ctx);
     const [registration] = await ctx.db
       .select({
+        programKind: messagingRegistrations.programKind,
         entityType: messagingRegistrations.entityType,
         displayName: messagingRegistrations.displayName,
         legalName: messagingRegistrations.legalName,
@@ -466,6 +521,9 @@ export const messagingRouter = createRouter({
     const contactName = splitContactName(ctx.user.name);
 
     return {
+      programKind: isDesignatedStaffPilot(ctx.practiceId)
+        ? ("staff_pilot" as const)
+        : ("clinic" as const),
       displayName: stringDefault(registrationDisplayNameInput, practice.name),
       contactFirstName: stringDefault(
         registrationContactNameInput,
@@ -497,6 +555,7 @@ export const messagingRouter = createRouter({
       await assertActivePractice(ctx);
       const [existing] = await ctx.db
         .select({
+          programKind: messagingRegistrations.programKind,
           taxIdEncrypted: messagingRegistrations.taxIdEncrypted,
           taxIdLast4: messagingRegistrations.taxIdLast4,
           providerBrandId: messagingRegistrations.providerBrandId,
@@ -513,6 +572,33 @@ export const messagingRouter = createRouter({
           ),
         )
         .limit(1);
+
+      if (
+        isDesignatedStaffPilot(ctx.practiceId) !==
+        (input.programKind === "staff_pilot")
+      ) {
+        throw new TRPCError({
+          code: "PRECONDITION_FAILED",
+          message:
+            "The registration program does not match this practice's deployment designation.",
+        });
+      }
+      if (
+        input.programKind === "staff_pilot" &&
+        isStaffPilotRecipient(ctx.practiceId, input.businessPhone)
+      ) {
+        throw new TRPCError({
+          code: "BAD_REQUEST",
+          message:
+            "Use a public business help number separate from designated staff recipients.",
+        });
+      }
+      if (existing && existing.programKind !== input.programKind) {
+        throw new TRPCError({
+          code: "CONFLICT",
+          message: "An existing carrier registration cannot change programs.",
+        });
+      }
 
       // Do not collect new legal/contact/EIN data for clinics outside the
       // controlled provisioning scope. Existing registrations or sender rows
@@ -586,9 +672,24 @@ export const messagingRouter = createRouter({
       }
 
       const hostedPolicyUrls =
-        !input.privacyPolicyUrl || !input.termsUrl
+        input.programKind === "staff_pilot" ||
+        !input.privacyPolicyUrl ||
+        !input.termsUrl
           ? messagingProgramUrls(ctx.practiceId, appBaseUrl())
           : null;
+      if (
+        input.programKind === "staff_pilot" &&
+        hostedPolicyUrls &&
+        ((input.privacyPolicyUrl &&
+          input.privacyPolicyUrl !== hostedPolicyUrls.privacyPolicyUrl) ||
+          (input.termsUrl && input.termsUrl !== hostedPolicyUrls.termsUrl))
+      ) {
+        throw new TRPCError({
+          code: "BAD_REQUEST",
+          message:
+            "Use the hosted staff pilot terms and privacy policy for this registration.",
+        });
+      }
       const { taxId: _taxId, ...fields } = input;
       const { certifyAccuracyAndConsent: _attestation, ...registrationFields } =
         fields;
@@ -610,7 +711,10 @@ export const messagingRouter = createRouter({
             complianceAttestedAt: new Date(),
             complianceAttestedBy: ctx.user.id,
             provider: "telnyx",
-            campaignUsecase: "MIXED",
+            campaignUsecase:
+              input.programKind === "staff_pilot"
+                ? "ACCOUNT_NOTIFICATION"
+                : "MIXED",
             status: "not_started",
             statusDetail: "Ready for OpenVPM carrier review.",
           })
@@ -629,6 +733,7 @@ export const messagingRouter = createRouter({
               updatedAt: new Date(),
             },
             setWhere: and(
+              eq(messagingRegistrations.programKind, input.programKind),
               eq(
                 messagingRegistrations.status,
                 existing?.status ?? "not_started",
@@ -652,7 +757,10 @@ export const messagingRouter = createRouter({
           operation: "registration_details",
           statusBefore: existing?.status ?? null,
           operationId: randomUUID(),
-          reasonCode: "clinic_registration_saved",
+          reasonCode:
+            input.programKind === "staff_pilot"
+              ? "staff_pilot_registration_saved"
+              : "clinic_registration_saved",
           actor: clinicMessagingRegistrationActor(ctx.user),
         });
       });
@@ -680,6 +788,7 @@ export const messagingRouter = createRouter({
     const locs = await ctx.db
       .select({
         locationId: locations.id,
+        programKind: messagingRegistrations.programKind,
         name: locations.name,
         provider: locationMessaging.provider,
         senderE164: locationMessaging.senderE164,
@@ -697,6 +806,10 @@ export const messagingRouter = createRouter({
           activePracticePredicate(ctx.practiceId),
           isNull(locationMessaging.deletedAt),
         ),
+      )
+      .leftJoin(
+        messagingRegistrations,
+        eq(messagingRegistrations.practiceId, locations.practiceId),
       )
       .where(
         and(
@@ -738,6 +851,9 @@ export const messagingRouter = createRouter({
     }));
 
     return {
+      staffPilot:
+        isDesignatedStaffPilot(ctx.practiceId) ||
+        locs.some((location) => location.programKind === "staff_pilot"),
       canManage: ctx.user.role === "admin",
       locations: locationsWithLaunchState,
       summary: summarizeInboxSmsStatus(locationsWithLaunchState),
@@ -984,10 +1100,13 @@ export const messagingRouter = createRouter({
     )
     .query(async ({ ctx, input }) => {
       assertProvisioningEnabled();
-      await assertActivePractice(ctx);
+      const staffPilot = await isStaffNumberProvisioning(ctx);
       assertProvisioningPracticeAllowed(ctx.practiceId);
       try {
-        return await searchAvailableNumbers(input);
+        return await searchAvailableNumbers({
+          ...input,
+          usLocalOnly: staffPilot,
+        });
       } catch (e) {
         throw provisioningError(e);
       }
@@ -1059,7 +1178,7 @@ export const messagingRouter = createRouter({
       }
       assertProvisioningEnabled();
       assertProvisioningPracticeAllowed(ctx.practiceId);
-      await assertActivePractice(ctx);
+      const staffPilot = await isStaffNumberProvisioning(ctx);
       if (!(await lockPracticeForExternalSideEffects(ctx.db, ctx.practiceId))) {
         throw new TRPCError({
           code: "PRECONDITION_FAILED",
@@ -1294,15 +1413,7 @@ export const messagingRouter = createRouter({
             conclusiveEmptyProfileState = Boolean(
               preparedThisRequest && !recoveredProfile && !recoveredOrder,
             );
-            const currentQuotes = await findAvailableNumberQuotes(e164);
-            if (
-              currentQuotes.length !== 1 ||
-              !quotesMatch(input.quote, currentQuotes[0]!)
-            ) {
-              throw provisioningConflict(
-                "The selected number or its price changed before purchase. No charge was made. Search again and review the current price.",
-              );
-            }
+            await verifyAvailableQuote(e164, input.quote, staffPilot);
             assertProvisioningEnabled();
             assertProvisioningPracticeAllowed(ctx.practiceId);
             profileMutationAttempted = true;
@@ -1354,6 +1465,11 @@ export const messagingRouter = createRouter({
             );
           }
           const ownedNumber = ownedNumbers[0];
+          if (staffPilot && ownedNumber && !isOwnedUsLocalNumber(ownedNumber)) {
+            throw provisioningConflict(
+              "The carrier could not verify a US local 10DLC number for this staff pilot.",
+            );
+          }
           if (
             ownedNumber &&
             ["deleted", "failed", "cancelled", "canceled"].some((status) =>
@@ -1381,6 +1497,7 @@ export const messagingRouter = createRouter({
             ) {
               throw provisioningConflict(INCONCLUSIVE_ORDER_DETAIL);
             }
+            if (staffPilot) await verifyAvailableQuote(e164, input.quote, true);
             assertProvisioningEnabled();
             assertProvisioningPracticeAllowed(ctx.practiceId);
             let order: Awaited<ReturnType<typeof buyNumber>>;

@@ -387,6 +387,7 @@ export default function AdminPage() {
                     smsConfiguration.registrationEncryptionKeyShapeValid &&
                     smsConfiguration.provisioningScopeExact &&
                     smsConfiguration.sendingScopeExact &&
+                    smsConfiguration.staffPilotHandsetsConfigured !== false &&
                     smsConfiguration.inboundEnabled
                     ? "Rollout configured"
                     : "Needs attention"
@@ -411,6 +412,14 @@ export default function AdminPage() {
                 ],
                 ["Sending scope exact", smsConfiguration.sendingScopeExact],
                 ["Inbound gate enabled", smsConfiguration.inboundEnabled],
+                ...(smsConfiguration.staffPilotHandsetsConfigured === null
+                  ? []
+                  : [
+                      [
+                        "Staff pilot handset roster",
+                        smsConfiguration.staffPilotHandsetsConfigured,
+                      ],
+                    ]),
               ].map(([label, valid]) => (
                 <div
                   key={String(label)}
@@ -643,7 +652,10 @@ export default function AdminPage() {
                         </p>
                       )}
                     </td>
-                    <td className="px-3 py-2" title={clinic.lead.reasons.join("\n")}>
+                    <td
+                      className="px-3 py-2"
+                      title={clinic.lead.reasons.join("\n")}
+                    >
                       <span
                         className={`rounded-full px-2 py-0.5 text-xs font-medium capitalize ${
                           leadTierStyles[clinic.lead.tier] ??
@@ -759,8 +771,8 @@ export default function AdminPage() {
             <span className="text-sm">Build your clinic</span>
           </div>
           <p className="mt-2 text-xs text-muted-foreground">
-            Visitors who reached each scene in the last 30 days, with the
-            median time spent before continuing.
+            Visitors who reached each scene in the last 30 days, with the median
+            time spent before continuing.
           </p>
           <div className="mt-4 space-y-1.5">
             {buildFunnel.scenes.map((step) => {
@@ -821,10 +833,7 @@ export default function AdminPage() {
           </div>
           <ul className="mt-4 divide-y divide-border rounded-md border border-border text-sm">
             {nps.recent.map((response) => (
-              <li
-                key={response.practiceId}
-                className="flex gap-3 px-3 py-2"
-              >
+              <li key={response.practiceId} className="flex gap-3 px-3 py-2">
                 <span
                   className={`w-7 shrink-0 text-center font-semibold tabular-nums ${
                     response.category === "promoter"
@@ -1063,6 +1072,11 @@ export default function AdminPage() {
                       <td className="px-3 py-2">
                         <p className="font-medium">
                           {registration.practiceName}
+                        </p>
+                        <p className="text-xs text-muted-foreground">
+                          {registration.programKind === "staff_pilot"
+                            ? "Internal staff test accounts · Technology · Account notifications"
+                            : "Veterinary clinic · Healthcare · Mixed use"}
                         </p>
                         <p className="text-xs text-muted-foreground">
                           {registration.legalName} · EIN ••••

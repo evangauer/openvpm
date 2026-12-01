@@ -2,10 +2,16 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { getTableName } from "drizzle-orm";
 import { getTableConfig } from "drizzle-orm/pg-core";
 import { smsSendAttempts } from "@openpims/db";
+import {
+  STAFF_PILOT_MESSAGES,
+  staffPilotConsentDisclosure,
+} from "@/lib/messaging/staff-pilot-disclosure";
+import { STAFF_PILOT_CONSENT_SOURCE } from "@/lib/messaging/staff-pilot";
 
 const mocks = vi.hoisted(() => ({
   tx: {} as Record<string, unknown>,
   providerSend: vi.fn(),
+  staffSender: vi.fn(),
   resolveMessagingTransport: vi.fn(),
   getMessagingProvider: vi.fn(),
   billingEnforced: vi.fn(() => false),
@@ -18,6 +24,7 @@ const mocks = vi.hoisted(() => ({
   ),
   recordUsage: vi.fn(async () => undefined),
   withSystem: vi.fn(),
+  withTenant: vi.fn(),
   acquireSmsRecipientLockInTransaction: vi.fn(async () => undefined),
   alertOps: vi.fn(async () => undefined),
   practiceAllowsExternalSideEffects: vi.fn(async () => true),
@@ -26,8 +33,14 @@ const mocks = vi.hoisted(() => ({
   isQuietHours: vi.fn(() => false),
 }));
 
+vi.mock("@/lib/messaging/staff-pilot-sender", () => ({
+  getStaffPilotSenderInTransaction: mocks.staffSender,
+}));
 vi.mock("@openpims/db/client", () => ({ db: {} }));
-vi.mock("@/lib/tenant-db", () => ({ withSystem: mocks.withSystem }));
+vi.mock("@/lib/tenant-db", () => ({
+  withSystem: mocks.withSystem,
+  withTenant: mocks.withTenant,
+}));
 vi.mock("@/lib/billing/plans", () => ({
   billingEnforced: mocks.billingEnforced,
   hasHostedFullAccess: mocks.hasHostedFullAccess,
@@ -170,6 +183,7 @@ function createLedgerDb() {
       smsConsentDisclosure: "Disclosure",
     },
   ];
+  const staffGrantRows: Array<Record<string, unknown>> = [];
   const suppressionRows: Array<Record<string, unknown>> = [];
   const providerAttestedNoProjectionRows: Array<Record<string, unknown>> = [];
   const communicationRows: Array<Record<string, unknown>> = [
@@ -192,6 +206,7 @@ function createLedgerDb() {
     if (name === "messaging_registrations") return registrations;
     if (name === "location_messaging") return locationMessagingRows;
     if (name === "practices") return practiceRows;
+    if (name === "sms_consent_events") return staffGrantRows;
     if (name === "sms_suppressions") return suppressionRows;
     if (name === "sms_provider_event_resolutions") {
       return providerAttestedNoProjectionRows;
@@ -374,6 +389,7 @@ function createLedgerDb() {
     practiceRows,
     clientRows,
     suppressionRows,
+    staffGrantRows,
     providerAttestedNoProjectionRows,
     communicationRows,
     communicationProjection,
@@ -402,6 +418,8 @@ function allowHostedPilot() {
   vi.stubEnv("MESSAGING_SENDING_PRACTICE_IDS", PRACTICE_ID);
   vi.stubEnv("MESSAGING_SENDING_LOCATION_IDS", LOCATION_ID);
   state().registrations.push({
+    status: "active",
+    provider: "telnyx",
     displayName: "Neighborhood Veterinary",
     providerCampaignId: "campaign-1",
     providerBrandId: "brand-1",
@@ -433,6 +451,10 @@ beforeEach(() => {
   vi.clearAllMocks();
   const state = createLedgerDb();
   mocks.tx = state.tx;
+  mocks.withTenant.mockImplementation(
+    async (_db: unknown, _practiceId: string, fn: (tx: unknown) => unknown) =>
+      fn(mocks.tx),
+  );
   mocks.withSystem.mockImplementation(
     async (_db: unknown, fn: (tx: unknown) => unknown) => fn(mocks.tx),
   );
@@ -746,8 +768,115 @@ describe("durable SMS dispatch", () => {
       sid: "sms-hosted-1",
     });
     expect(mocks.providerSend).toHaveBeenCalledOnce();
+    expect(mocks.withTenant).toHaveBeenCalledWith(
+      expect.anything(),
+      PRACTICE_ID,
+      expect.any(Function),
+    );
+    expect(mocks.practiceAllowsExternalSideEffects).toHaveBeenCalledWith(
+      state().tx,
+      PRACTICE_ID,
+    );
     expect(state().selectedTables).toContain("clients");
     expect(state().selectedTables).toContain("sms_suppressions");
+  });
+
+  function configureStaffPilot() {
+    allowHostedPilot();
+    vi.stubEnv("HOSTED_BILLING_ENABLED", "true");
+    vi.stubEnv("MESSAGING_PROVIDER", "telnyx");
+    vi.stubEnv("MESSAGING_INBOUND_ENABLED", "true");
+    vi.stubEnv("OPENVPM_SMS_STAFF_PILOT_PRACTICE_ID", PRACTICE_ID);
+    vi.stubEnv("OPENVPM_SMS_STAFF_PILOT_RECIPIENTS", "+15555550199");
+    mocks.billingEnforced.mockReturnValue(true);
+    state().registrations[0]!.programKind = "staff_pilot";
+    state().staffGrantRows.push({ id: "synthetic-start-grant" });
+    state().locationMessagingRows[0]!.messagingServiceId = "pilot-profile";
+    mocks.resolveMessagingTransport.mockResolvedValue(
+      transport({ from: "+15555550100", messagingServiceId: "pilot-profile" }),
+    );
+    mocks.staffSender.mockResolvedValue({
+      locationId: LOCATION_ID,
+      senderE164: "+15555550100",
+      messagingProfileId: "pilot-profile",
+    });
+    state().clientRows[0]!.smsConsentSource = STAFF_PILOT_CONSENT_SOURCE;
+    state().clientRows[0]!.smsConsentDisclosure = staffPilotConsentDisclosure(
+      "Neighborhood Veterinary",
+      "+15555550100",
+    ).snapshot;
+  }
+
+  it("sends the registered test template to an enrolled staff handset", async () => {
+    configureStaffPilot();
+    await expect(
+      sendSms(sendOptions({ body: STAFF_PILOT_MESSAGES[0] })),
+    ).resolves.toMatchObject({ success: true });
+    expect(mocks.providerSend).toHaveBeenCalledOnce();
+  });
+
+  it.each([
+    [
+      "missing signed START",
+      () => {
+        state().staffGrantRows.length = 0;
+      },
+    ],
+    [
+      "missing designation",
+      () => vi.stubEnv("OPENVPM_SMS_STAFF_PILOT_PRACTICE_ID", ""),
+    ],
+    [
+      "missing handset",
+      () => vi.stubEnv("OPENVPM_SMS_STAFF_PILOT_RECIPIENTS", "+15555550198"),
+    ],
+    [
+      "malformed allowlist",
+      () =>
+        vi.stubEnv(
+          "OPENVPM_SMS_STAFF_PILOT_RECIPIENTS",
+          "+15555550199,invalid",
+        ),
+    ],
+    [
+      "clinic registration",
+      () => {
+        state().registrations[0]!.programKind = "clinic";
+      },
+    ],
+    [
+      "clinic consent",
+      () => {
+        state().clientRows[0]!.smsConsentSource = "staff_attested_form:v1";
+      },
+    ],
+    [
+      "different disclosure",
+      () => {
+        state().clientRows[0]!.smsConsentDisclosure = "A previous program.";
+      },
+    ],
+    ["self-host fallback", () => mocks.billingEnforced.mockReturnValue(false)],
+    ["lost active sender", () => mocks.staffSender.mockResolvedValue(null)],
+  ] as const)("blocks a staff pilot after %s", async (_name, change) => {
+    configureStaffPilot();
+    change();
+    await expect(
+      sendSms(sendOptions({ body: STAFF_PILOT_MESSAGES[0] })),
+    ).resolves.toMatchObject({ success: false });
+    expect(mocks.providerSend).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    { body: "Free text with a patient name" },
+    { body: STAFF_PILOT_MESSAGES[0], source: "appointment_reminder" },
+    { body: STAFF_PILOT_MESSAGES[0], source: "operator_resend" },
+  ])("blocks content and sources outside the staff pilot", async (options) => {
+    configureStaffPilot();
+    await expect(sendSms(sendOptions(options))).resolves.toMatchObject({
+      success: false,
+    });
+    expect(mocks.providerSend).not.toHaveBeenCalled();
   });
 
   it("persists accepted outcome and linked communication projection together", async () => {
@@ -828,6 +957,8 @@ describe("durable SMS dispatch", () => {
 
     const nextState = createLedgerDb();
     nextState.registrations.push({
+      status: "active",
+      provider: "telnyx",
       displayName: "Neighborhood Veterinary",
       providerCampaignId: null,
       providerBrandId: "brand-1",
@@ -853,6 +984,8 @@ describe("durable SMS dispatch", () => {
 
     const mismatchedState = createLedgerDb();
     mismatchedState.registrations.push({
+      status: "active",
+      provider: "telnyx",
       displayName: "Neighborhood Veterinary",
       providerCampaignId: "campaign-2",
       providerBrandId: "brand-1",
@@ -891,6 +1024,8 @@ describe("durable SMS dispatch", () => {
 
     const nextState = createLedgerDb();
     nextState.registrations.push({
+      status: "active",
+      provider: "telnyx",
       displayName: "Neighborhood Veterinary",
       providerCampaignId: "campaign-1",
       providerBrandId: "brand-1",
@@ -1064,6 +1199,8 @@ describe("durable SMS dispatch", () => {
 
     const nextState = createLedgerDb();
     nextState.registrations.push({
+      status: "active",
+      provider: "telnyx",
       displayName: "Neighborhood Veterinary",
       providerCampaignId: "campaign-1",
       providerBrandId: "brand-1",

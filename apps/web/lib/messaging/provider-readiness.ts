@@ -1,3 +1,7 @@
+import { isOwnedUsLocalNumber } from "./us-local-number";
+import type { MessagingProgramKind } from "@openpims/db";
+import { isDesignatedStaffPilot, isStaffPilotRecipient } from "./staff-pilot";
+import { campaignReferenceId } from "./registration-program";
 import {
   findOwnedPhoneNumbers,
   getA2pBrand,
@@ -6,7 +10,7 @@ import {
   getMessagingProfile,
   getMessagingProfileAutoresponses,
   messagingProfileAutoresponseSafetyIssues,
-  messagingProfileAutoresponsesForClinic,
+  messagingProfileAutoresponsesForProgram,
   messagingProfileSafetyIssues,
   openVpmMessagingProfileName,
 } from "@/lib/messaging/telnyx-provisioning";
@@ -19,6 +23,9 @@ export interface TelnyxProviderReadinessInput {
   senderE164: string;
   providerBrandId: string;
   providerCampaignId: string;
+  programKind: MessagingProgramKind;
+  staffPilotSenderE164: string | null;
+  staffPilotMessagingProfileId: string | null;
   registrationStatus: string;
   senderRegistrationStatus: string;
   webhookUrl: string;
@@ -51,11 +58,30 @@ export async function inspectTelnyxProviderReadiness(
     name: openVpmMessagingProfileName(input.locationId),
     webhookUrl: input.webhookUrl,
   });
+  if (
+    isDesignatedStaffPilot(input.practiceId) !==
+    (input.programKind === "staff_pilot")
+  ) {
+    blockers.push("registration does not match deployment program designation");
+  }
+  if (
+    input.programKind === "staff_pilot" &&
+    (isStaffPilotRecipient(input.practiceId, input.registrationBusinessPhone) ||
+      input.senderE164 !== input.staffPilotSenderE164 ||
+      input.messagingProfileId !== input.staffPilotMessagingProfileId ||
+      brand.vertical !== "TECHNOLOGY" ||
+      campaign.usecase !== "ACCOUNT_NOTIFICATION")
+  ) {
+    blockers.push(
+      "staff program sender, brand vertical or campaign use case mismatch",
+    );
+  }
   if (input.requireAutoresponses !== false) {
     blockers.push(
       ...messagingProfileAutoresponseSafetyIssues(
         autoresponses,
-        messagingProfileAutoresponsesForClinic({
+        messagingProfileAutoresponsesForProgram({
+          programKind: input.programKind,
           displayName: input.registrationDisplayName,
           businessPhone: input.registrationBusinessPhone,
         }),
@@ -65,6 +91,7 @@ export async function inspectTelnyxProviderReadiness(
   const ownedNumber = ownedNumbers.length === 1 ? ownedNumbers[0] : undefined;
   if (
     !ownedNumber ||
+    (input.programKind === "staff_pilot" && !isOwnedUsLocalNumber(ownedNumber)) ||
     ownedNumber.messagingProfileId !== input.messagingProfileId ||
     ownedNumber.status?.toLowerCase() !== "active"
   ) {
@@ -99,7 +126,8 @@ export async function inspectTelnyxProviderReadiness(
     (campaign.brandId !== undefined &&
       campaign.brandId !== input.providerBrandId) ||
     (campaign.referenceId !== undefined &&
-      campaign.referenceId !== `openvpm-clinic-${input.practiceId}`)
+      campaign.referenceId !==
+        campaignReferenceId(input.practiceId, input.programKind))
   ) {
     blockers.push("carrier campaign registration identity mismatch");
   }

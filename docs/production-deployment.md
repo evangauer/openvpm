@@ -294,6 +294,23 @@ must use the `KEY_` format; the Ed25519 webhook key and registration key must
 decode to 32 bytes). Use the Telnyx connection check in the platform-admin SMS configuration
 card to verify that the deployed key can read phone-number inventory.
 
+**Internal staff pilot.** Dedicate one hosted practice and location to the
+business that owns the staff test program. Before saving its registration, set
+`OPENVPM_SMS_STAFF_PILOT_PRACTICE_ID` to that practice UUID. Keep
+`OPENVPM_SMS_STAFF_PILOT_RECIPIENTS` private and list only explicitly
+designated test handsets, comma-separated in full +1 format. Create one
+synthetic contact per handset. Save the business’s own carrier registration.
+The program type is fixed when the record is first saved.
+
+After carrier approval, number assignment and the usual launch checks, open
+the practice’s public SMS opt-in page. Each participating staff member reads
+the disclosure and texts START from their designated handset to the published
+sender. The Inbox offers three fixed test-account messages. Each send checks
+the current roster, verified sender, template, handset consent and opt-out
+state. Existing clinic consent, free-form replies, reminders and operator
+resends cannot authorize a pilot message. Removing a handset from the roster
+blocks subsequent sends. STOP remains effective for every handset.
+
 **Activating a clinic.** Provider profiles are created disabled. In the
 platform-admin queue:
 
