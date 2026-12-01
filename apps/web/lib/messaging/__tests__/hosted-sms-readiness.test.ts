@@ -29,6 +29,20 @@ describe("hosted SMS readiness diagnostics", () => {
     expect(JSON.stringify(status)).not.toContain("legacy-key");
   });
 
+  it("reports staff roster readiness without exposing handsets", () => {
+    const practiceId = "00000000-0000-4000-8000-000000000001";
+    const handset = "+12025550127";
+    vi.stubEnv("OPENVPM_SMS_STAFF_PILOT_PRACTICE_ID", practiceId);
+    vi.stubEnv("OPENVPM_SMS_STAFF_PILOT_RECIPIENTS", handset);
+    const status = hostedSmsConfigurationDiagnostics();
+    expect(status.staffPilotHandsetsConfigured).toBe(true);
+    expect(JSON.stringify(status)).not.toContain(handset);
+    vi.stubEnv("OPENVPM_SMS_STAFF_PILOT_RECIPIENTS", handset + ",invalid");
+    expect(
+      hostedSmsConfigurationDiagnostics().staffPilotHandsetsConfigured,
+    ).toBe(false);
+  });
+
   it("requires exact one-practice and one-location pilot scopes", () => {
     vi.stubEnv("MESSAGING_PROVISIONING_ENABLED", "true");
     vi.stubEnv(

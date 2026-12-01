@@ -8,6 +8,7 @@ import {
   Loader2,
   ShieldCheck,
 } from "lucide-react";
+import type { MessagingProgramKind } from "@openpims/db";
 import { trpc } from "@/lib/trpc";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -16,6 +17,7 @@ import { Checkbox } from "@/components/ui/checkbox";
 import { toast } from "sonner";
 
 type FormState = {
+  programKind: MessagingProgramKind;
   entityType: "PRIVATE_PROFIT" | "NON_PROFIT";
   displayName: string;
   legalName: string;
@@ -34,6 +36,7 @@ type FormState = {
 };
 
 const EMPTY_FORM: FormState = {
+  programKind: "clinic",
   entityType: "PRIVATE_PROFIT",
   displayName: "",
   legalName: "",
@@ -65,6 +68,7 @@ export function MessagingRegistrationForm() {
     if (appliedInitialValues.current) return;
     if (data) {
       setForm({
+        programKind: data.programKind,
         entityType: data.entityType,
         displayName: data.displayName,
         legalName: data.legalName,
@@ -87,6 +91,7 @@ export function MessagingRegistrationForm() {
     if (data === null && defaults) {
       setForm((current) => ({
         ...current,
+        programKind: defaults.programKind,
         displayName: defaults.displayName,
         contactFirstName: defaults.contactFirstName,
         contactLastName: defaults.contactLastName,
@@ -100,6 +105,12 @@ export function MessagingRegistrationForm() {
     }
   }, [data, defaults]);
 
+  const staffPilot =
+    (data?.programKind ?? defaults?.programKind) === "staff_pilot";
+  const programMismatch =
+    data != null &&
+    defaults != null &&
+    data.programKind !== defaults.programKind;
   const submitted = Boolean(
     data?.providerBrandStatus || data?.providerCampaignStatus,
   );
@@ -144,9 +155,11 @@ export function MessagingRegistrationForm() {
             <ShieldCheck className="h-4 w-4" /> US carrier registration
           </h3>
           <p className="mt-1 max-w-2xl text-sm text-muted-foreground">
-            US carriers verify the clinic and its texting use case before
-            messages can send. Saving this form does not submit or charge
-            anything; your messaging administrator reviews it first.
+            {staffPilot
+              ? "US carriers review the technology business and its internal staff test-account notification program."
+              : "US carriers verify the clinic and its texting use case before messages can send."}{" "}
+            When you save the form, your messaging administrator reviews it
+            first.
           </p>
         </div>
         {data ? (
@@ -166,6 +179,12 @@ export function MessagingRegistrationForm() {
         ) : null}
       </div>
 
+      {programMismatch ? (
+        <p className="text-sm text-destructive" role="alert">
+          The saved program differs from this practice’s deployment designation.
+          Contact your messaging administrator.
+        </p>
+      ) : null}
       {data?.statusDetail ? (
         <div className="rounded-md bg-muted/50 p-3 text-sm text-muted-foreground">
           {data.status === "active" ? (
@@ -181,12 +200,16 @@ export function MessagingRegistrationForm() {
       {defaults ? (
         <div className="rounded-lg border border-primary/20 bg-primary/5 p-4">
           <p className="text-sm font-medium text-foreground">
-            Your clinic&apos;s SMS policies are ready
+            {staffPilot
+              ? "Staff pilot SMS policies"
+              : "Your clinic’s SMS policies are ready"}
           </p>
           <p className="mt-1 text-xs leading-5 text-muted-foreground">
             OpenVPM hosts the privacy policy, messaging terms, and exact consent
-            disclosure carriers need to review. You can use these links now or
-            replace them with your own public HTTPS pages.
+            disclosure carriers need to review.{" "}
+            {staffPilot
+              ? "These public pages describe the staff pilot."
+              : "You can use these links now or replace them with your own public HTTPS pages."}
           </p>
           <div className="mt-2 flex flex-wrap gap-x-4 gap-y-2 text-xs">
             <a
@@ -231,13 +254,19 @@ export function MessagingRegistrationForm() {
             className="flex h-10 w-full rounded-md border border-input bg-background px-3 py-2 text-sm disabled:opacity-50"
           >
             <option value="PRIVATE_PROFIT">
-              Private practice / for-profit
+              {staffPilot
+                ? "Private for-profit business"
+                : "Private practice / for-profit"}
             </option>
             <option value="NON_PROFIT">Non-profit</option>
           </select>
         </Field>
         <TextField
-          label="Clinic name clients know"
+          label={
+            staffPilot
+              ? "Business name staff recognize"
+              : "Clinic name clients know"
+          }
           value={form.displayName}
           onChange={(v) => update("displayName", v)}
           disabled={submitted}
@@ -282,7 +311,12 @@ export function MessagingRegistrationForm() {
           disabled={submitted}
         />
         <TextField
-          label="Business phone"
+          label={staffPilot ? "Public SMS help phone" : "Business phone"}
+          description={
+            staffPilot
+              ? "Carrier keyword replies include this business number. Use a support line separate from staff handsets."
+              : undefined
+          }
           type="tel"
           value={form.businessPhone}
           onChange={(v) => update("businessPhone", v)}
@@ -313,28 +347,36 @@ export function MessagingRegistrationForm() {
           disabled={submitted}
         />
         <TextField
-          label="Clinic website or professional profile (HTTPS)"
+          label={
+            staffPilot
+              ? "Business website (HTTPS)"
+              : "Clinic website or professional profile (HTTPS)"
+          }
           type="url"
           value={form.website}
           onChange={(v) => update("website", v)}
           disabled={submitted}
-          description="A public clinic website, Google Business short link, or professional profile (100 characters max)."
+          description={
+            staffPilot
+              ? "Public website of the registered technology business (100 characters max)."
+              : "A public clinic website, Google Business short link, or professional profile (100 characters max)."
+          }
         />
         <TextField
           label="SMS privacy policy URL (optional)"
           type="url"
           value={form.privacyPolicyUrl}
           onChange={(v) => update("privacyPolicyUrl", v)}
-          disabled={submitted}
-          description="Leave blank to use the OpenVPM-hosted clinic policy."
+          disabled={submitted || staffPilot}
+          description="Leave blank to use the OpenVPM-hosted program policy."
         />
         <TextField
           label="SMS terms URL (optional)"
           type="url"
           value={form.termsUrl}
           onChange={(v) => update("termsUrl", v)}
-          disabled={submitted}
-          description="Leave blank to use the OpenVPM-hosted clinic terms."
+          disabled={submitted || staffPilot}
+          description="Leave blank to use the OpenVPM-hosted program terms."
         />
       </div>
 
@@ -348,10 +390,12 @@ export function MessagingRegistrationForm() {
               className="mt-0.5"
             />
             <span>
-              I certify these details are accurate, clients consent before any
-              SMS is sent, SMS opt-in data is not sold or shared for third-party
-              marketing, and the linked policies explain message frequency,
-              message/data rates, HELP, and STOP opt-out.
+              {staffPilot
+                ? "I certify that these details identify our technology business. Participation is voluntary. Only pre-approved staff enroll by reading our disclosure and texting START from their own handset. Messages contain synthetic test-account updates and acknowledgments."
+                : "I certify these details are accurate and clients consent before any SMS is sent."}{" "}
+              SMS opt-in data is not sold or shared for third-party marketing,
+              and the linked policies explain message frequency, message/data
+              rates, HELP, and STOP opt-out.
             </span>
           </label>
           <p className="text-xs text-muted-foreground">
@@ -360,7 +404,7 @@ export function MessagingRegistrationForm() {
         </div>
         <Button
           type="button"
-          disabled={submitted || !attested || save.isPending}
+          disabled={submitted || programMismatch || !attested || save.isPending}
           onClick={() =>
             save.mutate({
               ...form,

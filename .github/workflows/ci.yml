@@ -394,7 +394,15 @@ jobs:
           MESSAGING_PROVISIONING_ENABLED: "false"
           MESSAGING_INBOUND_ENABLED: "false"
           MESSAGING_SENDING_ENABLED: "false"
-        run: pnpm --filter @openpims/web exec vitest run lib/messaging/__tests__/sms-concurrency-drill.integration.test.ts
+        run: >-
+          pnpm --filter @openpims/web exec vitest run
+          lib/messaging/__tests__/sms-concurrency-drill.integration.test.ts
+          lib/messaging/__tests__/public-staff-pilot.test.ts
+
+      - name: Verify staff pilot dispatch as the application database user
+        env:
+          SMS_STAFF_PILOT_DB_INTEGRATION: "1"
+        run: pnpm --filter @openpims/web exec vitest run lib/messaging/__tests__/staff-pilot-dispatch.integration.test.ts
 
       # The reminder sweep is a candidate list. Prove against real PostgreSQL
       # that dispatch-time revalidation honors clinic enablement, each clinic's

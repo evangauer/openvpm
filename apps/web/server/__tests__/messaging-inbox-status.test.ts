@@ -31,7 +31,8 @@ function thenableRows(rows: Record<string, unknown>[]) {
 function createDb(rows: Record<string, unknown>[]) {
   const results = [[{ id: PRACTICE_ID }], rows];
   const where = vi.fn(() => thenableRows(results.shift() ?? []));
-  const leftJoin = vi.fn(() => ({ where }));
+  const joined = { where, leftJoin: () => joined };
+  const leftJoin = () => joined;
   const from = vi.fn(() => ({ leftJoin, where }));
   const select = vi.fn(() => ({ from }));
 

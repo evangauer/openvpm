@@ -4,6 +4,11 @@ import { db } from "@openpims/db/client";
 import { messagingRegistrations, practices } from "@openpims/db";
 import { appBaseUrl } from "@/lib/app-url";
 import { withSystem } from "@/lib/tenant-db";
+import {
+  isDesignatedStaffPilot,
+  staffPilotEnrollmentOpen,
+} from "./staff-pilot";
+import { getStaffPilotNumberInTransaction } from "./staff-pilot-sender";
 
 const practiceIdSchema = z.string().guid();
 
@@ -12,7 +17,14 @@ export type PublicMessagingProgram = {
   displayName: string;
   businessPhone: string | null;
   website: string | null;
-};
+} & (
+  | { programKind: "clinic" }
+  | {
+      programKind: "staff_pilot";
+      senderE164: string | null;
+      enrollmentOpen: boolean;
+    }
+);
 
 function publicHttpsUrlOrNull(value: string | null): string | null {
   if (!value) return null;
@@ -44,8 +56,7 @@ export function messagingProgramUrls(
 }
 
 /**
- * Load only the clinic details that are appropriate for a public carrier and
- * client-facing SMS disclosure. Legal names, addresses, EINs, and registration
+ * Load only public program details. Legal names, addresses, EINs, and registration
  * contacts intentionally never cross this boundary.
  */
 export async function getPublicMessagingProgram(
@@ -64,14 +75,13 @@ export async function getPublicMessagingProgram(
         registrationDisplayName: messagingRegistrations.displayName,
         registrationBusinessPhone: messagingRegistrations.businessPhone,
         registrationWebsite: messagingRegistrations.website,
+        programKind: messagingRegistrations.programKind,
+        registrationDeletedAt: messagingRegistrations.deletedAt,
       })
       .from(practices)
       .leftJoin(
         messagingRegistrations,
-        and(
-          eq(messagingRegistrations.practiceId, practices.id),
-          isNull(messagingRegistrations.deletedAt),
-        ),
+        eq(messagingRegistrations.practiceId, practices.id),
       )
       .where(
         and(
@@ -83,12 +93,42 @@ export async function getPublicMessagingProgram(
       .limit(1);
 
     if (!row) return null;
+    const staffDesignated = isDesignatedStaffPilot(row.practiceId);
+    if (row.programKind === "staff_pilot" || staffDesignated) {
+      if (
+        !staffDesignated ||
+        row.programKind !== "staff_pilot" ||
+        !row.registrationDisplayName?.trim() ||
+        row.registrationDeletedAt
+      ) {
+        return null;
+      }
+      const number = await getStaffPilotNumberInTransaction(tx, row.practiceId);
+      return {
+        practiceId: row.practiceId,
+        programKind: "staff_pilot",
+        displayName: row.registrationDisplayName.trim(),
+        businessPhone: null,
+        website: publicHttpsUrlOrNull(row.registrationWebsite),
+        senderE164: number?.senderE164 ?? null,
+        enrollmentOpen: Boolean(
+          number?.active &&
+          staffPilotEnrollmentOpen(row.practiceId, number.locationId),
+        ),
+      };
+    }
+    const registered = !row.registrationDeletedAt;
     return {
       practiceId: row.practiceId,
-      displayName: row.registrationDisplayName || row.practiceName,
-      businessPhone: row.registrationBusinessPhone || row.practicePhone || null,
+      programKind: "clinic",
+      displayName:
+        (registered && row.registrationDisplayName) || row.practiceName,
+      businessPhone:
+        (registered && row.registrationBusinessPhone) ||
+        row.practicePhone ||
+        null,
       website: publicHttpsUrlOrNull(
-        row.registrationWebsite || row.practiceWebsite
+        (registered && row.registrationWebsite) || row.practiceWebsite,
       ),
     };
   });

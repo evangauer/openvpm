@@ -25,6 +25,8 @@ import { rowsFromExecute } from "@/lib/db/execute-rows";
 import { withSystem } from "@/lib/tenant-db";
 import { mergeRegistrationStatus } from "./a2p-lifecycle";
 import {
+  findClientIdByPhoneInTransaction,
+  staffPilotStartSenderInTransaction,
   findMessagingLocationCandidatesForWebhookInTransaction,
   lockMessagingLocationIdentityInTransaction,
   type InboundSmsClassification,
@@ -508,6 +510,16 @@ export async function ingestSmsProviderEvent(
 ): Promise<IngestSmsProviderEventResult> {
   const normalizedValues = valuesForInsert(input);
   return withSystem(db, async (tx) => {
+    // A carrier can repeat one message under a different event ID. Serialize
+    // first receipt by message, including before a location can be attributed.
+    if (
+      normalizedValues.kind === "inbound" &&
+      normalizedValues.provider === "telnyx"
+    ) {
+      await tx.execute(
+        sql`select pg_advisory_xact_lock(hashtextextended(${"sms-telnyx-inbound:" + normalizedValues.providerMessageId}, 0))`,
+      );
+    }
     const [preExisting] = await tx
       .select({
         id: smsProviderEvents.id,
@@ -584,9 +596,56 @@ export async function ingestSmsProviderEvent(
       // practice union; never append a later out-of-order practice lock.
       throw new Error("Provider event identity changed during intake");
     }
+    let staffPilotEnrollmentClientId: string | null = null;
+    const attributed = resolution.attribution;
+    if (
+      !existingAfterLocks &&
+      attributed?.locationId &&
+      normalizedValues.kind === "inbound" &&
+      normalizedValues.provider === "telnyx" &&
+      normalizedValues.providerEventType === "message.received" &&
+      normalizedValues.inboundClassification === "start"
+    ) {
+      const sender = await staffPilotStartSenderInTransaction(tx, {
+        practiceId: attributed.practiceId,
+        locationId: attributed.locationId,
+        provider: normalizedValues.provider,
+        phone: normalizedValues.fromE164,
+        keyword: normalizedValues.messageBody.toUpperCase(),
+        carrierRecipient: {
+          senderE164: normalizedValues.toE164,
+          messagingProfileId: normalizedValues.messagingProfileId,
+        },
+      });
+      if (sender) {
+        const [earlierReceipt] = await tx
+          .select({ id: smsProviderEvents.id })
+          .from(smsProviderEvents)
+          .where(
+            and(
+              eq(smsProviderEvents.provider, normalizedValues.provider),
+              eq(smsProviderEvents.kind, "inbound"),
+              eq(
+                smsProviderEvents.providerMessageId,
+                normalizedValues.providerMessageId,
+              ),
+            ),
+          )
+          .limit(1);
+        if (!earlierReceipt) {
+          staffPilotEnrollmentClientId = await findClientIdByPhoneInTransaction(
+            tx,
+            attributed.practiceId,
+            normalizedValues.fromE164,
+            { lockForShare: true },
+          );
+        }
+      }
+    }
     const receiptTime = input.receivedAt ?? sql`statement_timestamp()`;
     const values = {
       ...normalizedValues,
+      staffPilotEnrollmentClientId,
       receivedAt: receiptTime,
       nextAttemptAt: receiptTime,
       practiceId: resolution.attribution?.practiceId ?? null,
@@ -1263,6 +1322,11 @@ async function projectLockedEventInTransaction(
       practiceId: attribution.practiceId,
       locationId: attribution.locationId,
       fromPhone: event.fromE164,
+      staffPilotEnrollmentClientId: event.staffPilotEnrollmentClientId,
+      carrierRecipient: {
+        senderE164: event.toE164,
+        messagingProfileId: event.messagingProfileId,
+      },
       text: event.messageBody,
       providerMessageId: event.providerMessageId,
       classification: event.inboundClassification,

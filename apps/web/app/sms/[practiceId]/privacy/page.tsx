@@ -10,6 +10,32 @@ export default async function SmsPrivacyPage({
   const program = await getPublicMessagingProgram(practiceId);
   if (!program) notFound();
 
+  if (program.programKind === "staff_pilot") {
+    return (
+      <>
+        <p className="font-medium text-primary">{program.displayName}</p>
+        <h1>Staff SMS pilot privacy policy</h1>
+        <p>
+          {program.displayName} uses approved staff mobile numbers, message contents,
+          delivery records, and consent and opt-out records to operate and support its
+          internal test-account messaging pilot.
+        </p>
+        <h2>Use and sharing</h2>
+        <p>
+          OpenVPM, messaging providers, and carriers process the information needed
+          to route messages, confirm delivery, and honor your choices. Mobile numbers
+          and SMS opt-in information are not sold or shared with third parties or
+          affiliates for marketing.
+        </p>
+        <h2>Your choices</h2>
+        <p>
+          Reply STOP to end messages or HELP for help. Contact your pilot administrator
+          with privacy questions or to report a change to your mobile number.
+        </p>
+      </>
+    );
+  }
+
   return (
     <>
       <p className="font-medium text-primary">{program.displayName}</p>

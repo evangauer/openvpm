@@ -12,6 +12,25 @@ export default async function SmsProgramPage({
   if (!program) notFound();
   const root = "/sms/" + encodeURIComponent(program.practiceId);
 
+  if (program.programKind === "staff_pilot") {
+    return (
+      <>
+        <h1>{program.displayName} staff SMS pilot</h1>
+        <p>
+          Approved staff can receive status notifications about synthetic test
+          accounts and reply to acknowledge them. Participation is optional.
+          Message frequency varies. Message and data rates may apply.
+        </p>
+        <ul>
+          <li><Link href={root + "/opt-in"}>Read the staff opt-in disclosure</Link></li>
+          <li><Link href={root + "/privacy"}>SMS privacy policy</Link></li>
+          <li><Link href={root + "/terms"}>SMS terms and conditions</Link></li>
+        </ul>
+        <p>Reply STOP to end messages or HELP for help.</p>
+      </>
+    );
+  }
+
   return (
     <>
       <p className="font-medium text-primary">Clinic text messaging</p>

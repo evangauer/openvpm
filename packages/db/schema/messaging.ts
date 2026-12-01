@@ -41,6 +41,13 @@ export const messagingBusinessEntityTypeEnum = pgEnum(
   ["PRIVATE_PROFIT", "NON_PROFIT"],
 );
 
+export const messagingProgramKindEnum = pgEnum("messaging_program_kind", [
+  "clinic",
+  "staff_pilot",
+]);
+export type MessagingProgramKind =
+  (typeof messagingProgramKindEnum.enumValues)[number];
+
 /**
  * Practice-level A2P registration. A legal entity registers one carrier brand
  * and campaign, then each location number is assigned to that campaign.
@@ -57,6 +64,13 @@ export const messagingRegistrations = pgTable(
       .notNull()
       .references(() => practices.id),
     provider: varchar("provider", { length: 16 }).notNull().default("telnyx"),
+    programKind: messagingProgramKindEnum("program_kind")
+      .notNull()
+      .default("clinic"),
+    staffPilotMessagingProfileId: varchar("staff_pilot_messaging_profile_id", {
+      length: 128,
+    }),
+    staffPilotSenderE164: varchar("staff_pilot_sender_e164", { length: 16 }),
     entityType: messagingBusinessEntityTypeEnum("entity_type").notNull(),
     displayName: varchar("display_name", { length: 100 }).notNull(),
     legalName: varchar("legal_name", { length: 100 }).notNull(),
@@ -112,6 +126,14 @@ export const messagingRegistrations = pgTable(
     ),
     attestedByIdx: index("messaging_registrations_attested_by_idx").on(
       t.complianceAttestedBy,
+    ),
+    staffPilotSenderCheck: check(
+      "messaging_registrations_staff_pilot_sender_check",
+      sql`(${t.staffPilotSenderE164} is null and ${t.staffPilotMessagingProfileId} is null) or (${t.programKind} = 'staff_pilot' and ${t.staffPilotSenderE164} is not null and ${t.staffPilotSenderE164} ~ '^[+]1[0-9]{10}$' and nullif(trim(${t.staffPilotMessagingProfileId}), '') is not null)`,
+    ),
+    staffPilotUsecaseCheck: check(
+      "messaging_registrations_staff_pilot_usecase_check",
+      sql`${t.programKind} <> 'staff_pilot' or ${t.campaignUsecase} = 'ACCOUNT_NOTIFICATION'`,
     ),
     taxIdLast4Check: check(
       "messaging_registrations_tax_id_last4_check",
