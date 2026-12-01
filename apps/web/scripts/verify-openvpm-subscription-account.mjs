@@ -8,7 +8,7 @@ const required = ["ACCOUNT_ID", "SECRET_KEY", "SUBSCRIPTION_WEBHOOK_SECRET", "PR
 // DEFAULT_METER_EVENT_NAMES in apps/web/lib/billing/stripe-meters.ts.
 const overageSpecs = [
   ["PRICE_AI_ACTION_OVERAGE", 8, process.env.STRIPE_METER_EVENT_AI_ACTION_OVERAGE?.trim() || "openvpm_ai_action_overage"],
-  ["PRICE_SCRIBE_MINUTE_OVERAGE", 2, process.env.STRIPE_METER_EVENT_SCRIBE_MINUTE_OVERAGE?.trim() || "openvpm_scribe_minute_overage"],
+  ["PRICE_SCRIBE_MINUTE_OVERAGE", 3, process.env.STRIPE_METER_EVENT_SCRIBE_MINUTE_OVERAGE?.trim() || "openvpm_scribe_minute_overage"],
   ["PRICE_TEXT_SEGMENT_OVERAGE", 4, process.env.STRIPE_METER_EVENT_TEXT_SEGMENT_OVERAGE?.trim() || "openvpm_text_segment_overage"],
 ];
 const missing = required.filter((name) => !get(name));
