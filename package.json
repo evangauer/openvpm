@@ -37,6 +37,7 @@
       "drizzle-kit@0.31.10>@esbuild-kit/esm-loader": "-",
       "axios": "1.20.0",
       "brace-expansion": "2.1.4",
+      "cross-spawn@7": "7.1.0",
       "browserslist": "4.28.7",
       "dompurify": "3.4.17",
       "fast-xml-builder": "1.1.7",
