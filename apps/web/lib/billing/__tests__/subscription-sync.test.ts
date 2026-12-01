@@ -231,12 +231,59 @@ describe("billing sync practice scoping", () => {
       "price_scribe_minute",
       "price_text_segment",
     ]);
+    // Stripe refuses `clear_usage` on a flexible-mode subscription.
+    expect(mocks.del).toHaveBeenCalledWith("si_ai_old", {
+      proration_behavior: "none",
+    });
+    expect(mocks.del).toHaveBeenCalledWith("si_sms_old", {
+      proration_behavior: "none",
+    });
+  });
+
+  it("clears usage when retiring the earlier prices on a classic-mode plan", async () => {
+    stubOverageEnv();
+    mocks.retrieve.mockResolvedValue({
+      billing_mode: { type: "classic" },
+      items: {
+        data: [
+          { id: "si_monthly", price: { id: "price_monthly" } },
+          { id: "si_ai_old", price: { id: "price_ai_old" } },
+        ],
+      },
+    });
+    const { db, sets } = syncDb({ stripeSubscriptionId: "sub_c", recoveryHold: false });
+
+    await expect(
+      syncPracticeSubscriptionQuantities({ db, practiceId: "practice-c" }),
+    ).resolves.toMatchObject({ status: "ok" });
+
+    expect(mocks.migrate).not.toHaveBeenCalled();
     expect(mocks.del).toHaveBeenCalledWith("si_ai_old", {
       clear_usage: true,
       proration_behavior: "none",
     });
-    expect(mocks.del).toHaveBeenCalledWith("si_sms_old", {
-      clear_usage: true,
+    expect(sets).toContainEqual(
+      expect.objectContaining({ usageMetersAttachedAt: expect.anything() }),
+    );
+  });
+
+  it("retires the earlier prices without clear_usage after migrating an annual plan", async () => {
+    stubOverageEnv();
+    mocks.retrieve.mockResolvedValue({
+      billing_mode: { type: "classic" },
+      items: {
+        data: [
+          { id: "si_annual", price: { id: "price_annual" } },
+          { id: "si_ai_old", price: { id: "price_ai_old" } },
+        ],
+      },
+    });
+    const { db } = syncDb({ stripeSubscriptionId: "sub_a", recoveryHold: false });
+
+    await syncPracticeSubscriptionQuantities({ db, practiceId: "practice-a" });
+
+    expect(mocks.migrate).toHaveBeenCalledOnce();
+    expect(mocks.del).toHaveBeenCalledWith("si_ai_old", {
       proration_behavior: "none",
     });
   });
