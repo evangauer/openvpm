@@ -470,6 +470,28 @@ function SettingsPageInner() {
   );
 }
 
+function DemoEmailPreferencePreview() {
+  const [enabled, setEnabled] = useState(false);
+  return (
+    <label className="flex cursor-pointer items-start gap-3 rounded-md border border-border p-3">
+      <Checkbox
+        checked={enabled}
+        onChange={(event) => setEnabled(event.currentTarget.checked)}
+        aria-describedby="demo-email-preference-description"
+      />
+      <span className="min-w-0 flex-1">
+        <span className="block text-sm font-medium">Product guidance and feedback</span>
+        <span
+          id="demo-email-preference-description"
+          className="mt-1 block text-xs leading-5 text-muted-foreground"
+        >
+          Setup tips, product updates, and requests for feedback.
+        </span>
+      </span>
+    </label>
+  );
+}
+
 // ── Practice Info ───────────────────────────────────────────
 function PracticeInfoTab() {
   const utils = trpc.useUtils();
@@ -906,12 +928,15 @@ function PracticeInfoTab() {
           <div className="space-y-1">
             <h3 className="text-sm font-semibold">Emails from OpenVPM</h3>
             <p className="text-xs text-muted-foreground">
-              Controls optional email OpenVPM sends to your clinic, not messages
-              your clinic sends to pet owners.
+              {marketingEmailPreference?.preview
+                ? "Try the sample clinic’s email setting. Your choice applies only to this preview and resets when you leave Practice Info."
+                : "Controls optional email OpenVPM sends to your clinic, not messages your clinic sends to pet owners."}
             </p>
           </div>
 
-          {marketingEmailPreferenceError ? (
+          {marketingEmailPreference?.preview ? (
+            <DemoEmailPreferencePreview />
+          ) : marketingEmailPreferenceError ? (
             <div className="space-y-3" role="alert">
               <p className="text-sm text-destructive">
                 We couldn&apos;t load this email preference.

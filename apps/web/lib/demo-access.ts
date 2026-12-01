@@ -33,6 +33,14 @@ export function demoModeEnabled(): boolean {
   return process.env.NEXT_PUBLIC_DEMO_MODE?.trim() === "true";
 }
 
+/** The shared sample logins are authenticated by the demo provider. */
+export function isSharedDemoUser(email: string | null | undefined): boolean {
+  return (
+    demoModeEnabled() &&
+    Object.values(DEMO_ROLE_EMAILS).some((demoEmail) => demoEmail === email)
+  );
+}
+
 export function normalizeDemoAccessEmail(email: string): string {
   return email.trim().toLowerCase();
 }
