@@ -9,6 +9,7 @@ overrides:
   drizzle-kit@0.31.10>@esbuild-kit/esm-loader: '-'
   axios: 1.20.0
   brace-expansion: 2.1.4
+  cross-spawn@7: 7.1.0
   browserslist: 4.28.7
   dompurify: 3.4.17
   fast-xml-builder: 1.1.7
@@ -2404,8 +2405,8 @@ packages:
   core-js@3.49.0:
     resolution: {integrity: sha512-es1U2+YTtzpwkxVLwAFdSpaIMyQaq0PBgm3YD1W3Qpsn1NAmO3KSgZfu+oGSWVu6NvLHoHCV/aYcsE5wiB7ALg==}
 
-  cross-spawn@7.0.6:
-    resolution: {integrity: sha512-uV2QOWP2nWzsy2aMp8aRibhi9dlzF5Hgh5SHaB9OiTGEyDTiJJyx0uy51QXdyWbtAHNua4XJzUKca3OzKUd3vA==}
+  cross-spawn@7.1.0:
+    resolution: {integrity: sha512-/PHUIV1x/hZLpJN8KmyV2aYkT8pll4RjQ59TmhwkL/9B4HdOtlBQ2pos6iB2cfVRzpGHk3HXlRa8sdVYrPjIYw==}
     engines: {node: '>= 8'}
 
   css-line-break@2.1.0:
@@ -5728,7 +5729,7 @@ snapshots:
   core-js@3.49.0:
     optional: true
 
-  cross-spawn@7.0.6:
+  cross-spawn@7.1.0:
     dependencies:
       path-key: 3.1.1
       shebang-command: 2.0.0
@@ -5955,7 +5956,7 @@ snapshots:
 
   execa@5.1.1:
     dependencies:
-      cross-spawn: 7.0.6
+      cross-spawn: 7.1.0
       get-stream: 6.0.1
       human-signals: 2.1.0
       is-stream: 2.0.1

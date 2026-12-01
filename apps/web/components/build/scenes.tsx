@@ -18,7 +18,7 @@ import {
   Moon,
   PawPrint,
   Plus,
-  Rocket,
+  MessageSquare,
   Sun,
   Sunrise,
   Truck,
@@ -1489,13 +1489,13 @@ interface ScenePoint {
   text: string;
 }
 
-/** The gate's case for starting today: everything the plan includes. */
+/** Features and activation requirements shown before Cloud checkout. */
 export function GateSummary({ draft }: SceneProps) {
   const offered = draft.services.filter((service) => service.on).length;
   const included: ScenePoint[] = [
     { icon: Users, text: "Unlimited staff, with no per-seat fees" },
-    { icon: CalendarCheck, text: "Online booking, reminders, and a client portal in your brand" },
-    { icon: FileText, text: "AI-drafted SOAP notes you review and sign" },
+    { icon: CalendarCheck, text: "Online booking, email reminders, and a branded client portal" },
+    { icon: FileText, text: "Scribe drafts SOAP notes after OpenVPM approves your clinic and an admin turns it on" },
     { icon: CreditCard, text: "Card payments straight to your own Stripe account" },
     {
       icon: LifeBuoy,
@@ -1503,12 +1503,12 @@ export function GateSummary({ draft }: SceneProps) {
         ? `Help moving your records from ${namedSystem(draft)}`
         : "Help bringing your clients, pets, and history with you",
     },
-    { icon: Rocket, text: "New features every week, at no extra cost" },
+    { icon: MessageSquare, text: "Texting needs separate activation after your first paid invoice and carrier approval" },
   ];
   return (
     <div>
       <p className="mb-3 text-[13px] font-semibold uppercase tracking-[0.06em] text-slate-500">
-        Everything included
+        Your Cloud plan
       </p>
       <ul className="space-y-2.5 [@media(max-height:720px)]:lg:space-y-1.5">
         {included.map(({ icon: Icon, text }) => (

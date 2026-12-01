@@ -1,6 +1,7 @@
 "use client";
 
 import { track } from "@vercel/analytics";
+import { acquisitionFromSearchParams } from "@/lib/acquisition";
 import type { FunnelEventName } from "@/lib/funnel-analytics";
 import { getFunnelVisitorId } from "@/lib/funnel-visitor";
 
@@ -43,7 +44,7 @@ export function trackFunnelEvent(
     const path =
       typeof cleaned.path === "string"
         ? cleaned.path
-        : `${window.location.pathname}${window.location.search}`;
+        : window.location.pathname;
     const source =
       typeof cleaned.source === "string" ? cleaned.source : undefined;
 
@@ -64,4 +65,23 @@ export function trackFunnelEvent(
   } catch {
     // First-party funnel recording must never break the product journey.
   }
+}
+
+/** Use signup's validated placement and campaign fields on every step of the
+ * walkthrough. The anonymous visitor ID travels only in the first-party event.
+ */
+export function trackSignupFunnelEvent(
+  name: FunnelEventName,
+  props: FunnelProps,
+): void {
+  if (typeof window === "undefined") return;
+  const acquisition = acquisitionFromSearchParams(
+    new URLSearchParams(window.location.search),
+  );
+  trackFunnelEvent(name, {
+    ...props,
+    source: acquisition?.source ?? props.source,
+    campaign: acquisition?.campaign ?? props.campaign,
+    utm_medium: acquisition?.medium,
+  });
 }

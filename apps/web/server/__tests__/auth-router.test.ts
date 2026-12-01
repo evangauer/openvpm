@@ -828,6 +828,10 @@ describe("auth router input validation", () => {
     vi.stubEnv("HOSTED_PREVIEW_PERCENT", "100");
     mocks.billingEnforced.mockReturnValue(true);
     const { db, insertValues, updateSet } = createRegistrationDb();
+    const acquisition = {
+      funnelId: "11111111-1111-4111-8111-111111111111",
+      source: "homepage_hero",
+    };
     const build = {
       practiceType: "mobile" as const,
       currentSystem: "shepherd" as const,
@@ -844,7 +848,7 @@ describe("auth router input validation", () => {
         password: "password123",
         practiceName: "Cedar Mobile Vet",
         country: "US",
-        acquisition: { funnelId: "11111111-1111-4111-8111-111111111111" },
+        acquisition,
         build,
       }),
     ).resolves.toMatchObject({
@@ -862,6 +866,7 @@ describe("auth router input validation", () => {
     );
     expect(updateSet).toHaveBeenCalledWith({
       settings: expect.objectContaining({
+        acquisition: { ...acquisition, capturedAt: expect.any(String) },
         brandColor: "#7c3aed",
         buildFlow: expect.objectContaining({
           version: 1,
