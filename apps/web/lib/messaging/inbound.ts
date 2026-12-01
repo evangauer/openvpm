@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { and, desc, eq, isNull, or, sql, type SQL } from "drizzle-orm";
+import { and, desc, eq, isNull, sql, type SQL } from "drizzle-orm";
 import { db, type Database } from "@openpims/db/client";
 import {
   clients,
@@ -21,6 +21,7 @@ import {
 import { normalizeE164 } from "./phone";
 import {
   acquireSmsRecipientLockInTransaction,
+  clientPhoneMatchesE164,
   revokeSmsConsentAfterRecipientLockInTransaction,
 } from "./suppression";
 
@@ -105,20 +106,6 @@ export function inboundSmsDedupeKey(
 function nonBlank(value: string | null | undefined): string | null {
   const trimmed = value?.trim();
   return trimmed ? trimmed : null;
-}
-
-function normalizedClientPhoneCondition(e164: string): SQL | null {
-  const normalized = normalizeE164(e164);
-  if (!normalized) return null;
-  const fullDigits = normalized.replace(/\D/g, "");
-  const nationalDigits =
-    normalized.startsWith("+1") && fullDigits.length === 11
-      ? fullDigits.slice(1)
-      : fullDigits;
-  return or(
-    sql`regexp_replace(${clients.phone}, '\D', '', 'g') = ${fullDigits}`,
-    sql`regexp_replace(${clients.phone}, '\D', '', 'g') = ${nationalDigits}`,
-  )!;
 }
 
 async function findMessagingLocationsMatching(
@@ -328,8 +315,9 @@ export async function findClientIdByPhoneInTransaction(
   practiceId: string,
   e164: string,
 ): Promise<string | null> {
-  const phoneCondition = normalizedClientPhoneCondition(e164);
-  if (!phoneCondition) return null;
+  const destination = normalizeE164(e164);
+  if (!destination) return null;
+  const phoneCondition = clientPhoneMatchesE164(destination);
   const matches = await tx
     .select({ id: clients.id })
     .from(clients)
@@ -412,10 +400,10 @@ async function applyInboundSmsOptInInTransaction(
   stale: boolean;
 }> {
   const destination = normalizeE164(opts.phone);
-  const phoneCondition = normalizedClientPhoneCondition(opts.phone);
-  if (!destination || !phoneCondition) {
+  if (!destination) {
     return { clientId: null, remainsSuppressed: true, stale: false };
   }
+  const phoneCondition = clientPhoneMatchesE164(destination);
 
   const matches = await tx
     .select({ id: clients.id })

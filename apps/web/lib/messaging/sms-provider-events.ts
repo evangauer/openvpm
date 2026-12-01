@@ -1,5 +1,14 @@
 import { createHash } from "node:crypto";
-import { and, asc, eq, inArray, isNull, lte, sql } from "drizzle-orm";
+import {
+  and,
+  asc,
+  eq,
+  getTableColumns,
+  inArray,
+  isNull,
+  lte,
+  sql,
+} from "drizzle-orm";
 import {
   locationMessaging,
   messagingRegistrationEvents,
@@ -42,6 +51,14 @@ const MAX_OCCURRED_AT_AGE_MS = 30 * 24 * 60 * 60 * 1_000;
 const MAX_OCCURRED_AT_FUTURE_MS = 10 * 60 * 1_000;
 const MAX_PROJECTION_ATTEMPTS = 12;
 const SAFE_TOKEN = /^[A-Za-z0-9_.:-]+$/;
+
+// Statement time is stable across all columns in a transition. The bounds also
+// keep attempts monotonic for rows previously written by a faster app clock.
+const attemptTime = sql`greatest(statement_timestamp(), ${smsProviderEvents.receivedAt}, ${smsProviderEvents.lastAttemptAt})`;
+const projectionFields = {
+  ...getTableColumns(smsProviderEvents),
+  deferred: sql<boolean>`${smsProviderEvents.nextAttemptAt} > statement_timestamp()`,
+};
 
 type SmsProviderEventBase = {
   provider: InboundSmsProvider;
@@ -567,8 +584,11 @@ export async function ingestSmsProviderEvent(
       // practice union; never append a later out-of-order practice lock.
       throw new Error("Provider event identity changed during intake");
     }
+    const receiptTime = input.receivedAt ?? sql`statement_timestamp()`;
     const values = {
       ...normalizedValues,
+      receivedAt: receiptTime,
+      nextAttemptAt: receiptTime,
       practiceId: resolution.attribution?.practiceId ?? null,
       locationId: resolution.attribution?.locationId ?? null,
     };
@@ -639,7 +659,6 @@ export async function ingestSmsProviderEvent(
           smsProviderEventConflicts.incomingRawBodyFingerprintSha256,
         ],
       });
-    const now = new Date();
     if (
       original.state === "pending" ||
       original.state === "retry" ||
@@ -651,8 +670,8 @@ export async function ingestSmsProviderEvent(
           state: "quarantined",
           attemptCount: sql`greatest(${smsProviderEvents.attemptCount} + 1, 1)`,
           nextAttemptAt: null,
-          lastAttemptAt: now,
-          processedAt: now,
+          lastAttemptAt: attemptTime,
+          processedAt: attemptTime,
           lastErrorCode: "provider_identity_conflict",
           lastErrorDetail:
             "Provider reused an event identity for a different signed body.",
@@ -939,7 +958,6 @@ async function markTerminalInTransaction(
     errorDetail?: string | null;
   },
 ): Promise<void> {
-  const now = new Date();
   await tx
     .update(smsProviderEvents)
     .set({
@@ -948,8 +966,8 @@ async function markTerminalInTransaction(
       locationId: event.locationId ?? input.locationId ?? null,
       attemptCount: sql`${smsProviderEvents.attemptCount} + 1`,
       nextAttemptAt: null,
-      lastAttemptAt: now,
-      processedAt: now,
+      lastAttemptAt: attemptTime,
+      processedAt: attemptTime,
       lastErrorCode:
         input.state === "quarantined"
           ? (input.errorCode ?? "provider_event_quarantined")
@@ -991,7 +1009,6 @@ async function markRetryInTransaction(
     });
     return "quarantined";
   }
-  const now = new Date();
   const delayMs = Math.min(
     60 * 60 * 1_000,
     30_000 * 2 ** Math.min(event.attemptCount, 7),
@@ -1003,8 +1020,8 @@ async function markRetryInTransaction(
       practiceId: event.practiceId ?? input.practiceId ?? null,
       locationId: event.locationId ?? input.locationId ?? null,
       attemptCount: sql`${smsProviderEvents.attemptCount} + 1`,
-      nextAttemptAt: new Date(now.getTime() + delayMs),
-      lastAttemptAt: now,
+      nextAttemptAt: sql`${attemptTime} + ${delayMs} * interval '1 millisecond'`,
+      lastAttemptAt: attemptTime,
       processedAt: null,
       lastErrorCode: input.code,
       lastErrorDetail: input.detail,
@@ -1027,7 +1044,6 @@ async function markBlockedRecoveryInTransaction(
   event: StoredSmsProviderEvent,
   attribution: { practiceId: string; locationId: string | null },
 ): Promise<void> {
-  const now = new Date();
   await tx
     .update(smsProviderEvents)
     .set({
@@ -1036,7 +1052,7 @@ async function markBlockedRecoveryInTransaction(
       locationId: event.locationId ?? attribution.locationId,
       attemptCount: sql`${smsProviderEvents.attemptCount} + 1`,
       nextAttemptAt: null,
-      lastAttemptAt: now,
+      lastAttemptAt: attemptTime,
       processedAt: null,
       lastErrorCode: "recovery_hold",
       lastErrorDetail: "Provider event projection is paused during recovery.",
@@ -1350,16 +1366,13 @@ async function projectSmsProviderEventWithLocksInTransaction(
   options: { lockedPracticeId?: string; force?: boolean } = {},
 ): Promise<{ outcome: SmsProviderEventProjectionOutcome }> {
   const [peek] = await tx
-    .select()
+    .select(projectionFields)
     .from(smsProviderEvents)
     .where(eq(smsProviderEvents.id, eventId))
     .limit(1);
   if (!peek) return { outcome: "not_found" };
   if (terminalState(peek.state)) return { outcome: "already_terminal" };
-  if (
-    !options.force &&
-    (peek.state === "blocked_recovery" || peek.nextAttemptAt! > new Date())
-  ) {
+  if (!options.force && (peek.state === "blocked_recovery" || peek.deferred)) {
     return {
       outcome: peek.state === "blocked_recovery" ? "blocked_recovery" : "retry",
     };
@@ -1410,7 +1423,7 @@ async function projectSmsProviderEventWithLocksInTransaction(
   }
 
   const [event] = await tx
-    .select()
+    .select(projectionFields)
     .from(smsProviderEvents)
     .where(eq(smsProviderEvents.id, eventId))
     .limit(1)
@@ -1419,7 +1432,7 @@ async function projectSmsProviderEventWithLocksInTransaction(
   if (terminalState(event.state)) return { outcome: "already_terminal" };
   if (
     !options.force &&
-    (event.state === "blocked_recovery" || event.nextAttemptAt! > new Date())
+    (event.state === "blocked_recovery" || event.deferred)
   ) {
     return {
       outcome:
@@ -1569,7 +1582,7 @@ export async function processSmsProviderEventBatch(
       .where(
         and(
           inArray(smsProviderEvents.state, ["pending", "retry"]),
-          lte(smsProviderEvents.nextAttemptAt, new Date()),
+          lte(smsProviderEvents.nextAttemptAt, sql`statement_timestamp()`),
           opts.practiceId
             ? eq(smsProviderEvents.practiceId, opts.practiceId)
             : sql`true`,

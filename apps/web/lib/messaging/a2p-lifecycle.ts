@@ -10,7 +10,7 @@ export type TelnyxRegistrationObservation = {
   brandIdentityStatus?: string | null;
   brandStatus?: string | null;
   campaignStatus?: string | null;
-  campaignStatuses?: Array<string | null | undefined>;
+  campaignLifecycleStatus?: string | null;
   campaignSubmissionStatus?: string | null;
   assignmentStatuses?: Array<string | null | undefined>;
   detail?: string | null;
@@ -31,7 +31,7 @@ export function observedRegistrationStatus(
   const brandStatus = observation.brandStatus?.toUpperCase();
   const campaignStatuses = [
     observation.campaignStatus,
-    ...(observation.campaignStatuses ?? []),
+    observation.campaignLifecycleStatus,
   ]
     .map((status) => status?.toUpperCase())
     .filter((status): status is string => Boolean(status));
@@ -68,9 +68,11 @@ export function observedRegistrationStatus(
 
   const brandReady =
     brandIdentity === "VERIFIED" || brandIdentity === "VETTED_VERIFIED";
+  // Telnyx gives newly created campaigns an ACTIVE lifecycle status, even
+  // while carrier review is pending. Only the carrier stage proves readiness.
   const campaignReady =
-    campaignStatuses.includes("MNO_PROVISIONED") ||
-    campaignStatuses.includes("ACTIVE");
+    observation.campaignStatus?.toUpperCase() === "MNO_PROVISIONED" &&
+    campaignSubmission !== "PENDING";
   const assignmentsReady =
     assignments.length > 0 &&
     assignments.every((status) => status === "ASSIGNED");
@@ -87,11 +89,9 @@ export function telnyxCampaignIsActive(input: {
   return (
     observedRegistrationStatus({
       brandIdentityStatus: "VERIFIED",
-      campaignStatuses: [
-        input.status,
-        input.campaignStatus,
-        input.submissionStatus,
-      ],
+      campaignLifecycleStatus: input.status,
+      campaignStatus: input.campaignStatus,
+      campaignSubmissionStatus: input.submissionStatus,
       assignmentStatuses: ["ASSIGNED"],
     }) === "active"
   );

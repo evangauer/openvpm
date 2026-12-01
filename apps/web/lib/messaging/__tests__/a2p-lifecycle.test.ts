@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
   mergeRegistrationStatus,
   observedRegistrationStatus,
+  telnyxCampaignIsActive,
 } from "../a2p-lifecycle";
 
 describe("A2P lifecycle", () => {
@@ -21,6 +22,23 @@ describe("A2P lifecycle", () => {
       })
     ).toBe("pending");
   });
+
+  it.each([
+    ["ACTIVE", null, "CREATED", false],
+    ["ACTIVE", "MNO_PENDING", "CREATED", false],
+    ["ACTIVE", "MNO_ACCEPTED", "CREATED", false],
+    ["ACTIVE", "MNO_PROVISIONED", "FAILED", false],
+    ["ACTIVE", "MNO_PROVISIONED", "PENDING", false],
+    ["EXPIRED", "MNO_PROVISIONED", "CREATED", false],
+    ["ACTIVE", "MNO_PROVISIONED", "CREATED", true],
+  ] as const)(
+    "checks lifecycle %s, carrier %s and submission %s",
+    (status, campaignStatus, submissionStatus, active) => {
+      expect(
+        telnyxCampaignIsActive({ status, campaignStatus, submissionStatus })
+      ).toBe(active);
+    }
+  );
 
   it("maps explicit provider failures and suspensions closed", () => {
     expect(

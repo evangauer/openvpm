@@ -117,6 +117,7 @@ import {
   RECOVERY_HOLD_BLOCK_MESSAGE,
 } from "@/lib/recovery-hold";
 import { hostedSmsConfigurationDiagnostics } from "@/lib/messaging/hosted-sms-readiness";
+import { checkTelnyxAccountAccess } from "@/lib/messaging/telnyx-account-access";
 import { envFlagEnabled } from "@/lib/env-bool";
 
 /**
@@ -1524,6 +1525,11 @@ export const adminRouter = createRouter({
     return hostedSmsConfigurationDiagnostics();
   }),
 
+  checkTelnyxAccountAccess: platformAdminProcedure.query(() => {
+    noStore();
+    return checkTelnyxAccountAccess();
+  }),
+
   /** Newest-first, PHI-free carrier lifecycle evidence for one exact clinic. */
   messagingRegistrationHistory: platformAdminProcedure
     .input(
@@ -2307,7 +2313,8 @@ export const adminRouter = createRouter({
           }
           const observed = observedRegistrationStatus({
             brandIdentityStatus: registration.providerBrandStatus,
-            campaignStatus: campaign.campaignStatus ?? campaign.status,
+            campaignStatus: campaign.campaignStatus,
+            campaignLifecycleStatus: campaign.status,
             campaignSubmissionStatus: campaign.submissionStatus,
             assignmentStatuses: assignments.map((row) => row.assignmentStatus),
           });
@@ -3174,18 +3181,20 @@ export const adminRouter = createRouter({
             ? observedRegistrationStatus({
                 brandIdentityStatus: brand.identityStatus,
                 brandStatus: brand.status,
-                campaignStatuses: [
-                  campaign?.status,
-                  campaign?.campaignStatus,
-                  campaign?.submissionStatus,
-                ],
+                campaignStatus: campaign?.campaignStatus,
+                campaignLifecycleStatus: campaign?.status,
                 campaignSubmissionStatus: campaign?.submissionStatus,
                 assignmentStatuses: assignments.map(
                   (row) => row?.assignmentStatus,
                 ),
               })
             : ("action_required" as const);
-          const next = mergeRegistrationStatus(registration.status, observed);
+          // This readback comes directly from the provider. An
+          // active sender must close when its current evidence is incomplete.
+          const next =
+            registration.status === "active"
+              ? observed
+              : mergeRegistrationStatus(registration.status, observed);
           const failureDetail = [
             providerIdentityMatches
               ? null

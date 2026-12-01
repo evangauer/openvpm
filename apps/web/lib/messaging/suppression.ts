@@ -1,4 +1,4 @@
-import { and, eq, isNull, or, sql } from "drizzle-orm";
+import { and, eq, isNull, sql } from "drizzle-orm";
 import { db } from "@openpims/db/client";
 import type { Database } from "@openpims/db/client";
 import { clients, smsSuppressions } from "@openpims/db";
@@ -16,6 +16,14 @@ type SmsRevocationEvidence = Omit<
   SmsConsentEventEvidence,
   "practiceId" | "destinationE164" | "action"
 >;
+
+/** Match stored phone formatting to an already-normalized SMS destination. */
+export function clientPhoneMatchesE164(e164: string) {
+  const digits = e164.slice(1);
+  const national =
+    e164.startsWith("+1") && digits.length === 11 ? digits.slice(1) : digits;
+  return sql`regexp_replace(${clients.phone}, '[^0-9]', '', 'g') in (${digits}, ${national})`;
+}
 
 export async function acquireSmsRecipientLockInTransaction(
   tx: SmsRecipientLockDatabase,
@@ -103,12 +111,6 @@ async function revokeSmsConsentAfterLock(
     evidence: SmsRevocationEvidence;
   },
 ): Promise<{ phone: string; clientsRevoked: number }> {
-  const fullDigits = e164.replace(/\D/g, "");
-  const nationalDigits =
-    e164.startsWith("+1") && fullDigits.length === 11
-      ? fullDigits.slice(1)
-      : fullDigits;
-
   const eventInserted = await appendSmsConsentEventInTransaction(tx, {
     ...opts.evidence,
     practiceId: opts.practiceId,
@@ -161,10 +163,7 @@ async function revokeSmsConsentAfterLock(
       and(
         eq(clients.practiceId, opts.practiceId),
         isNull(clients.deletedAt),
-        or(
-          sql`regexp_replace(${clients.phone}, '\D', '', 'g') = ${fullDigits}`,
-          sql`regexp_replace(${clients.phone}, '\D', '', 'g') = ${nationalDigits}`,
-        ),
+        clientPhoneMatchesE164(e164),
       ),
     )
     .returning({ id: clients.id });

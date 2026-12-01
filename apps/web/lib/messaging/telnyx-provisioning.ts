@@ -233,7 +233,7 @@ export interface TelnyxMessagingProfileDetail extends TelnyxMessagingProfile {
 
 export const OPENVPM_MESSAGING_PROFILE_DAILY_SPEND_LIMIT = "10.00";
 
-export type TelnyxAutoresponseOperation = "start" | "stop" | "help";
+export type TelnyxAutoresponseOperation = "start" | "stop" | "info";
 
 export interface TelnyxMessagingProfileAutoresponse {
   id: string;
@@ -278,7 +278,7 @@ export function messagingProfileAutoresponsesForClinic(input: {
       countryCode: "US",
     },
     {
-      operation: "help",
+      operation: "info",
       keywords: ["HELP", "INFO"],
       responseText: `${displayName} texting help: call ${businessPhone}. Message frequency varies. Msg & data rates may apply. Reply STOP to opt out.`,
       countryCode: "US",
@@ -418,7 +418,7 @@ function parseMessagingProfileAutoresponses(
       typeof row.id !== "string" ||
       !row.id.trim() ||
       typeof row.op !== "string" ||
-      !new Set(["start", "stop", "help"]).has(row.op) ||
+      !new Set(["start", "stop", "info"]).has(row.op) ||
       !Array.isArray(row.keywords) ||
       !row.keywords.every(
         (keyword): keyword is string =>
@@ -487,7 +487,7 @@ function sameKeywords(actual: string[], expected: readonly string[]): boolean {
 }
 
 function autoresponsePolicyLabel(operation: TelnyxAutoresponseOperation) {
-  return operation;
+  return operation === "info" ? "help" : operation;
 }
 
 export function messagingProfileAutoresponseSafetyIssues(
@@ -1151,6 +1151,7 @@ export async function createA2pCampaign(
     >("POST", "/10dlc/campaignBuilder", {
       brandId: opts.brandId,
       usecase: "MIXED",
+      subUsecases: ["ACCOUNT_NOTIFICATION", "CUSTOMER_CARE"],
       description: opts.description,
       sample1: opts.sample1,
       sample2: opts.sample2,

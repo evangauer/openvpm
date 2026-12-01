@@ -286,6 +286,16 @@ describe("platform messaging operations", () => {
     expect(mocks.noStore).toHaveBeenCalled();
   });
 
+  it("restricts the live account connection check to platform operators", async () => {
+    vi.stubEnv("PLATFORM_ADMIN_EMAILS", "ops@example.com");
+    vi.stubEnv("TELNYX_API_KEY", "");
+    await expect(caller("clinic@example.com").checkTelnyxAccountAccess()).rejects.toMatchObject({
+      code: "FORBIDDEN",
+    });
+    await expect(caller().checkTelnyxAccountAccess()).resolves.toBe("missing_key");
+    expect(mocks.noStore).toHaveBeenCalled();
+  });
+
   it("returns actionable SMS credential shapes without secret values", async () => {
     vi.stubEnv("PLATFORM_ADMIN_EMAILS", "ops@example.com");
     vi.stubEnv("MESSAGING_PROVIDER", "telnyx");
@@ -733,6 +743,42 @@ describe("platform messaging operations", () => {
     );
   });
 
+  it("closes a previously active sender when carrier readback shows pending review", async () => {
+    vi.stubEnv("PLATFORM_ADMIN_EMAILS", "ops@example.com");
+    mocks.selectResults.push(
+      [activeRegistration()],
+      [],
+      [{ phoneNumber: "+15555550100" }],
+      [{ id: "00000000-0000-0000-0000-000000000012" }],
+    );
+    mocks.getA2pBrand.mockResolvedValue({
+      brandId: "brand-123",
+      identityStatus: "VERIFIED",
+      displayName: "Healthy Pets",
+      country: "US",
+      entityType: "PRIVATE_PROFIT",
+    });
+    mocks.getA2pCampaign.mockResolvedValue({
+      campaignId: "campaign-123",
+      brandId: "brand-123",
+      referenceId: `openvpm-clinic-${PRACTICE_ID}`,
+      status: "ACTIVE",
+      campaignStatus: "MNO_PENDING",
+    });
+    mocks.getA2pNumberAssignment.mockResolvedValue({
+      phoneNumber: "+15555550100",
+      campaignId: "campaign-123",
+      assignmentStatus: "ASSIGNED",
+    });
+
+    await expect(
+      caller().reconcileMessagingRegistration({ practiceId: PRACTICE_ID }),
+    ).resolves.toMatchObject({ status: "pending", assignments: 1 });
+    expect(mocks.updateSet).toHaveBeenCalledWith(
+      expect.objectContaining({ enabled: false, providerProfileReady: false }),
+    );
+  });
+
   it("allows exact A2P remediation while recovery is held and records operation-bound evidence", async () => {
     vi.stubEnv("PLATFORM_ADMIN_EMAILS", "ops@example.com");
     const eventId = "00000000-0000-4000-8000-000000000021";
@@ -855,6 +901,7 @@ describe("platform messaging operations", () => {
     mocks.getA2pCampaign.mockResolvedValue({
       campaignId: "campaign-123",
       status: "ACTIVE",
+      campaignStatus: "MNO_PROVISIONED",
     });
     mocks.getA2pNumberAssignment.mockResolvedValue({
       phoneNumber: "+15555550100",
@@ -963,6 +1010,7 @@ describe("platform messaging operations", () => {
     mocks.getA2pCampaign.mockResolvedValue({
       campaignId: "campaign-123",
       status: "ACTIVE",
+      campaignStatus: "MNO_PROVISIONED",
     });
     mocks.getA2pNumberAssignment.mockResolvedValue({
       phoneNumber: "+15555550100",
@@ -1032,6 +1080,7 @@ describe("platform messaging operations", () => {
     mocks.getA2pCampaign.mockResolvedValue({
       campaignId: "campaign-123",
       status: "ACTIVE",
+      campaignStatus: "MNO_PROVISIONED",
     });
     mocks.getA2pNumberAssignment.mockResolvedValue({
       phoneNumber: "+15555550101",
@@ -1131,6 +1180,7 @@ describe("platform messaging operations", () => {
     mocks.getA2pCampaign.mockResolvedValue({
       campaignId: "campaign-123",
       status: "ACTIVE",
+      campaignStatus: "MNO_PROVISIONED",
     });
     mocks.getA2pNumberAssignment.mockResolvedValue({
       phoneNumber: "+15555550100",
@@ -1192,6 +1242,7 @@ describe("platform messaging operations", () => {
     mocks.getA2pCampaign.mockResolvedValue({
       campaignId: "campaign-123",
       status: "ACTIVE",
+      campaignStatus: "MNO_PROVISIONED",
     });
     mocks.getA2pNumberAssignment.mockResolvedValue({
       phoneNumber: "+15555550100",
