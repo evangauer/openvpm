@@ -1,6 +1,6 @@
 "use client";
 
-import { Suspense, useEffect, useState } from "react";
+import { Suspense, useEffect, useRef, useState } from "react";
 import { signIn } from "next-auth/react";
 import { useRouter, useSearchParams } from "next/navigation";
 import Link from "next/link";
@@ -41,7 +41,7 @@ import {
   acquisitionWithFunnelVisitorId,
 } from "@/lib/acquisition";
 import { FUNNEL_EVENTS } from "@/lib/funnel-analytics";
-import { trackFunnelEvent } from "@/lib/track-funnel-event";
+import { trackSignupFunnelEvent } from "@/lib/track-funnel-event";
 import { getFunnelVisitorId } from "@/lib/funnel-visitor";
 import { previewArmFor, type PreviewArm } from "@/lib/billing/preview";
 import { usesClinicBuilder } from "@/lib/registration-entry";
@@ -180,8 +180,11 @@ function RegisterPageInner({
   const previewFirst = cardRequired && previewArm === "preview";
   const cardFirst = cardRequired && !previewFirst;
 
+  const landingTracked = useRef(false);
   useEffect(() => {
-    trackFunnelEvent(FUNNEL_EVENTS.signupLand, {
+    if (landingTracked.current) return;
+    landingTracked.current = true;
+    trackSignupFunnelEvent(FUNNEL_EVENTS.signupLand, {
       intent: cloudIntent ? "cloud" : "default",
       source: acquisition?.source ?? "none",
       campaign: acquisition?.campaign ?? "none",
@@ -247,7 +250,7 @@ function RegisterPageInner({
   useEffect(() => {
     if (!profileRestored) return;
     if (stage === "workflow" || stage === "preview") return;
-    trackFunnelEvent(
+    trackSignupFunnelEvent(
       stage === "profile"
         ? FUNNEL_EVENTS.signupProfileViewed
         : FUNNEL_EVENTS.signupAccountViewed,
@@ -260,7 +263,7 @@ function RegisterPageInner({
 
   const registerMutation = trpc.auth.register.useMutation({
     onSuccess: async (data) => {
-      trackFunnelEvent(FUNNEL_EVENTS.signupSucceeded, {
+      trackSignupFunnelEvent(FUNNEL_EVENTS.signupSucceeded, {
         model: clinicModel,
         goal: firstGoal,
         step: "account",
@@ -356,7 +359,7 @@ function RegisterPageInner({
     }
     setError("");
     setLoading(true);
-    trackFunnelEvent(FUNNEL_EVENTS.signupSubmitted, {
+    trackSignupFunnelEvent(FUNNEL_EVENTS.signupSubmitted, {
       model: clinicModel,
       goal: firstGoal,
       step: "account",
@@ -382,7 +385,7 @@ function RegisterPageInner({
         : "explore_sample";
     setClinicModel(model);
     setFirstGoal(nextGoal);
-    trackFunnelEvent(FUNNEL_EVENTS.onboardingModelSelected, {
+    trackSignupFunnelEvent(FUNNEL_EVENTS.onboardingModelSelected, {
       model,
       step: "profile",
     });
@@ -390,7 +393,7 @@ function RegisterPageInner({
 
   function selectFirstGoal(goal: FirstGoal) {
     setFirstGoal(goal);
-    trackFunnelEvent(FUNNEL_EVENTS.onboardingGoalSelected, {
+    trackSignupFunnelEvent(FUNNEL_EVENTS.onboardingGoalSelected, {
       model: clinicModel,
       goal,
       step: "workflow",
@@ -417,12 +420,12 @@ function RegisterPageInner({
       return;
     }
     setError("");
-    trackFunnelEvent(FUNNEL_EVENTS.signupProfileCompleted, {
+    trackSignupFunnelEvent(FUNNEL_EVENTS.signupProfileCompleted, {
       model: clinicModel,
       goal: firstGoal,
       step: "workflow",
     });
-    trackFunnelEvent(FUNNEL_EVENTS.onboardingPlanBuilt, {
+    trackSignupFunnelEvent(FUNNEL_EVENTS.onboardingPlanBuilt, {
       model: clinicModel,
       goal: firstGoal,
       step: "workflow",
@@ -863,8 +866,10 @@ function RegisterPageInner({
             {cardFirst && (
               <p className="text-center text-xs leading-5 text-slate-500">
                 After your {trialDays}-day trial, ${monthlyPriceUsd} USD/month per
-                active location, plus applicable taxes and usage overages.
-                Billing starts automatically. Cancel in Settings → Plan &amp;
+                active location, plus applicable taxes and usage overages.{" "}
+                <a href="https://openvpm.com/pricing" className="underline" target="_blank" rel="noreferrer">
+                  View allowances and overage rates
+                </a>. Billing starts automatically. Cancel in Settings → Plan &amp;
                 Billing before the trial ends to avoid a subscription charge.
               </p>
             )}
