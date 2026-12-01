@@ -18,6 +18,7 @@ import {
   locationMessaging,
   messagingRegistrations,
   practices,
+  smsConsentEvents,
   smsProviderEventConflicts,
   smsProviderEventResolutions,
   smsProviderEvents,
@@ -45,12 +46,23 @@ import {
   hostedMessagingLaunchBlockMessage,
   hostedMessagingLaunchDecision,
 } from "@/lib/messaging/launch-gate";
-import { withSystem } from "@/lib/tenant-db";
+import { withSystem, withTenant } from "@/lib/tenant-db";
 import {
   definiteReminderFailureOutcomeSql,
   lockAppointmentReminderClaimForSend,
 } from "@/lib/messaging/appointment-reminder";
 import { envValue } from "@/lib/messaging/env";
+import {
+  isDesignatedStaffPilot,
+  isStaffPilotRecipient,
+  staffPilotEnrollmentOpen,
+  STAFF_PILOT_CONSENT_SOURCE,
+} from "@/lib/messaging/staff-pilot";
+import {
+  staffPilotConsentDisclosure,
+  STAFF_PILOT_MESSAGES,
+} from "@/lib/messaging/staff-pilot-disclosure";
+import { getStaffPilotSenderInTransaction } from "@/lib/messaging/staff-pilot-sender";
 import { alertOps } from "@/lib/alerts";
 import {
   lockSmsDeliveryIdentity,
@@ -684,6 +696,49 @@ async function alertUnknownSmsAttempt(
   }
 }
 
+// Restoring a contact can preserve its consent fields. Link the grant to the
+// signed provider record and the exact sender to which the handset texted START.
+async function hasStaffPilotStartGrant(
+  tx: Database,
+  attempt: AttemptRow,
+  consentAt: Date,
+  consentDisclosure: string,
+): Promise<boolean> {
+  if (!attempt.locationId || !attempt.clientId || !attempt.senderE164 || !attempt.senderMessagingServiceId) {
+    return false;
+  }
+  const [grant] = await tx
+    .select({ id: smsConsentEvents.id })
+    .from(smsConsentEvents)
+    .innerJoin(smsProviderEvents, and(
+      eq(smsProviderEvents.provider, "telnyx"),
+      eq(smsProviderEvents.kind, "inbound"),
+      eq(smsProviderEvents.providerMessageId, smsConsentEvents.providerMessageId),
+      eq(smsProviderEvents.practiceId, attempt.practiceId),
+      eq(smsProviderEvents.locationId, attempt.locationId),
+      eq(smsProviderEvents.staffPilotEnrollmentClientId, attempt.clientId),
+      eq(smsProviderEvents.fromE164, attempt.destinationE164),
+      eq(smsProviderEvents.toE164, attempt.senderE164),
+      eq(smsProviderEvents.messagingProfileId, attempt.senderMessagingServiceId),
+      eq(smsProviderEvents.inboundClassification, "start"),
+      sql`upper(trim(${smsProviderEvents.messageBody})) = 'START'`,
+    ))
+    .where(and(
+      eq(smsConsentEvents.practiceId, attempt.practiceId),
+      eq(smsConsentEvents.locationId, attempt.locationId),
+      eq(smsConsentEvents.clientId, attempt.clientId),
+      eq(smsConsentEvents.destinationE164, attempt.destinationE164),
+      eq(smsConsentEvents.action, "granted"),
+      eq(smsConsentEvents.source, STAFF_PILOT_CONSENT_SOURCE),
+      eq(smsConsentEvents.disclosure, consentDisclosure),
+      eq(smsConsentEvents.occurredAt, consentAt),
+      eq(smsConsentEvents.actorType, "client"),
+      eq(smsConsentEvents.provider, "telnyx"),
+    ))
+    .limit(1);
+  return Boolean(grant);
+}
+
 async function dispatchWinner(
   attempt: AttemptRow,
   provider: MessagingProvider,
@@ -844,32 +899,40 @@ async function dispatchWinner(
         activeLocationBrandId = activeSender.a2pBrandId?.trim() || null;
       }
 
-      if (hostedExternalSend) {
-        const [activeRegistration] = await tx
+      let staffPilot = false;
+      if (provider.name !== "console") {
+        // Read the practice's single registration even when disabled or archived.
+        // A provider or hosting configuration change cannot turn a staff pilot
+        // into an unrestricted self-hosted sender.
+        const [registration] = await tx
           .select({
+            programKind: messagingRegistrations.programKind,
+            status: messagingRegistrations.status,
+            provider: messagingRegistrations.provider,
+            deletedAt: messagingRegistrations.deletedAt,
             displayName: messagingRegistrations.displayName,
             providerCampaignId: messagingRegistrations.providerCampaignId,
             providerBrandId: messagingRegistrations.providerBrandId,
           })
           .from(messagingRegistrations)
-          .where(
-            and(
-              eq(messagingRegistrations.practiceId, attempt.practiceId),
-              eq(messagingRegistrations.provider, attempt.provider),
-              eq(messagingRegistrations.status, "active"),
-              isNull(messagingRegistrations.deletedAt),
-            ),
-          )
+          .where(eq(messagingRegistrations.practiceId, attempt.practiceId))
           .limit(1)
           .for("share");
+        staffPilot =
+          registration?.programKind === "staff_pilot" ||
+          isDesignatedStaffPilot(attempt.practiceId);
         if (
-          activeRegistration?.displayName?.trim() !==
-            attempt.registeredDisplayName ||
-          !activeRegistration.providerCampaignId?.trim() ||
-          activeRegistration.providerCampaignId.trim() !==
-            activeLocationCampaignId ||
-          !activeRegistration.providerBrandId?.trim() ||
-          activeRegistration.providerBrandId.trim() !== activeLocationBrandId
+          hostedExternalSend &&
+          (!registration ||
+            registration.deletedAt ||
+            registration.status !== "active" ||
+            registration.provider !== attempt.provider ||
+            registration.displayName.trim() !== attempt.registeredDisplayName ||
+            !registration.providerCampaignId?.trim() ||
+            registration.providerCampaignId.trim() !==
+              activeLocationCampaignId ||
+            !registration.providerBrandId?.trim() ||
+            registration.providerBrandId.trim() !== activeLocationBrandId)
         ) {
           const rejected: SendMessageResult = {
             status: "definite_failure",
@@ -882,6 +945,53 @@ async function dispatchWinner(
             rejected,
           );
           return rejected;
+        }
+        if (staffPilot) {
+          const authorized =
+            hostedExternalSend &&
+            provider.name === "telnyx" &&
+            registration?.programKind === "staff_pilot" &&
+            isStaffPilotRecipient(
+              attempt.practiceId,
+              attempt.destinationE164,
+            ) &&
+            !!attempt.locationId &&
+            staffPilotEnrollmentOpen(attempt.practiceId, attempt.locationId) &&
+            !!attempt.clientId &&
+            !!attempt.communicationId &&
+            attempt.source === "inbox" &&
+            STAFF_PILOT_MESSAGES.some((content) => {
+              const template = prepareCampaignSmsBody({
+                registeredDisplayName: attempt.registeredDisplayName,
+                content,
+              });
+              return template.success && template.body === attempt.body;
+            });
+          const enrollmentSender = authorized
+            ? await getStaffPilotSenderInTransaction(
+                tx as unknown as Database,
+                attempt.practiceId,
+              )
+            : null;
+          if (
+            !enrollmentSender ||
+            enrollmentSender.locationId !== attempt.locationId ||
+            enrollmentSender.senderE164 !== attempt.senderE164 ||
+            enrollmentSender.messagingProfileId !==
+              attempt.senderMessagingServiceId
+          ) {
+            const rejected: SendMessageResult = {
+              status: "definite_failure",
+              error:
+                "Staff pilot texting requires the registered sender, a designated handset and an approved Inbox test message.",
+            };
+            await appendProviderResult(
+              tx as unknown as Database,
+              attempt,
+              rejected,
+            );
+            return rejected;
+          }
         }
       }
 
@@ -1017,12 +1127,40 @@ async function dispatchWinner(
           !client.smsConsentAt ||
           !client.smsConsentSource?.trim() ||
           !client.smsConsentDisclosure?.trim() ||
+          (staffPilot &&
+            (client.smsConsentSource !== STAFF_PILOT_CONSENT_SOURCE ||
+              client.smsConsentDisclosure !==
+                staffPilotConsentDisclosure(
+                  attempt.registeredDisplayName,
+                  attempt.senderE164,
+                ).snapshot)) ||
           normalizeE164(client.phone) !== attempt.destinationE164
         ) {
           const rejected: SendMessageResult = {
             status: "definite_failure",
             error:
               "Client SMS consent or phone changed before sending; delivery was blocked.",
+          };
+          await appendProviderResult(
+            tx as unknown as Database,
+            attempt,
+            rejected,
+          );
+          return rejected;
+        }
+        if (
+          staffPilot &&
+          !(await hasStaffPilotStartGrant(
+            tx as unknown as Database,
+            attempt,
+            client.smsConsentAt,
+            client.smsConsentDisclosure,
+          ))
+        ) {
+          const rejected: SendMessageResult = {
+            status: "definite_failure",
+            error:
+              "A matching inbound START from the enrolled staff handset is required.",
           };
           await appendProviderResult(
             tx as unknown as Database,
@@ -1275,7 +1413,10 @@ async function sendSmsInternal(
     );
   }
 
-  if (!(await practiceAllowsExternalSideEffects(db, options.practiceId))) {
+  const allowsDelivery = await withTenant(db, options.practiceId, (tx) =>
+    practiceAllowsExternalSideEffects(tx, options.practiceId),
+  );
+  if (!allowsDelivery) {
     return failure(RECOVERY_HOLD_BLOCK_MESSAGE);
   }
 

@@ -123,7 +123,7 @@ describe("messaging settings UI", () => {
     expect(registrationSource).toContain(
       "Carrier registration details saved for administrator review.",
     );
-    expect(registrationSource).toContain(
+    expect(registrationSource.replace(/\s+/g, " ")).toContain(
       "your messaging administrator reviews it first.",
     );
     expect(registrationSource).not.toContain("an OpenVPM operator reviews it");

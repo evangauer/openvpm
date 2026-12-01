@@ -41,6 +41,7 @@ import {
   isCommunicationSubjectValid,
 } from "@/lib/communications/policy";
 import { communicationStatusLabel } from "@/lib/communications/status";
+import { STAFF_PILOT_MESSAGES } from "@/lib/messaging/staff-pilot-disclosure";
 import { toast } from "sonner";
 
 type FilterTab = "all" | "unread" | "sent";
@@ -253,6 +254,11 @@ export default function InboxPage() {
 
   const utils = trpc.useUtils();
   const smsSummary = messagingStatus?.summary;
+  const composingPilotSms =
+    composeChannel === "sms" && messagingStatus?.staffPilot === true;
+  const pilotTemplateSelected = STAFF_PILOT_MESSAGES.some(
+    (message) => message === composeContent,
+  );
   const smsStatusUnavailable =
     !messagingStatusLoading &&
     (Boolean(messagingStatusError) || !messagingStatus);
@@ -348,6 +354,7 @@ export default function InboxPage() {
     canMutateInbox &&
     Boolean(selectedClientId) &&
     isCommunicationContentValid(composeContent, composeDeliveryChannel) &&
+    (!composingPilotSms || pilotTemplateSelected) &&
     !composeSubjectInvalid &&
     !createMutation.isPending &&
     !smsComposeBlocked;
@@ -1193,15 +1200,31 @@ export default function InboxPage() {
                 </div>
 
                 <div className="flex gap-2">
-                  <textarea
-                    placeholder="Type a message..."
-                    value={composeContent}
-                    onChange={(e) => setComposeContent(e.target.value)}
-                    maxLength={composeContentMaxLength}
-                    aria-invalid={composeContentInvalid || undefined}
-                    rows={2}
-                    className="flex-1 rounded-md border border-input bg-background px-3 py-2 text-sm resize-none focus:outline-none focus:ring-2 focus:ring-ring"
-                  />
+                  {composingPilotSms ? (
+                    <select
+                      aria-label="Staff pilot test message"
+                      value={pilotTemplateSelected ? composeContent : ""}
+                      onChange={(e) => setComposeContent(e.target.value)}
+                      className="flex-1 rounded-md border border-input bg-background px-3 py-2 text-sm"
+                    >
+                      <option value="">Choose a test message</option>
+                      {STAFF_PILOT_MESSAGES.map((message) => (
+                        <option key={message} value={message}>
+                          {message}
+                        </option>
+                      ))}
+                    </select>
+                  ) : (
+                    <textarea
+                      placeholder="Type a message..."
+                      value={composeContent}
+                      onChange={(e) => setComposeContent(e.target.value)}
+                      maxLength={composeContentMaxLength}
+                      aria-invalid={composeContentInvalid || undefined}
+                      rows={2}
+                      className="flex-1 rounded-md border border-input bg-background px-3 py-2 text-sm resize-none focus:outline-none focus:ring-2 focus:ring-ring"
+                    />
+                  )}
                   <Button
                     onClick={handleSend}
                     disabled={!canSendCompose}
@@ -1229,6 +1252,11 @@ export default function InboxPage() {
                 ) : smsComposeBlocked ? (
                   <p className="text-xs text-muted-foreground">
                     Checking texting setup before SMS can be sent.
+                  </p>
+                ) : composingPilotSms ? (
+                  <p className="text-xs text-muted-foreground">
+                    Only enrolled staff handsets can receive these test
+                    messages.
                   </p>
                 ) : composeChannel === "sms" ? (
                   <p className="text-xs text-muted-foreground">

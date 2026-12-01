@@ -117,6 +117,9 @@ export const smsProviderEvents = pgTable(
     providerDetail: varchar("provider_detail", { length: 1000 }),
     practiceId: uuid("practice_id").references(() => practices.id),
     locationId: uuid("location_id"),
+    // Immutable intake evidence. The insert trigger checks tenant membership.
+    // A subsequent client restore must not delete or rewrite provider history.
+    staffPilotEnrollmentClientId: uuid("staff_pilot_enrollment_client_id"),
     state: smsProviderEventStateEnum("state").notNull().default("pending"),
     attemptCount: integer("attempt_count").notNull().default(0),
     nextAttemptAt: timestamp("next_attempt_at", { withTimezone: true }).default(
@@ -168,6 +171,18 @@ export const smsProviderEvents = pgTable(
     providerCheck: check(
       "sms_provider_events_provider_check",
       sql`${table.provider} in ('telnyx', 'twilio')`,
+    ),
+    staffPilotEnrollmentCheck: check(
+      "sms_provider_events_staff_pilot_enrollment_check",
+      sql`${table.staffPilotEnrollmentClientId} is null or (
+        ${table.provider} = 'telnyx' and ${table.kind} = 'inbound'
+        and ${table.providerEventType} = 'message.received'
+        and ${table.inboundClassification} is not distinct from 'start'
+        and upper(btrim(coalesce(${table.messageBody}, ''))) = 'START'
+        and ${table.practiceId} is not null and ${table.locationId} is not null
+        and ${table.fromE164} is not null and ${table.toE164} is not null
+        and nullif(trim(${table.messagingProfileId}), '') is not null
+      )`,
     ),
     identifiersCheck: check(
       "sms_provider_events_identifiers_check",

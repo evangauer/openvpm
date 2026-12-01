@@ -1,6 +1,8 @@
 import { notFound } from "next/navigation";
+import Link from "next/link";
 import { getPublicMessagingProgram } from "@/lib/messaging/public-program";
 import { SMS_CONSENT_DISCLOSURE } from "@/lib/messaging/consent";
+import { staffPilotConsentDisclosure } from "@/lib/messaging/staff-pilot-disclosure";
 
 export default async function SmsOptInPage({
   params,
@@ -10,6 +12,40 @@ export default async function SmsOptInPage({
   const { practiceId } = await params;
   const program = await getPublicMessagingProgram(practiceId);
   if (!program) notFound();
+
+  if (program.programKind === "staff_pilot") {
+    const root = "/sms/" + encodeURIComponent(program.practiceId);
+    return (
+      <>
+        <p className="font-medium text-primary">{program.displayName}</p>
+        <h1>Staff SMS enrollment</h1>
+        <p>Only approved staff can participate.</p>
+        {!program.enrollmentOpen && (
+          <p>
+            <strong>Staff enrollment is closed.</strong>{" "}
+            {program.senderE164
+              ? <>The dedicated pilot number is {program.senderE164}.</>
+              : "The dedicated pilot number is unavailable."}
+          </p>
+        )}
+        <h2>Consent disclosure</h2>
+        <blockquote className="rounded-lg border border-border bg-card p-5">
+          {staffPilotConsentDisclosure(program.displayName, program.senderE164).snapshot}
+        </blockquote>
+        {program.enrollmentOpen && program.senderE164 && (
+          <p>
+            After reading the disclosure, text <strong>START</strong> to{" "}
+            <strong>{program.senderE164}</strong> from your designated mobile number to give consent.
+          </p>
+        )}
+        <p>
+          <Link href={root + "/terms"}>SMS terms and conditions</Link>
+          {" · "}
+          <Link href={root + "/privacy"}>SMS privacy policy</Link>
+        </p>
+      </>
+    );
+  }
 
   return (
     <>

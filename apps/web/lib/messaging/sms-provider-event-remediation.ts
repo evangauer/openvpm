@@ -17,7 +17,13 @@ import { db, type Database } from "@openpims/db/client";
 import { withSystem } from "@/lib/tenant-db";
 import { inboundSmsConsentEventKey } from "./consent-events";
 import {
+  isDesignatedStaffPilot,
+  STAFF_PILOT_CONSENT_SOURCE,
+} from "./staff-pilot";
+import {
+  findClientIdByPhoneInTransaction,
   inboundSmsDedupeKey,
+  staffPilotStartSenderInTransaction,
   projectInboundSmsReplyInTransaction,
 } from "./inbound";
 import {
@@ -320,6 +326,11 @@ async function inboundAuthoritativeEvidence(
     practiceId: attribution.practiceId,
     locationId: attribution.locationId,
     fromPhone: event.fromE164,
+    staffPilotEnrollmentClientId: event.staffPilotEnrollmentClientId,
+    carrierRecipient: {
+      senderE164: event.toE164,
+      messagingProfileId: event.messagingProfileId,
+    },
     text: event.messageBody,
     providerMessageId: event.providerMessageId,
     classification: event.inboundClassification,
@@ -356,7 +367,11 @@ async function inboundAuthoritativeEvidence(
     const action =
       event.inboundClassification === "stop" ? "revoked" : "granted";
     const [consent] = await tx
-      .select({ id: smsConsentEvents.id })
+      .select({
+        id: smsConsentEvents.id,
+        clientId: smsConsentEvents.clientId,
+        source: smsConsentEvents.source,
+      })
       .from(smsConsentEvents)
       .where(
         and(
@@ -379,6 +394,39 @@ async function inboundAuthoritativeEvidence(
       .limit(1);
     if (!consent) {
       throw new Error("Authoritative inbound consent evidence is missing.");
+    }
+    if (
+      event.inboundClassification === "start" &&
+      (event.staffPilotEnrollmentClientId ||
+        consent.source === STAFF_PILOT_CONSENT_SOURCE ||
+        isDesignatedStaffPilot(attribution.practiceId))
+    ) {
+      if (
+        !event.staffPilotEnrollmentClientId ||
+        consent.clientId !== event.staffPilotEnrollmentClientId ||
+        consent.source !== STAFF_PILOT_CONSENT_SOURCE ||
+        !(await staffPilotStartSenderInTransaction(tx, {
+          practiceId: attribution.practiceId,
+          locationId: attribution.locationId,
+          provider: event.provider as "telnyx" | "twilio",
+          phone: event.fromE164,
+          keyword: event.messageBody.trim().toUpperCase(),
+          carrierRecipient: {
+            senderE164: event.toE164,
+            messagingProfileId: event.messagingProfileId,
+          },
+        })) ||
+        (await findClientIdByPhoneInTransaction(
+          tx,
+          attribution.practiceId,
+          event.fromE164,
+          { lockForShare: true },
+        )) !== consent.clientId
+      ) {
+        throw new Error(
+          "Staff opt-in evidence must match the contact authorized both at intake and during remediation.",
+        );
+      }
     }
     consentId = consent.id;
   }

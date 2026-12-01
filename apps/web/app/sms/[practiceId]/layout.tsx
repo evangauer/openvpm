@@ -5,9 +5,9 @@ import { PawMark } from "@/components/brand/paw-mark";
 export const dynamic = "force-dynamic";
 
 export const metadata: Metadata = {
-  title: "Clinic text messaging information - OpenVPM",
+  title: "Text messaging information - OpenVPM",
   description:
-    "Program information, consent disclosure, privacy policy, and terms for clinic text messages powered by OpenVPM.",
+    "Program information, consent disclosure, privacy policy, and terms for text messages powered by OpenVPM.",
   robots: { index: false, follow: false },
 };
 

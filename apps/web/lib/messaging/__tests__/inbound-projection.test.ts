@@ -1,6 +1,14 @@
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Database } from "@openpims/db/client";
 import { projectInboundSmsReplyInTransaction } from "../inbound";
+
+import { STAFF_PILOT_CONSENT_SOURCE } from "../staff-pilot";
+import { staffPilotConsentDisclosure } from "../staff-pilot-disclosure";
+import { getStaffPilotSenderInTransaction } from "../staff-pilot-sender";
+vi.mock("../staff-pilot-sender", () => ({
+  getStaffPilotSenderInTransaction: vi.fn(),
+}));
+afterEach(() => vi.unstubAllEnvs());
 
 type RecordedWrite = { table: string; values: Record<string, unknown> };
 
@@ -206,6 +214,82 @@ describe("atomic inbound SMS projection", () => {
       ).resolves.toEqual({ ok: true, action: "suppressed" });
       expect(state.deletes).toHaveLength(0);
       expect(state.updates).toHaveLength(0);
+    },
+  );
+
+  it.each([
+    ["enrolled handset", "START", true, true, true, true],
+    ["unenrolled handset", "START", false, true, true, false],
+    ["unmatched contact", "START", true, false, true, false],
+    ["different recipient number", "START", true, true, false, false],
+    ["wrong keyword", "YES", true, true, true, false],
+    ["already logged while closed", "START", true, true, true, false],
+    ["closed at receipt", "START", true, true, true, false],
+    ["reassigned contact", "START", true, true, true, false],
+  ] as const)(
+    "records staff consent only for the disclosed route (%s)",
+    async (_case, text, designated, matched, correctNumber, grants) => {
+      vi.stubEnv("HOSTED_BILLING_ENABLED", "true");
+      vi.stubEnv("MESSAGING_PROVIDER", "telnyx");
+      vi.stubEnv("MESSAGING_INBOUND_ENABLED", "true");
+      vi.stubEnv("OPENVPM_SMS_STAFF_PILOT_PRACTICE_ID", base.practiceId);
+      vi.stubEnv(
+        "OPENVPM_SMS_STAFF_PILOT_RECIPIENTS",
+        designated ? base.fromPhone : "",
+      );
+      vi.stubEnv("MESSAGING_SENDING_ENABLED", "true");
+      vi.stubEnv("MESSAGING_SENDING_PRACTICE_IDS", base.practiceId);
+      vi.stubEnv("MESSAGING_SENDING_LOCATION_IDS", base.locationId);
+      const senderE164 = "+15555550100";
+      const messagingProfileId = "pilot-profile";
+      vi.mocked(getStaffPilotSenderInTransaction).mockResolvedValue({
+        locationId: base.locationId,
+        senderE164,
+        messagingProfileId,
+      });
+      const { tx, state } = fakeTransaction({
+        selects: [
+          [],
+          matched ? [{ id: "staff-client" }] : [],
+          [{ reason: "stop" }],
+          [{ programKind: "staff_pilot", displayName: "Test Company" }],
+          _case === "already logged while closed"
+            ? [{ id: "prior-inbound" }]
+            : [],
+        ],
+        inserts: [[{ id: "event" }]],
+        updates: [[{ id: "staff-client" }]],
+      });
+      const result = await projectInboundSmsReplyInTransaction(tx, {
+        ...base,
+        text,
+        classification: "start",
+        staffPilotEnrollmentClientId:
+          _case === "closed at receipt"
+            ? null
+            : _case === "reassigned contact"
+              ? "former-contact"
+              : "staff-client",
+        carrierRecipient: {
+          senderE164: correctNumber ? senderE164 : null,
+          messagingProfileId,
+        },
+      });
+      expect(result.action).toBe(grants ? "unsuppressed" : "suppressed");
+      expect(state.deletes).toHaveLength(grants ? 1 : 0);
+      expect(state.updates).toHaveLength(grants ? 1 : 0);
+      const consent = state.inserts.find(
+        (write) => write.table === "sms_consent_events",
+      );
+      if (grants) {
+        expect(consent?.values).toMatchObject({
+          source: STAFF_PILOT_CONSENT_SOURCE,
+          disclosure: staffPilotConsentDisclosure("Test Company", senderE164)
+            .snapshot,
+        });
+      } else {
+        expect(consent).toBeUndefined();
+      }
     },
   );
 

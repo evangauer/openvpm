@@ -1,3 +1,6 @@
+import type { MessagingProgramKind } from "@openpims/db";
+import { isPotentialUsLocalNumber } from "./us-local-number";
+import { staffPilotKeywordMessages } from "./registration-program";
 /**
  * Telnyx provisioning (v2 REST) for self-serve SMS onboarding. This module holds
  * the API integration; the messaging tRPC router orchestrates it and persists
@@ -121,11 +124,13 @@ export interface AvailableNumber {
  * Read-only.
  */
 export async function searchAvailableNumbers(opts: {
+  usLocalOnly?: boolean;
   areaCode?: string;
   limit?: number;
 }): Promise<AvailableNumber[]> {
   const params = new URLSearchParams();
   params.set("filter[country_code]", "US");
+  if (opts.usLocalOnly) setUsLocalFilters(params);
   params.set("filter[features][]", "sms");
   params.set("filter[limit]", String(Math.min(opts.limit ?? 10, 50)));
   if (opts.areaCode)
@@ -134,10 +139,18 @@ export async function searchAvailableNumbers(opts: {
     "GET",
     `/available_phone_numbers?${params.toString()}`,
   );
-  return parseAvailableNumbers(json);
+  return parseAvailableNumbers(json, opts.usLocalOnly);
+}
+
+function setUsLocalFilters(params: URLSearchParams) {
+  params.set("filter[phone_number_type]", "local");
+  params.set("filter[best_effort]", "false");
 }
 
 interface TelnyxAvailableNumber {
+  best_effort?: boolean;
+  region_information?: { region_type?: string; region_name?: string }[];
+  features?: { name?: string }[];
   phone_number?: string;
   cost_information?: {
     upfront_cost?: string;
@@ -160,10 +173,26 @@ function isCurrency(value: unknown): value is string {
 }
 
 /** Pure: map a Telnyx available-numbers response to our shape. */
-export function parseAvailableNumbers(json: {
-  data?: TelnyxAvailableNumber[];
-}): AvailableNumber[] {
+export function parseAvailableNumbers(
+  json: {
+    data?: TelnyxAvailableNumber[];
+  },
+  usLocalOnly = false,
+): AvailableNumber[] {
   return (json.data ?? [])
+    .filter((n) => {
+      if (!usLocalOnly) return true;
+      const countries = n.region_information?.filter(
+        (region) => region.region_type === "country_code",
+      );
+      return (
+        isPotentialUsLocalNumber(n.phone_number) &&
+        n.best_effort !== true &&
+        countries?.length === 1 &&
+        countries[0]?.region_name === "US" &&
+        n.features?.some((feature) => feature.name === "sms")
+      );
+    })
     .filter(
       (
         n,
@@ -195,9 +224,11 @@ export function parseAvailableNumbers(json: {
  */
 export async function findAvailableNumberQuotes(
   phoneNumber: string,
+  usLocalOnly = false,
 ): Promise<AvailableNumber[]> {
   const nationalNumber = phoneNumber.replace(/^\+1/, "").replace(/\D/g, "");
   const params = new URLSearchParams();
+  if (usLocalOnly) setUsLocalFilters(params);
   params.set("filter[country_code]", "US");
   params.set("filter[features][]", "sms");
   params.set("filter[phone_number][starts_with]", nationalNumber);
@@ -206,7 +237,7 @@ export async function findAvailableNumberQuotes(
     "GET",
     `/available_phone_numbers?${params.toString()}`,
   );
-  return parseAvailableNumbers(json).filter(
+  return parseAvailableNumbers(json, usLocalOnly).filter(
     (number) => number.phoneNumber === phoneNumber,
   );
 }
@@ -244,7 +275,8 @@ export interface TelnyxMessagingProfileAutoresponse {
 }
 
 /** Runtime carrier behavior must match the clinic's registered program. */
-export function messagingProfileAutoresponsesForClinic(input: {
+export function messagingProfileAutoresponsesForProgram(input: {
+  programKind: MessagingProgramKind;
   displayName: string;
   businessPhone: string;
 }) {
@@ -256,11 +288,17 @@ export function messagingProfileAutoresponsesForClinic(input: {
       400,
     );
   }
+  const staffMessages =
+    input.programKind === "staff_pilot"
+      ? staffPilotKeywordMessages(displayName, businessPhone)
+      : null;
   return [
     {
       operation: "start",
-      keywords: ["START", "UNSTOP", "YES"],
-      responseText: `${displayName}: Your request to receive veterinary clinic service texts was received. Message frequency varies. Msg & data rates may apply. Consent is not a condition of purchase. Reply HELP for help or STOP to opt out.`,
+      keywords: staffMessages ? ["START"] : ["START", "UNSTOP", "YES"],
+      responseText:
+        staffMessages?.optinMessage ??
+        `${displayName}: Your request to receive veterinary clinic service texts was received. Message frequency varies. Msg & data rates may apply. Consent is not a condition of purchase. Reply HELP for help or STOP to opt out.`,
       countryCode: "US",
     },
     {
@@ -274,13 +312,17 @@ export function messagingProfileAutoresponsesForClinic(input: {
         "END",
         "QUIT",
       ],
-      responseText: `${displayName}: You are unsubscribed from veterinary clinic service texts. Reply START to request messages again.`,
+      responseText:
+        staffMessages?.optoutMessage ??
+        `${displayName}: You are unsubscribed from veterinary clinic service texts. Reply START to request messages again.`,
       countryCode: "US",
     },
     {
       operation: "info",
       keywords: ["HELP", "INFO"],
-      responseText: `${displayName} texting help: call ${businessPhone}. Message frequency varies. Msg & data rates may apply. Reply STOP to opt out.`,
+      responseText:
+        staffMessages?.helpMessage ??
+        `${displayName} texting help: call ${businessPhone}. Message frequency varies. Msg & data rates may apply. Reply STOP to opt out.`,
       countryCode: "US",
     },
   ] as const satisfies ReadonlyArray<{
@@ -292,11 +334,12 @@ export function messagingProfileAutoresponsesForClinic(input: {
 }
 
 export type MessagingProfileAutoresponsePolicy = ReturnType<
-  typeof messagingProfileAutoresponsesForClinic
+  typeof messagingProfileAutoresponsesForProgram
 >;
 
 export const OPENVPM_MESSAGING_PROFILE_AUTORESPONSES =
-  messagingProfileAutoresponsesForClinic({
+  messagingProfileAutoresponsesForProgram({
+    programKind: "clinic",
     displayName: "OpenVPM test clinic",
     businessPhone: "+1 202 555 0100",
   });
@@ -690,6 +733,8 @@ export async function findMessagingProfilesByName(
 }
 
 export interface OwnedPhoneNumber {
+  countryCode: string | null;
+  numberType: string | null;
   id: string;
   phoneNumber: string;
   messagingProfileId: string | null;
@@ -796,6 +841,8 @@ export async function findOwnedPhoneNumbers(
     data?: Array<{
       id?: string;
       phone_number?: string;
+      country_iso_alpha2?: string;
+      phone_number_type?: string;
       messaging_profile_id?: string | null;
       status?: string;
     }>;
@@ -826,6 +873,8 @@ export async function findOwnedPhoneNumbers(
     .map((number) => ({
       id: number.id,
       phoneNumber: number.phone_number,
+      countryCode: number.country_iso_alpha2 ?? null,
+      numberType: number.phone_number_type ?? null,
       messagingProfileId: number.messaging_profile_id ?? null,
       status: number.status ?? null,
     }));
@@ -996,6 +1045,7 @@ export async function deleteOwnedPhoneNumber(
 
 export type TelnyxBrand = {
   brandId: string;
+  vertical: string | null;
   identityStatus: string | null;
   status: string | null;
   failureReasons: string | null;
@@ -1008,6 +1058,7 @@ export type TelnyxBrand = {
 
 type TelnyxBrandPayload = {
   brandId?: string;
+  vertical?: string;
   identityStatus?: string;
   status?: string;
   failureReasons?: string;
@@ -1024,6 +1075,7 @@ function parseBrand(payload: TelnyxBrandPayload | undefined): TelnyxBrand {
     throw new TelnyxError("Telnyx did not return an A2P brand id", 502);
   return {
     brandId,
+    vertical: payload.vertical ?? null,
     identityStatus: payload.identityStatus ?? null,
     status: payload.status ?? null,
     failureReasons: sanitizeProviderDiagnostic(payload.failureReasons, 1_000),
@@ -1037,6 +1089,7 @@ function parseBrand(payload: TelnyxBrandPayload | undefined): TelnyxBrand {
 
 /** Create a clinic's TCR brand. This incurs a provider registration charge. */
 export async function createA2pBrand(opts: {
+  programKind: MessagingProgramKind;
   entityType: "PRIVATE_PROFIT" | "NON_PROFIT";
   displayName: string;
   legalName: string;
@@ -1070,7 +1123,8 @@ export async function createA2pBrand(opts: {
       postalCode: opts.postalCode,
       country: "US",
       website: opts.website,
-      vertical: "HEALTHCARE",
+      vertical:
+        opts.programKind === "staff_pilot" ? "TECHNOLOGY" : "HEALTHCARE",
       isReseller: false,
       webhookURL: opts.webhookUrl,
     });
@@ -1088,6 +1142,7 @@ export async function getA2pBrand(brandId: string): Promise<TelnyxBrand> {
 
 export type TelnyxCampaign = {
   campaignId: string;
+  usecase: string | null;
   status: string | null;
   campaignStatus: string | null;
   submissionStatus: string | null;
@@ -1098,6 +1153,7 @@ export type TelnyxCampaign = {
 
 type TelnyxCampaignPayload = {
   campaignId?: string;
+  usecase?: string;
   status?: string;
   campaignStatus?: string;
   submissionStatus?: string;
@@ -1115,6 +1171,7 @@ function parseCampaign(
   }
   return {
     campaignId,
+    usecase: payload.usecase ?? null,
     status: payload.status ?? null,
     campaignStatus: payload.campaignStatus ?? null,
     submissionStatus: payload.submissionStatus ?? null,
@@ -1124,7 +1181,36 @@ function parseCampaign(
   };
 }
 
+/** GET only. Verify the staff brand qualifies before a fee-bearing single-use-case POST. */
+export async function qualifyStaffPilotCampaign(brandId: string) {
+  const qualification = await telnyxRequest<{
+    usecase?: string;
+    minSubUsecases?: number;
+    mnoMetadata?: Record<
+      string,
+      { qualify?: boolean; mnoSupport?: boolean } | null
+    >;
+  }>(
+    "GET",
+    `/10dlc/campaignBuilder/brand/${encodeURIComponent(brandId)}/usecase/ACCOUNT_NOTIFICATION`,
+  );
+  const networks = Object.values(qualification.mnoMetadata ?? {});
+  if (
+    qualification.usecase !== "ACCOUNT_NOTIFICATION" ||
+    (qualification.minSubUsecases ?? 0) !== 0 ||
+    !networks.some(
+      (network) => network?.qualify === true && network.mnoSupport === true,
+    )
+  ) {
+    throw new TelnyxError(
+      "Carrier did not qualify this brand for account notifications.",
+      409,
+    );
+  }
+}
+
 export type A2pCampaignInput = {
+  programKind: MessagingProgramKind;
   brandId: string;
   referenceId: string;
   displayName: string;
@@ -1150,18 +1236,29 @@ export async function createA2pCampaign(
       TelnyxCampaignPayload & { data?: TelnyxCampaignPayload }
     >("POST", "/10dlc/campaignBuilder", {
       brandId: opts.brandId,
-      usecase: "MIXED",
-      subUsecases: ["ACCOUNT_NOTIFICATION", "CUSTOMER_CARE"],
+      ...(opts.programKind === "staff_pilot"
+        ? { usecase: "ACCOUNT_NOTIFICATION" }
+        : {
+            usecase: "MIXED",
+            subUsecases: ["ACCOUNT_NOTIFICATION", "CUSTOMER_CARE"],
+          }),
       description: opts.description,
       sample1: opts.sample1,
       sample2: opts.sample2,
       sample3: opts.sample3,
+      ...(opts.programKind === "staff_pilot"
+        ? { sample4: opts.helpMessage }
+        : {}),
       messageFlow: opts.messageFlow,
       helpMessage: opts.helpMessage,
       optinMessage: opts.optinMessage,
       optoutMessage: opts.optoutMessage,
-      optinKeywords: "START,YES,UNSTOP",
-      optoutKeywords: "STOP,STOPALL,UNSUBSCRIBE,CANCEL,END,QUIT",
+      optinKeywords:
+        opts.programKind === "staff_pilot" ? "START" : "START,YES,UNSTOP",
+      optoutKeywords:
+        opts.programKind === "staff_pilot"
+          ? "STOP,STOPALL,STOP ALL,UNSUBSCRIBE,CANCEL,END,QUIT"
+          : "STOP,STOPALL,UNSUBSCRIBE,CANCEL,END,QUIT",
       helpKeywords: "HELP,INFO",
       subscriberOptin: true,
       subscriberOptout: true,
@@ -1169,7 +1266,7 @@ export async function createA2pCampaign(
       termsAndConditions: true,
       privacyPolicyLink: opts.privacyPolicyUrl,
       termsAndConditionsLink: opts.termsUrl,
-      embeddedLink: true,
+      embeddedLink: opts.programKind !== "staff_pilot",
       embeddedPhone: true,
       numberPool: false,
       ageGated: false,

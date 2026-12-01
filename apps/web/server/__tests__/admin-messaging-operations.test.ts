@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { encryptRegistrationTaxId } from "@/lib/messaging/registration-crypto";
 
 const mocks = vi.hoisted(() => {
   class MockTelnyxError extends Error {
@@ -33,7 +34,9 @@ const mocks = vi.hoisted(() => {
     { id: "00000000-0000-0000-0000-000000000009" },
   ]);
   const updateWhere = vi.fn(() => ({ returning: updateReturning }));
-  const updateSet = vi.fn(() => ({ where: updateWhere }));
+  const updateSet = vi.fn((_fields: Record<string, unknown>) => ({
+    where: updateWhere,
+  }));
   const update = vi.fn(() => ({ set: updateSet }));
   const insertValues = vi.fn(async (_values: unknown) => undefined);
   const insert = vi.fn(() => ({ values: insertValues }));
@@ -56,6 +59,8 @@ const mocks = vi.hoisted(() => {
     noStore: vi.fn(),
     createA2pBrand: vi.fn(),
     createA2pCampaign: vi.fn(),
+    qualifyStaffPilotCampaign: vi.fn(),
+    staffPilotSubmissionCandidate: vi.fn(),
     ensureA2pNumberAssignment: vi.fn(),
     findA2pCampaignByReference: vi.fn(),
     findOwnedPhoneNumbers: vi.fn(),
@@ -71,7 +76,7 @@ const mocks = vi.hoisted(() => {
     ),
     updateMessagingProfileEnabled: vi.fn(),
     ensureMessagingProfileAutoresponses: vi.fn(async () => []),
-    messagingProfileAutoresponsesForClinic: vi.fn(() => []),
+    messagingProfileAutoresponsesForProgram: vi.fn(() => []),
     lockPracticeForExternalSideEffects: vi.fn(async () => true),
     resolveSmsProviderEvent: vi.fn(async () => ({
       resolutionId: "00000000-0000-0000-0000-000000000020",
@@ -115,9 +120,14 @@ vi.mock("@/lib/messaging/sms-provider-event-remediation", () => ({
   loadSmsProviderEventResolutionHistory:
     mocks.loadSmsProviderEventResolutionHistory,
 }));
+vi.mock("@/lib/messaging/staff-pilot-sender", () => ({
+  getStaffPilotSubmissionCandidateInTransaction:
+    mocks.staffPilotSubmissionCandidate,
+}));
 vi.mock("@/lib/messaging/telnyx-provisioning", () => ({
   createA2pBrand: mocks.createA2pBrand,
   createA2pCampaign: mocks.createA2pCampaign,
+  qualifyStaffPilotCampaign: mocks.qualifyStaffPilotCampaign,
   ensureA2pNumberAssignment: mocks.ensureA2pNumberAssignment,
   findA2pCampaignByReference: mocks.findA2pCampaignByReference,
   findOwnedPhoneNumbers: mocks.findOwnedPhoneNumbers,
@@ -133,8 +143,8 @@ vi.mock("@/lib/messaging/telnyx-provisioning", () => ({
   updateMessagingProfileEnabled: mocks.updateMessagingProfileEnabled,
   ensureMessagingProfileAutoresponses:
     mocks.ensureMessagingProfileAutoresponses,
-  messagingProfileAutoresponsesForClinic:
-    mocks.messagingProfileAutoresponsesForClinic,
+  messagingProfileAutoresponsesForProgram:
+    mocks.messagingProfileAutoresponsesForProgram,
   TelnyxError: mocks.MockTelnyxError,
 }));
 
@@ -400,6 +410,7 @@ describe("platform messaging operations", () => {
 
   it("describes the actual clinic-recorded opt-in flow and required disclosures", () => {
     const copy = messagingCampaignCopy({
+      programKind: "clinic",
       displayName: "Healthy Pets",
       businessPhone: "+15555550100",
       website: "https://healthypets.example",
@@ -429,6 +440,359 @@ describe("platform messaging operations", () => {
     expect(JSON.stringify(copy)).not.toContain("invoice");
     expect(copy.messageFlow).not.toContain("staff member");
   });
+
+  it("reconciles a verified staff brand before its first campaign without requesting a reviewed retry", async () => {
+    vi.stubEnv("PLATFORM_ADMIN_EMAILS", "ops@example.com");
+    vi.stubEnv("MESSAGING_PROVISIONING_ENABLED", "true");
+    vi.stubEnv("OPENVPM_SMS_STAFF_PILOT_PRACTICE_ID", PRACTICE_ID);
+    vi.stubEnv("NEXT_PUBLIC_APP_URL", "https://app.example.com");
+    vi.stubEnv(
+      "MESSAGING_REGISTRATION_ENCRYPTION_KEY",
+      Buffer.alloc(32, 9).toString("base64"),
+    );
+    const number = "+12025550140";
+    const profileId = "staff-profile";
+    const registration = {
+      ...activeRegistration(),
+      programKind: "staff_pilot",
+      status: "not_started",
+      providerBrandId: null,
+      providerCampaignId: null,
+      staffPilotSenderE164: null,
+      staffPilotMessagingProfileId: null,
+      lastError: null,
+      displayName: "Example Labs",
+      taxIdEncrypted: encryptRegistrationTaxId("123456789"),
+      privacyPolicyUrl: "https://example.com/privacy",
+      termsUrl: "https://example.com/terms",
+    };
+    const brand = {
+      brandId: "brand-123",
+      identityStatus: "VERIFIED",
+      status: "OK",
+      displayName: registration.displayName,
+      entityType: registration.entityType,
+      country: "US",
+      vertical: "TECHNOLOGY",
+      failureReasons: null,
+    };
+    mocks.staffPilotSubmissionCandidate.mockResolvedValue({
+      senderE164: number,
+      messagingProfileId: profileId,
+    });
+    mocks.findOwnedPhoneNumbers.mockResolvedValue([
+      {
+        phoneNumber: number,
+        countryCode: "US",
+        numberType: "local",
+        messagingProfileId: profileId,
+        status: "active",
+      },
+    ]);
+    mocks.createA2pBrand.mockResolvedValue(brand);
+    mocks.getA2pBrand.mockResolvedValue(brand);
+    mocks.findA2pCampaignByReference.mockResolvedValue(null);
+    mocks.createA2pCampaign.mockResolvedValue({ campaignId: "staff-campaign" });
+    const operator = caller();
+    const submit = {
+      practiceId: PRACTICE_ID,
+      confirmProviderCharges: true as const,
+    };
+    mocks.selectResults.push([registration]);
+    await expect(operator.submitMessagingBrand(submit)).resolves.toMatchObject({
+      providerBrandId: brand.brandId,
+    });
+    const brandWrite = mocks.updateSet.mock.calls
+      .map(([fields]) => fields)
+      .find((fields) => fields.providerBrandId === brand.brandId);
+    expect(brandWrite).toMatchObject({ status: "pending", lastError: null });
+    const afterBrand = { ...registration, ...brandWrite };
+    mocks.updateSet.mockClear();
+    mocks.selectResults.push(
+      [afterBrand],
+      [],
+      [{ phoneNumber: number, profileId }],
+      [{ id: "reconciliation-event" }],
+    );
+    await expect(
+      operator.reconcileMessagingRegistration({ practiceId: PRACTICE_ID }),
+    ).resolves.toEqual({ ok: true, status: "pending", assignments: 0 });
+    const reconciliation = mocks.updateSet.mock.calls
+      .map(([fields]) => fields)
+      .find((fields) => fields.providerBrandStatus === "VERIFIED");
+    expect(reconciliation).toMatchObject({
+      status: "pending",
+      lastError: null,
+    });
+    expect(mocks.getA2pCampaign).not.toHaveBeenCalled();
+    expect(mocks.getA2pNumberAssignment).not.toHaveBeenCalled();
+    mocks.selectResults.push([{ ...afterBrand, ...reconciliation }]);
+    await expect(
+      operator.submitMessagingCampaign(submit),
+    ).resolves.toMatchObject({
+      providerCampaignId: "staff-campaign",
+      reused: false,
+    });
+    expect(mocks.updateSet).toHaveBeenCalledWith(
+      expect.objectContaining({
+        staffPilotSenderE164: number,
+        staffPilotMessagingProfileId: profileId,
+      }),
+    );
+    expect(mocks.createA2pCampaign).toHaveBeenCalledTimes(1);
+  });
+
+  it("keeps the reviewed-retry gate on an uncertain first staff campaign during brand-only readback", async () => {
+    vi.stubEnv("PLATFORM_ADMIN_EMAILS", "ops@example.com");
+    vi.stubEnv("OPENVPM_SMS_STAFF_PILOT_PRACTICE_ID", PRACTICE_ID);
+    const registration = {
+      ...activeRegistration(),
+      programKind: "staff_pilot",
+      providerCampaignId: null,
+      status: "action_required",
+      staffPilotSenderE164: "+12025550140",
+      staffPilotMessagingProfileId: "staff-profile",
+      lastError: "Provider campaign request timed out.",
+    };
+    mocks.selectResults.push(
+      [registration],
+      [],
+      [
+        {
+          phoneNumber: registration.staffPilotSenderE164,
+          profileId: registration.staffPilotMessagingProfileId,
+        },
+      ],
+      [{ id: "reconciliation-event" }],
+    );
+    mocks.getA2pBrand.mockResolvedValue({
+      brandId: registration.providerBrandId,
+      displayName: registration.displayName,
+      entityType: registration.entityType,
+      country: "US",
+      vertical: "TECHNOLOGY",
+      identityStatus: "VERIFIED",
+      status: "OK",
+    });
+    await expect(
+      caller().reconcileMessagingRegistration({ practiceId: PRACTICE_ID }),
+    ).resolves.toMatchObject({ status: "action_required" });
+    expect(mocks.updateSet).toHaveBeenCalledWith(
+      expect.objectContaining({
+        status: "action_required",
+        lastError: registration.lastError,
+      }),
+    );
+  });
+
+  it.each(["matching", "unbound", "changed profile", "wrong use case"])(
+    "recovers an existing staff campaign only with its original sender and use case (%s)",
+    async (scenario) => {
+      vi.stubEnv("PLATFORM_ADMIN_EMAILS", "ops@example.com");
+      vi.stubEnv("MESSAGING_PROVISIONING_ENABLED", "true");
+      vi.stubEnv("OPENVPM_SMS_STAFF_PILOT_PRACTICE_ID", PRACTICE_ID);
+      const number = "+12025550140";
+      const profileId = "staff-profile";
+      const currentProfile =
+        scenario === "changed profile" ? "changed" : profileId;
+      const registration = {
+        ...activeRegistration(),
+        programKind: "staff_pilot",
+        providerCampaignId: null,
+        staffPilotSenderE164: scenario === "unbound" ? null : number,
+        staffPilotMessagingProfileId: scenario === "unbound" ? null : profileId,
+        status: "action_required",
+        lastError: "Campaign request timed out.",
+      };
+      mocks.selectResults.push([registration]);
+      mocks.getA2pBrand.mockResolvedValue({
+        brandId: registration.providerBrandId,
+        displayName: registration.displayName,
+        entityType: registration.entityType,
+        country: "US",
+        vertical: "TECHNOLOGY",
+        identityStatus: "VERIFIED",
+        status: "OK",
+      });
+      mocks.findA2pCampaignByReference.mockResolvedValueOnce({
+        campaignId: "existing-staff-campaign",
+        brandId: registration.providerBrandId,
+        referenceId: `openvpm-staff-${PRACTICE_ID}`,
+        usecase:
+          scenario === "wrong use case" ? "MIXED" : "ACCOUNT_NOTIFICATION",
+      });
+      mocks.staffPilotSubmissionCandidate.mockResolvedValue({
+        senderE164: number,
+        messagingProfileId: currentProfile,
+      });
+      mocks.findOwnedPhoneNumbers.mockResolvedValue([
+        {
+          phoneNumber: number,
+          messagingProfileId: currentProfile,
+          status: "active",
+          countryCode: "US",
+          numberType: "local",
+        },
+      ]);
+      const result = caller().submitMessagingCampaign({
+        practiceId: PRACTICE_ID,
+        confirmProviderCharges: true,
+      });
+      if (scenario === "matching") {
+        await expect(result).resolves.toMatchObject({
+          providerCampaignId: "existing-staff-campaign",
+          reused: true,
+        });
+        expect(mocks.updateSet).toHaveBeenCalledOnce();
+      } else {
+        await expect(result).rejects.toMatchObject({
+          code: "PRECONDITION_FAILED",
+        });
+        expect(mocks.updateSet).not.toHaveBeenCalled();
+      }
+      expect(mocks.createA2pCampaign).not.toHaveBeenCalled();
+      expect(mocks.ensureA2pNumberAssignment).not.toHaveBeenCalled();
+    },
+  );
+
+  it("rejects toll-free staff inventory before a fee-bearing brand request", async () => {
+    vi.stubEnv("PLATFORM_ADMIN_EMAILS", "ops@example.com");
+    vi.stubEnv("MESSAGING_PROVISIONING_ENABLED", "true");
+    vi.stubEnv("OPENVPM_SMS_STAFF_PILOT_PRACTICE_ID", PRACTICE_ID);
+    mocks.selectResults.push([
+      {
+        ...activeRegistration(),
+        programKind: "staff_pilot",
+        providerBrandId: null,
+      },
+    ]);
+    mocks.staffPilotSubmissionCandidate.mockResolvedValue({
+      senderE164: "+18005550123",
+      messagingProfileId: "staff-profile",
+    });
+    mocks.findOwnedPhoneNumbers.mockResolvedValue([
+      {
+        phoneNumber: "+18005550123",
+        messagingProfileId: "staff-profile",
+        status: "active",
+        countryCode: "US",
+        numberType: "tollfree",
+      },
+    ]);
+    await expect(
+      caller().submitMessagingBrand({
+        practiceId: PRACTICE_ID,
+        confirmProviderCharges: true,
+      }),
+    ).rejects.toMatchObject({ code: "PRECONDITION_FAILED" });
+    expect(mocks.createA2pBrand).not.toHaveBeenCalled();
+    expect(mocks.updateSet).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    "approved",
+    "legacy local",
+    "toll-free",
+    "wrong country",
+    "missing type",
+    "wrong profile",
+    "ineligible brand",
+  ] as const)(
+    "binds the fee-bearing staff campaign to the qualified brand and owned sender (%s)",
+    async (scenario) => {
+      vi.stubEnv("PLATFORM_ADMIN_EMAILS", "ops@example.com");
+      vi.stubEnv("MESSAGING_PROVISIONING_ENABLED", "true");
+      vi.stubEnv("OPENVPM_SMS_STAFF_PILOT_PRACTICE_ID", PRACTICE_ID);
+      vi.stubEnv("NEXT_PUBLIC_APP_URL", "https://app.example.com");
+      const number = "+12025550140";
+      const profileId = "staff-profile";
+      const registration = {
+        ...activeRegistration(),
+        programKind: "staff_pilot",
+        staffPilotSenderE164: null,
+        providerCampaignId: null,
+        displayName: "Example Labs",
+        privacyPolicyUrl: "https://app.example.com/privacy",
+        termsUrl: "https://app.example.com/terms",
+      };
+      mocks.selectResults.push([registration]);
+      mocks.staffPilotSubmissionCandidate.mockResolvedValue({
+        senderE164: number,
+        messagingProfileId: profileId,
+      });
+      mocks.getA2pBrand.mockResolvedValue({
+        brandId: "brand-123",
+        identityStatus: "VERIFIED",
+        status: "OK",
+        displayName: registration.displayName,
+        entityType: registration.entityType,
+        country: "US",
+        vertical: "TECHNOLOGY",
+      });
+      mocks.findA2pCampaignByReference.mockResolvedValue(null);
+      mocks.createA2pCampaign.mockResolvedValue({
+        campaignId: "campaign-staff",
+      });
+      mocks.findOwnedPhoneNumbers.mockResolvedValue([
+        {
+          phoneNumber: number,
+          countryCode: scenario === "wrong country" ? "CA" : "US",
+          numberType:
+            scenario === "toll-free"
+              ? "toll_free"
+              : scenario === "missing type"
+                ? null
+                : scenario === "legacy local"
+                  ? "longcode"
+                  : "local",
+          messagingProfileId:
+            scenario === "wrong profile" ? "other-profile" : profileId,
+          status: "active",
+        },
+      ]);
+      if (scenario === "ineligible brand")
+        mocks.qualifyStaffPilotCampaign.mockRejectedValueOnce(
+          new Error("not qualified"),
+        );
+      const submit = caller().submitMessagingCampaign({
+        practiceId: PRACTICE_ID,
+        confirmProviderCharges: true,
+      });
+      if (scenario !== "approved" && scenario !== "legacy local") {
+        await expect(submit).rejects.toThrow();
+        expect(mocks.createA2pCampaign).not.toHaveBeenCalled();
+        expect(mocks.updateSet).not.toHaveBeenCalled();
+        return;
+      }
+      await expect(submit).resolves.toMatchObject({
+        providerCampaignId: "campaign-staff",
+      });
+      expect(mocks.qualifyStaffPilotCampaign).toHaveBeenCalledWith("brand-123");
+      expect(mocks.updateSet).toHaveBeenCalledWith(
+        expect.objectContaining({
+          staffPilotSenderE164: number,
+          staffPilotMessagingProfileId: profileId,
+        }),
+      );
+      expect(mocks.createA2pCampaign).toHaveBeenCalledWith(
+        expect.objectContaining({
+          programKind: "staff_pilot",
+          referenceId: `openvpm-staff-${PRACTICE_ID}`,
+          sample1:
+            "Example Labs: Your internal test account is active. Reply STOP to opt out or HELP for help.",
+          sample3: expect.stringContaining(
+            "We received your internal test reply.",
+          ),
+          messageFlow: expect.stringContaining(
+            `text START from their own approved mobile number to ${number}`,
+          ),
+        }),
+      );
+      expect(
+        mocks.createA2pCampaign.mock.calls[0]?.[0].description,
+      ).not.toContain("Veterinary");
+    },
+  );
 
   it("wires stored policies and hosted consent pages into the provider campaign", async () => {
     vi.stubEnv("PLATFORM_ADMIN_EMAILS", "ops@example.com");
