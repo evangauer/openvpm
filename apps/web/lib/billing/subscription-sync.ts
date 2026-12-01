@@ -284,8 +284,8 @@ type StripeClient = NonNullable<typeof legacyStripe>;
 
 /**
  * Attach every configured overage price the subscription lacks and, once all
- * of them are present, remove the earlier tiered metered prices (their usage
- * is cleared: the app's ledger counts that usage against the new allowance).
+ * of them are present, remove the earlier tiered metered prices (the app's
+ * ledger counts that usage against the new allowance instead).
  *
  * A monthly metered price on an annual subscription is a mixed-interval
  * subscription, which Stripe allows only in flexible billing mode. New
@@ -310,10 +310,12 @@ export async function attachOverageItems(
   );
   const missing = priceIds.filter((priceId) => !present.has(priceId));
 
-  if (missing.length > 0 && input.billingCadence === "year" && input.billingMode !== "flexible") {
+  let flexible = input.billingMode === "flexible";
+  if (missing.length > 0 && input.billingCadence === "year" && !flexible) {
     await stripe.subscriptions.migrate(input.subscriptionId, {
       billing_mode: { type: "flexible" },
     });
+    flexible = true;
   }
   for (const price of missing) {
     await stripe.subscriptionItems.create({
@@ -329,10 +331,16 @@ export async function attachOverageItems(
     const legacy = new Set(legacyMeteredPriceIds(input.billingAccount));
     for (const item of input.items) {
       if (item.price?.id && legacy.has(item.price.id)) {
-        await stripe.subscriptionItems.del(item.id, {
-          clear_usage: true,
-          proration_behavior: "none",
-        });
+        // Stripe rejects `clear_usage` on a flexible-mode subscription, and a
+        // rejected removal would leave the clinic without overage billing on
+        // every later sync. Classic mode still needs it to remove a metered
+        // item. Either way the removal itself creates no invoice.
+        await stripe.subscriptionItems.del(
+          item.id,
+          flexible
+            ? { proration_behavior: "none" }
+            : { clear_usage: true, proration_behavior: "none" },
+        );
         removed.push(item.id);
       }
     }
