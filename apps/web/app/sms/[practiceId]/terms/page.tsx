@@ -1,4 +1,5 @@
 import { notFound } from "next/navigation";
+import Link from "next/link";
 import { getPublicMessagingProgram } from "@/lib/messaging/public-program";
 
 export default async function SmsTermsPage({
@@ -9,6 +10,34 @@ export default async function SmsTermsPage({
   const { practiceId } = await params;
   const program = await getPublicMessagingProgram(practiceId);
   if (!program) notFound();
+
+  if (program.programKind === "staff_pilot") {
+    const root = "/sms/" + encodeURIComponent(program.practiceId);
+    return (
+      <>
+        <p className="font-medium text-primary">{program.displayName}</p>
+        <h1>Staff SMS pilot terms</h1>
+        <p>
+          Approved staff may opt in to automated status notifications about synthetic test
+          accounts and acknowledgment replies. Joining is optional and consent is
+          not a condition of purchase.
+        </p>
+        <h2>Enrollment and charges</h2>
+        <p>
+          When enrollment is open, read the <Link href={root + "/opt-in"}>opt-in disclosure</Link>
+          and text START from your designated handset to the dedicated pilot number.
+          Message frequency varies. Message and data rates may apply.
+        </p>
+        <h2>Stopping messages and getting help</h2>
+        <p>
+          Reply STOP to opt out. You may receive one confirmation. If you are still
+          eligible, text START again to rejoin. Reply HELP for help or contact your
+          pilot administrator. Carriers are not liable for delayed or undelivered messages.
+        </p>
+        <p><Link href={root + "/privacy"}>Read the SMS privacy policy</Link></p>
+      </>
+    );
+  }
 
   return (
     <>

@@ -1,13 +1,15 @@
 import { createHash } from "node:crypto";
-import { and, desc, eq, isNull, sql, type SQL } from "drizzle-orm";
+import { and, desc, eq, isNotNull, isNull, sql, type SQL } from "drizzle-orm";
 import { db, type Database } from "@openpims/db/client";
 import {
   clients,
   communications,
   locationMessaging,
+  messagingRegistrations,
   locations,
   practices,
   smsConsentEvents,
+  smsProviderEvents,
   smsSuppressions,
 } from "@openpims/db";
 import { latestAssignedToForClient } from "@/lib/communications/assignment";
@@ -19,6 +21,15 @@ import {
   inboundSmsConsentEventKey,
 } from "./consent-events";
 import { normalizeE164 } from "./phone";
+import {
+  isDesignatedStaffPilot,
+  isStaffPilotRecipient,
+  staffPilotEnrollmentOpen,
+  STAFF_PILOT_CONSENT_SOURCE,
+} from "./staff-pilot";
+import { staffPilotConsentDisclosure } from "./staff-pilot-disclosure";
+import { getStaffPilotSenderInTransaction } from "./staff-pilot-sender";
+
 import {
   acquireSmsRecipientLockInTransaction,
   clientPhoneMatchesE164,
@@ -314,11 +325,12 @@ export async function findClientIdByPhoneInTransaction(
   tx: Database,
   practiceId: string,
   e164: string,
+  options?: { lockForShare: boolean },
 ): Promise<string | null> {
   const destination = normalizeE164(e164);
   if (!destination) return null;
   const phoneCondition = clientPhoneMatchesE164(destination);
-  const matches = await tx
+  const query = tx
     .select({ id: clients.id })
     .from(clients)
     .where(
@@ -329,6 +341,9 @@ export async function findClientIdByPhoneInTransaction(
       ),
     )
     .limit(2);
+  const matches = options?.lockForShare
+    ? await query.for("share")
+    : await query;
   return matches.length === 1 ? (matches[0]?.id ?? null) : null;
 }
 
@@ -382,6 +397,39 @@ function isStaleInboundConsentDecision(
   );
 }
 
+/** Intake and projection must agree on the actual staff handset and carrier identity. */
+export async function staffPilotStartSenderInTransaction(
+  tx: Database,
+  opts: {
+    practiceId: string;
+    locationId: string;
+    provider: InboundSmsProvider;
+    phone: string;
+    keyword: string;
+    carrierRecipient?: {
+      senderE164: string | null;
+      messagingProfileId: string | null;
+    };
+  },
+) {
+  if (
+    opts.provider !== "telnyx" ||
+    opts.keyword !== "START" ||
+    !opts.carrierRecipient?.senderE164 ||
+    !opts.carrierRecipient.messagingProfileId ||
+    !isStaffPilotRecipient(opts.practiceId, opts.phone) ||
+    !staffPilotEnrollmentOpen(opts.practiceId, opts.locationId)
+  )
+    return null;
+  const sender = await getStaffPilotSenderInTransaction(tx, opts.practiceId);
+  return sender &&
+    sender.locationId === opts.locationId &&
+    sender.senderE164 === opts.carrierRecipient.senderE164 &&
+    sender.messagingProfileId === opts.carrierRecipient.messagingProfileId
+    ? sender
+    : null;
+}
+
 async function applyInboundSmsOptInInTransaction(
   tx: Database,
   opts: {
@@ -391,12 +439,19 @@ async function applyInboundSmsOptInInTransaction(
     providerMessageId: string;
     phone: string;
     keyword: string;
+    staffPilotEnrollmentClientId?: string | null;
+    carrierRecipient?: {
+      senderE164: string | null;
+      messagingProfileId: string | null;
+    };
     occurredAt: Date;
     latestDecision: InboundConsentDecision | null;
   },
 ): Promise<{
   clientId: string | null;
   remainsSuppressed: boolean;
+  ineligible?: true;
+  duplicateReceipt?: true;
   stale: boolean;
 }> {
   const destination = normalizeE164(opts.phone);
@@ -431,7 +486,84 @@ async function applyInboundSmsOptInInTransaction(
     .limit(1)
     .for("update");
 
-  const disclosure = inboundSmsOptInEvidence(opts.keyword);
+  const [registration] = await tx
+    .select({
+      programKind: messagingRegistrations.programKind,
+      displayName: messagingRegistrations.displayName,
+    })
+    .from(messagingRegistrations)
+    .where(eq(messagingRegistrations.practiceId, opts.practiceId))
+    .limit(1)
+    .for("share");
+  let source: string = SMS_INBOUND_OPT_IN.source;
+  let version: string = SMS_INBOUND_OPT_IN.version;
+  let disclosure = inboundSmsOptInEvidence(normalizedKeyword(opts.keyword));
+
+  if (
+    opts.staffPilotEnrollmentClientId ||
+    registration?.programKind === "staff_pilot" ||
+    isDesignatedStaffPilot(opts.practiceId)
+  ) {
+    const blocked = {
+      clientId,
+      remainsSuppressed: Boolean(suppression),
+      ineligible: true as const,
+      stale: false,
+    };
+    if (!opts.staffPilotEnrollmentClientId && opts.provider === "telnyx") {
+      // A second carrier event ID for the same SMS has no independent
+      // enrollment authority. Let the original authorized event create the
+      // single Inbox communication even if workers run out of order.
+      const [original] = await tx
+        .select({ id: smsProviderEvents.id })
+        .from(smsProviderEvents)
+        .where(
+          and(
+            eq(smsProviderEvents.practiceId, opts.practiceId),
+            eq(smsProviderEvents.provider, opts.provider),
+            eq(smsProviderEvents.kind, "inbound"),
+            eq(smsProviderEvents.providerMessageId, opts.providerMessageId),
+            isNotNull(smsProviderEvents.staffPilotEnrollmentClientId),
+          ),
+        )
+        .limit(1);
+      if (original) return { ...blocked, duplicateReceipt: true };
+    }
+    if (
+      registration?.programKind !== "staff_pilot" ||
+      !clientId ||
+      opts.staffPilotEnrollmentClientId !== clientId
+    )
+      return blocked;
+    const sender = await staffPilotStartSenderInTransaction(tx, {
+      ...opts,
+      phone: destination,
+    });
+    if (!sender) return blocked;
+    // A START that was logged while enrollment was closed cannot become a
+    // fresh opt-in if an operator later reprojects that same provider event.
+    const [alreadyLogged] = await tx
+      .select({ id: communications.id })
+      .from(communications)
+      .where(
+        and(
+          eq(communications.practiceId, opts.practiceId),
+          eq(
+            communications.dedupeKey,
+            inboundSmsDedupeKey(opts.provider, opts.providerMessageId)!,
+          ),
+        ),
+      )
+      .limit(1);
+    if (alreadyLogged) return blocked;
+    const evidence = staffPilotConsentDisclosure(
+      registration.displayName.trim(),
+      sender.senderE164,
+    );
+    source = STAFF_PILOT_CONSENT_SOURCE;
+    version = evidence.version;
+    disclosure = evidence.snapshot;
+  }
   const stale = isStaleInboundConsentDecision(
     opts.latestDecision,
     "granted",
@@ -443,8 +575,8 @@ async function applyInboundSmsOptInInTransaction(
     locationId: opts.locationId,
     destinationE164: destination,
     action: "granted",
-    source: SMS_INBOUND_OPT_IN.source,
-    disclosureVersion: SMS_INBOUND_OPT_IN.version,
+    source,
+    disclosureVersion: version,
     disclosure,
     detail: "Inbound SMS opt-in received.",
     actorType: "client",
@@ -482,7 +614,7 @@ async function applyInboundSmsOptInInTransaction(
       .set({
         smsConsent: true,
         smsConsentAt: opts.occurredAt,
-        smsConsentSource: SMS_INBOUND_OPT_IN.source,
+        smsConsentSource: source,
         smsConsentDisclosure: disclosure,
       })
       .where(
@@ -558,6 +690,11 @@ export async function projectInboundSmsReplyInTransaction(
     classification: InboundSmsClassification;
     occurredAt: Date;
     recipientLockAlreadyHeld?: boolean;
+    staffPilotEnrollmentClientId?: string | null;
+    carrierRecipient?: {
+      senderE164: string | null;
+      messagingProfileId: string | null;
+    };
   },
 ): Promise<InboundProjectionResult> {
   const fromPhone = normalizeE164(opts.fromPhone);
@@ -575,8 +712,6 @@ export async function projectInboundSmsReplyInTransaction(
           fromPhone,
         )
       : null;
-  const keyword = normalizedKeyword(text);
-
   if (opts.classification === "stop") {
     const providerMessageId = opts.providerMessageId;
     if (!providerMessageId) return { ok: true, action: "ignored" };
@@ -655,10 +790,13 @@ export async function projectInboundSmsReplyInTransaction(
       provider: opts.provider,
       providerMessageId,
       phone: fromPhone,
-      keyword,
+      keyword: text.toUpperCase(),
+      carrierRecipient: opts.carrierRecipient,
+      staffPilotEnrollmentClientId: opts.staffPilotEnrollmentClientId,
       occurredAt: opts.occurredAt,
       latestDecision,
     });
+    if (optIn.duplicateReceipt) return { ok: true, action: "ignored" };
     await logInboundSmsCommunicationInTransaction(tx, {
       practiceId: opts.practiceId,
       clientId: optIn.clientId,
@@ -667,13 +805,18 @@ export async function projectInboundSmsReplyInTransaction(
       text,
       providerMessageId,
       occurredAt: opts.occurredAt,
-      subject: optIn.remainsSuppressed
-        ? `SMS opt-in blocked for ${fromPhone}`
-        : `SMS opt-in from ${fromPhone}`,
+      subject:
+        optIn.ineligible || optIn.remainsSuppressed
+          ? `SMS opt-in blocked for ${fromPhone}`
+          : `SMS opt-in from ${fromPhone}`,
     });
     return {
       ok: true,
-      action: optIn.remainsSuppressed ? "suppressed" : "unsuppressed",
+      action: optIn.remainsSuppressed
+        ? "suppressed"
+        : optIn.ineligible
+          ? "logged"
+          : "unsuppressed",
     };
   }
 

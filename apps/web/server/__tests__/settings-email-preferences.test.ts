@@ -22,11 +22,15 @@ const { settingsRouter } = await import("../routers/settings");
 const PRACTICE_ID = "00000000-0000-0000-0000-0000000000aa";
 const USER_ID = "00000000-0000-0000-0000-000000000001";
 
-function callerWithDb(db: Record<string, unknown>, role = "admin") {
+function callerWithDb(
+  db: Record<string, unknown>,
+  role = "admin",
+  email = "admin@example.com",
+) {
   const session = {
     user: {
       id: USER_ID,
-      email: "admin@example.com",
+      email,
       name: "Admin",
       role,
       practiceId: PRACTICE_ID,
@@ -68,6 +72,46 @@ afterEach(() => {
 });
 
 describe("settings marketing email preference", () => {
+  it("previews shared demo preferences without reading or writing the registry", async () => {
+    vi.stubEnv("NEXT_PUBLIC_DEMO_MODE", "true");
+    const { db, select } = createDb([]);
+    const caller = callerWithDb(db, "admin", "admin@neighborhoodvet.example.com");
+    await expect(caller.getMarketingEmailPreference()).resolves.toEqual({
+      preview: true,
+      enabled: null,
+      configurable: false,
+      recipientEmail: null,
+    });
+    for (const enabled of [true, false]) {
+      await expect(caller.setMarketingEmailPreference({ enabled })).rejects.toMatchObject({
+        code: "FORBIDDEN",
+      });
+    }
+    expect(select).not.toHaveBeenCalled();
+    expect(mocks.marketingEmailEnabledForRecipient).not.toHaveBeenCalled();
+    expect(mocks.setMarketingEmailPreferenceForRecipient).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ["true", "admin@example.com"],
+    ["false", "admin@neighborhoodvet.example.com"],
+  ])("keeps clinic preferences for demo mode %s and user %s", async (mode, email) => {
+    vi.stubEnv("NEXT_PUBLIC_DEMO_MODE", mode);
+    const { db } = createDb([[{ email: "owner@example.com" }], [{ email: "owner@example.com" }]]);
+    const caller = callerWithDb(db, "admin", email);
+    mocks.marketingEmailEnabledForRecipient.mockRejectedValueOnce(new Error("Registry mismatch"));
+    await expect(caller.getMarketingEmailPreference()).rejects.toMatchObject({
+      code: "INTERNAL_SERVER_ERROR",
+    });
+    await caller.setMarketingEmailPreference({ enabled: false });
+    expect(mocks.setMarketingEmailPreferenceForRecipient).toHaveBeenCalledWith({
+      email: "owner@example.com",
+      enabled: false,
+      source: "settings",
+      updatedByUserId: USER_ID,
+    });
+  });
+
   it("defaults on when the current practice recipient has no preference", async () => {
     const { db } = createDb([[{ email: " Owner@Example.com " }], []]);
 

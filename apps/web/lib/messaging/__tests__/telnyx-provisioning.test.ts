@@ -1,3 +1,4 @@
+import { campaignReferenceId } from "../registration-program";
 import { afterEach, describe, it, expect, vi } from "vitest";
 import {
   checkHostedEligibility,
@@ -23,6 +24,8 @@ import {
   findNumberOrdersByCustomerReference,
   findA2pCampaignByReference,
   createA2pBrand,
+  qualifyStaffPilotCampaign,
+  messagingProfileAutoresponsesForProgram,
   createA2pCampaign,
   ensureA2pNumberAssignment,
 } from "../telnyx-provisioning";
@@ -59,6 +62,56 @@ function autoresponseInventoryResponse(
 }
 
 describe("parseAvailableNumbers", () => {
+  it("uses exact US local inventory for staff searches and final quotes", async () => {
+    vi.stubEnv("TELNYX_API_KEY", "test-key");
+    const local = {
+      record_type: "available_phone_number",
+      phone_number: "+12025550123",
+      best_effort: false,
+      region_information: [{ region_type: "country_code", region_name: "US" }],
+      features: [{ name: "sms" }],
+      cost_information: {
+        upfront_cost: "1.00",
+        monthly_cost: "1.00",
+        currency: "USD",
+      },
+    };
+    const data = [
+      local,
+      { ...local, phone_number: "+18005550123" },
+      {
+        ...local,
+        phone_number: "+14165550123",
+        region_information: [
+          { region_type: "country_code", region_name: "CA" },
+        ],
+      },
+      { ...local, phone_number: "+12025550124", best_effort: true },
+      { ...local, phone_number: "+12025550125", features: [] },
+    ];
+    const fetchMock = vi.fn(
+      async (_url: Parameters<typeof fetch>[0]) =>
+        new Response(JSON.stringify({ data })),
+    );
+    vi.stubGlobal("fetch", fetchMock);
+    expect(
+      (await searchAvailableNumbers({ usLocalOnly: true })).map(
+        (row) => row.phoneNumber,
+      ),
+    ).toEqual([local.phone_number]);
+    await expect(
+      findAvailableNumberQuotes(local.phone_number, true),
+    ).resolves.toHaveLength(1);
+    await expect(
+      findAvailableNumberQuotes("+18005550123", true),
+    ).resolves.toEqual([]);
+    for (const [url] of fetchMock.mock.calls) {
+      const params = new URL(String(url)).searchParams;
+      expect(params.get("filter[phone_number_type]")).toBe("local");
+      expect(params.get("filter[best_effort]")).toBe("false");
+    }
+  });
+
   it("maps phone numbers only when the complete provider quote is present", () => {
     expect(
       parseAvailableNumbers({
@@ -122,6 +175,13 @@ describe("parseAvailableNumbers", () => {
 });
 
 describe("Telnyx provisioning requests", () => {
+  it("retains the full practice identity within the staff campaign reference", () => {
+    const practiceId = "a0000000-0000-4000-8000-000000000001";
+    expect(campaignReferenceId(practiceId, "staff_pilot")).toBe(`openvpm-staff-${practiceId}`);
+    expect(campaignReferenceId(practiceId, "staff_pilot")).toHaveLength(50);
+    expect(campaignReferenceId(practiceId, "clinic")).toBe(`openvpm-clinic-${practiceId}`);
+  });
+
   it("searches available numbers with an authed timeout signal", async () => {
     vi.stubEnv("TELNYX_API_KEY", " KEY123 ");
     const fetchMock = vi.fn(
@@ -628,6 +688,8 @@ describe("Telnyx provisioning requests", () => {
               {
                 id: "number-1",
                 phone_number: "+15555550100",
+                country_iso_alpha2: "US",
+                phone_number_type: "local",
                 messaging_profile_id: "profile-1",
                 status: "active",
               },
@@ -650,6 +712,8 @@ describe("Telnyx provisioning requests", () => {
     ]);
     await expect(findOwnedPhoneNumbers("+15555550100")).resolves.toEqual([
       {
+        countryCode: "US",
+        numberType: "local",
         id: "number-1",
         phoneNumber: "+15555550100",
         messagingProfileId: "profile-1",
@@ -878,96 +942,188 @@ describe("Telnyx provisioning requests", () => {
     );
   });
 
-  it("submits provider-compatible brand and campaign payloads", async () => {
-    vi.stubEnv("TELNYX_API_KEY", "KEY123");
-    const fetchMock = vi
-      .fn()
-      .mockResolvedValueOnce(
-        new Response(
-          JSON.stringify({
-            brandId: "brand-1",
-            identityStatus: "VERIFIED",
-            status: "OK",
-          }),
-        ),
-      )
-      .mockResolvedValueOnce(
-        new Response(
-          JSON.stringify({
-            campaignId: "campaign-1",
-            campaignStatus: "TCR_PENDING",
-            submissionStatus: "PENDING",
-          }),
-        ),
-      );
-    vi.stubGlobal("fetch", fetchMock);
+  it.each(["clinic", "staff_pilot"] as const)(
+    "submits provider-compatible %s brand and campaign payloads",
+    async (programKind) => {
+      vi.stubEnv("TELNYX_API_KEY", "KEY123");
+      const fetchMock = vi
+        .fn()
+        .mockResolvedValueOnce(
+          new Response(
+            JSON.stringify({
+              brandId: "brand-1",
+              identityStatus: "VERIFIED",
+              status: "OK",
+            }),
+          ),
+        )
+        .mockResolvedValueOnce(
+          new Response(
+            JSON.stringify({
+              campaignId: "campaign-1",
+              campaignStatus: "TCR_PENDING",
+              submissionStatus: "PENDING",
+            }),
+          ),
+        );
+      vi.stubGlobal("fetch", fetchMock);
 
-    await expect(
-      createA2pBrand({
-        entityType: "PRIVATE_PROFIT",
-        displayName: "Healthy Pets",
-        legalName: "Healthy Pets LLC",
-        ein: "123456789",
-        firstName: "Alex",
-        lastName: "Vet",
-        email: "alex@example.com",
-        phone: "+15555550100",
-        street: "1 Main St",
-        city: "Denver",
-        state: "CO",
-        postalCode: "80202",
-        website: "https://example.com",
-        webhookUrl: "https://app.example.com/api/webhooks/telnyx",
-      }),
-    ).resolves.toMatchObject({
-      brandId: "brand-1",
-      identityStatus: "VERIFIED",
-    });
-
-    await expect(
-      createA2pCampaign({
+      await expect(
+        createA2pBrand({
+          programKind,
+          entityType: "PRIVATE_PROFIT",
+          displayName: "Healthy Pets",
+          legalName: "Healthy Pets LLC",
+          ein: "123456789",
+          firstName: "Alex",
+          lastName: "Vet",
+          email: "alex@example.com",
+          phone: "+15555550100",
+          street: "1 Main St",
+          city: "Denver",
+          state: "CO",
+          postalCode: "80202",
+          website: "https://example.com",
+          webhookUrl: "https://app.example.com/api/webhooks/telnyx",
+        }),
+      ).resolves.toMatchObject({
         brandId: "brand-1",
-        referenceId: "openvpm-clinic-1",
-        displayName: "Healthy Pets",
-        description: "Clinic reminders and support",
-        sample1: "Sample one. Reply STOP to opt out.",
-        sample2: "Sample two. Reply STOP to opt out.",
-        sample3: "Sample three. Reply STOP to opt out.",
-        messageFlow: "Clients opt in during intake.",
-        helpMessage: "Reply HELP for help.",
-        optinMessage: "You are subscribed.",
-        optoutMessage: "You are unsubscribed.",
-        privacyPolicyUrl: "https://example.com/privacy",
-        termsUrl: "https://example.com/terms",
-        webhookUrl: "https://app.example.com/api/webhooks/telnyx",
-      }),
-    ).resolves.toMatchObject({
-      campaignId: "campaign-1",
-      campaignStatus: "TCR_PENDING",
-    });
+        identityStatus: "VERIFIED",
+      });
 
-    const brandBody = JSON.parse(
-      String(fetchMock.mock.calls[0]?.[1]?.body),
-    ) as Record<string, unknown>;
-    expect(brandBody).toMatchObject({
-      companyName: "Healthy Pets LLC",
-      ein: "123456789",
-      vertical: "HEALTHCARE",
-      webhookURL: "https://app.example.com/api/webhooks/telnyx",
-    });
-    const campaignBody = JSON.parse(
-      String(fetchMock.mock.calls[1]?.[1]?.body),
-    ) as Record<string, unknown>;
-    expect(campaignBody).toMatchObject({
-      usecase: "MIXED",
-      subUsecases: ["ACCOUNT_NOTIFICATION", "CUSTOMER_CARE"],
-      referenceId: "openvpm-clinic-1",
-      subscriberOptin: true,
-      subscriberOptout: true,
-      termsAndConditions: true,
-      autoRenewal: true,
-    });
-  });
+      await expect(
+        createA2pCampaign({
+          programKind,
+          brandId: "brand-1",
+          referenceId: "openvpm-clinic-1",
+          displayName: "Healthy Pets",
+          description: "Clinic reminders and support",
+          sample1: "Sample one. Reply STOP to opt out.",
+          sample2: "Sample two. Reply STOP to opt out.",
+          sample3: "Sample three. Reply STOP to opt out.",
+          messageFlow: "Clients opt in during intake.",
+          helpMessage: "Reply HELP for help.",
+          optinMessage: "You are subscribed.",
+          optoutMessage: "You are unsubscribed.",
+          privacyPolicyUrl: "https://example.com/privacy",
+          termsUrl: "https://example.com/terms",
+          webhookUrl: "https://app.example.com/api/webhooks/telnyx",
+        }),
+      ).resolves.toMatchObject({
+        campaignId: "campaign-1",
+        campaignStatus: "TCR_PENDING",
+      });
+
+      const brandBody = JSON.parse(
+        String(fetchMock.mock.calls[0]?.[1]?.body),
+      ) as Record<string, unknown>;
+      expect(brandBody).toMatchObject({
+        companyName: "Healthy Pets LLC",
+        ein: "123456789",
+        vertical: programKind === "staff_pilot" ? "TECHNOLOGY" : "HEALTHCARE",
+        webhookURL: "https://app.example.com/api/webhooks/telnyx",
+      });
+      const campaignBody = JSON.parse(
+        String(fetchMock.mock.calls[1]?.[1]?.body),
+      ) as Record<string, unknown>;
+      expect(campaignBody).toMatchObject({
+        usecase:
+          programKind === "staff_pilot" ? "ACCOUNT_NOTIFICATION" : "MIXED",
+        optinKeywords:
+          programKind === "staff_pilot" ? "START" : "START,YES,UNSTOP",
+        referenceId: "openvpm-clinic-1",
+        subscriberOptin: true,
+        subscriberOptout: true,
+        termsAndConditions: true,
+        autoRenewal: true,
+      });
+      if (programKind === "staff_pilot") {
+        expect(campaignBody).not.toHaveProperty("subUsecases");
+        expect(campaignBody.embeddedLink).toBe(false);
+        expect(campaignBody.sample4).toBe(campaignBody.helpMessage);
+        const policy = messagingProfileAutoresponsesForProgram({
+          programKind,
+          displayName: "Example Labs",
+          businessPhone: "+12025550112",
+        });
+        expect(policy[0]).toMatchObject({
+          keywords: ["START"],
+          responseText: expect.stringContaining("Approved staff only"),
+        });
+        expect(policy[1].responseText).toContain("opted out");
+        expect(policy[2].responseText).toContain("+12025550112");
+      } else {
+        expect(campaignBody.subUsecases).toEqual([
+          "ACCOUNT_NOTIFICATION",
+          "CUSTOMER_CARE",
+        ]);
+      }
+    },
+  );
+
+  it.each([
+    {
+      data: {
+        usecase: "ACCOUNT_NOTIFICATION",
+        minSubUsecases: 0,
+        mnoMetadata: { "100": { qualify: true, mnoSupport: true } },
+      },
+      qualified: true,
+    },
+    { data: {}, qualified: false },
+    { data: { usecase: "ACCOUNT_NOTIFICATION" }, qualified: false },
+    {
+      data: { usecase: "ACCOUNT_NOTIFICATION", mnoMetadata: {} },
+      qualified: false,
+    },
+    {
+      data: { usecase: "ACCOUNT_NOTIFICATION", mnoMetadata: { "100": null } },
+      qualified: false,
+    },
+    {
+      data: {
+        usecase: "ACCOUNT_NOTIFICATION",
+        mnoMetadata: { "100": { qualify: true } },
+      },
+      qualified: false,
+    },
+    {
+      data: {
+        usecase: "ACCOUNT_NOTIFICATION",
+        mnoMetadata: { "100": { qualify: false, mnoSupport: true } },
+      },
+      qualified: false,
+    },
+    {
+      data: {
+        usecase: "ACCOUNT_NOTIFICATION",
+        minSubUsecases: 2,
+        mnoMetadata: { "100": { qualify: true, mnoSupport: true } },
+      },
+      qualified: false,
+    },
+    {
+      data: {
+        usecase: "MIXED",
+        mnoMetadata: { "100": { qualify: true, mnoSupport: true } },
+      },
+      qualified: false,
+    },
+  ])(
+    "requires matching read-only brand qualification ($qualified)",
+    async ({ data, qualified }) => {
+      vi.stubEnv("TELNYX_API_KEY", "KEY123");
+      const fetchMock = vi.fn(async () => new Response(JSON.stringify(data)));
+      vi.stubGlobal("fetch", fetchMock);
+      const outcome = qualifyStaffPilotCampaign("brand-1");
+      if (qualified) await expect(outcome).resolves.toBeUndefined();
+      else await expect(outcome).rejects.toThrow("did not qualify");
+      expect(fetchMock).toHaveBeenCalledWith(
+        "https://api.telnyx.com/v2/10dlc/campaignBuilder/brand/brand-1/usecase/ACCOUNT_NOTIFICATION",
+        expect.objectContaining({ method: "GET" }),
+      );
+    },
+  );
 
   it("reuses an existing number assignment and refuses a campaign mismatch", async () => {
     vi.stubEnv("TELNYX_API_KEY", "KEY123");
@@ -1063,6 +1219,7 @@ describe("Telnyx provisioning requests", () => {
     );
     await expect(
       createA2pBrand({
+        programKind: "clinic",
         entityType: "PRIVATE_PROFIT",
         displayName: "Healthy Pets",
         legalName: "Healthy Pets LLC",
@@ -1086,6 +1243,7 @@ describe("Telnyx provisioning requests", () => {
     );
     await expect(
       createA2pCampaign({
+        programKind: "clinic",
         brandId: "brand-1",
         referenceId: "openvpm-clinic-1",
         displayName: "Healthy Pets",

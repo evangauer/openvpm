@@ -305,6 +305,7 @@ beforeEach(() => {
   delete process.env.NEXT_PUBLIC_APP_URL;
   delete process.env.NEXTAUTH_URL;
   delete process.env.HOSTED_BILLING_ENABLED;
+  delete process.env.OPENVPM_SMS_STAFF_PILOT_PRACTICE_ID;
   delete process.env.MESSAGING_PROVISIONING_PRACTICE_IDS;
   delete process.env.MESSAGING_SENDING_ENABLED;
   delete process.env.MESSAGING_SENDING_PRACTICE_IDS;
@@ -470,6 +471,7 @@ describe("messaging location target safety", () => {
     });
 
     await expect(callerWithDb(db).getRegistrationDefaults()).resolves.toEqual({
+      programKind: "clinic",
       displayName: "Healthy Pets",
       contactFirstName: "Admin",
       contactLastName: "",
@@ -526,6 +528,7 @@ describe("messaging location target safety", () => {
     });
 
     await expect(callerWithDb(db).getRegistrationDefaults()).resolves.toEqual({
+      programKind: "clinic",
       displayName: "Healthy Pets",
       contactFirstName: "Admin",
       contactLastName: "",
@@ -538,6 +541,67 @@ describe("messaging location target safety", () => {
       optInUrl: `https://app.openvpm.com/sms/${PRACTICE_ID}/opt-in`,
     });
   });
+
+  it("only saves an explicit staff account-notification program for the designated practice", async () => {
+    vi.stubEnv("OPENVPM_SMS_STAFF_PILOT_PRACTICE_ID", PRACTICE_ID);
+    vi.stubEnv("NEXT_PUBLIC_APP_URL", "https://app.example.com");
+    vi.stubEnv(
+      "MESSAGING_REGISTRATION_ENCRYPTION_KEY",
+      Buffer.alloc(32, 9).toString("base64"),
+    );
+    const input = {
+      ...registrationInput(),
+      programKind: "staff_pilot" as const,
+      privacyPolicyUrl: undefined,
+      termsUrl: undefined,
+    };
+    const { db, insertValues } = createDb({ selectResults: [[]] });
+    await callerWithDb(db).saveRegistration(input);
+    expect(insertValues.mock.calls[0]?.[0]).toMatchObject({
+      practiceId: PRACTICE_ID,
+      programKind: "staff_pilot",
+      campaignUsecase: "ACCOUNT_NOTIFICATION",
+      termsUrl: `https://app.example.com/sms/${PRACTICE_ID}/terms`,
+    });
+    const staleClient = createDb({ selectResults: [[]] });
+    await expect(
+      callerWithDb(staleClient.db).saveRegistration(registrationInput()),
+    ).rejects.toMatchObject({ code: "PRECONDITION_FAILED" });
+    const wrongPolicy = createDb({ selectResults: [[]] });
+    await expect(
+      callerWithDb(wrongPolicy.db).saveRegistration({
+        ...input,
+        termsUrl: "https://example.com/clinic",
+      }),
+    ).rejects.toMatchObject({ code: "BAD_REQUEST" });
+    vi.stubEnv("OPENVPM_SMS_STAFF_PILOT_PRACTICE_ID", "");
+    const other = createDb({ selectResults: [[]] });
+    await expect(
+      callerWithDb(other.db).saveRegistration(input),
+    ).rejects.toMatchObject({ code: "PRECONDITION_FAILED" });
+    expect(other.insertValues).not.toHaveBeenCalled();
+  });
+
+  it.each(["staff_pilot", "clinic"] as const)(
+    "prevents conversion of a saved %s registration",
+    async (programKind) => {
+      const newKind = programKind === "clinic" ? "staff_pilot" : "clinic";
+      vi.stubEnv(
+        "OPENVPM_SMS_STAFF_PILOT_PRACTICE_ID",
+        newKind === "staff_pilot" ? PRACTICE_ID : "",
+      );
+      const { db, insertValues } = createDb({
+        selectResults: [[{ programKind }]],
+      });
+      await expect(
+        callerWithDb(db).saveRegistration({
+          ...registrationInput(),
+          programKind: newKind,
+        }),
+      ).rejects.toMatchObject({ code: "CONFLICT" });
+      expect(insertValues).not.toHaveBeenCalled();
+    },
+  );
 
   it("encrypts clinic tax IDs and upserts registration details tenant-scoped", async () => {
     vi.stubEnv(
@@ -588,6 +652,7 @@ describe("messaging location target safety", () => {
       selectResults: [
         [
           {
+            programKind: "clinic",
             taxIdEncrypted: "v1:stored",
             taxIdLast4: "6789",
             providerBrandId: null,
@@ -635,6 +700,7 @@ describe("messaging location target safety", () => {
       selectResults: [
         [
           {
+            programKind: "clinic",
             taxIdEncrypted: "v1:stored",
             taxIdLast4: "6789",
             providerBrandId: null,
@@ -1288,6 +1354,66 @@ describe("messaging location target safety", () => {
       code: "CONFLICT",
       message: expect.stringContaining("No additional purchase"),
     });
+    expect(mocks.buyNumber).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    { programKind: "staff_pilot", designation: "", deletedAt: null },
+    {
+      programKind: "staff_pilot",
+      designation: "00000000-0000-0000-0000-0000000000bb",
+      deletedAt: null,
+    },
+    { programKind: "clinic", designation: PRACTICE_ID, deletedAt: null },
+    {
+      programKind: "staff_pilot",
+      designation: PRACTICE_ID,
+      deletedAt: new Date(),
+    },
+  ])(
+    "blocks mismatched or retired saved programs before number search, setup and resume",
+    async ({ programKind, designation, deletedAt }) => {
+      vi.stubEnv("OPENVPM_SMS_STAFF_PILOT_PRACTICE_ID", designation);
+      const newCaller = () =>
+        callerWithDb(
+          createDb({
+            practiceRows: [{ programKind, registrationDeletedAt: deletedAt }],
+          }).db,
+        );
+      await expect(
+        newCaller().searchNumbers({ areaCode: "202" }),
+      ).rejects.toMatchObject({ code: "PRECONDITION_FAILED" });
+      await expect(
+        newCaller().provisionNumber(startNumberInput()),
+      ).rejects.toMatchObject({ code: "PRECONDITION_FAILED" });
+      await expect(
+        newCaller().provisionNumber(resumeNumberInput()),
+      ).rejects.toMatchObject({ code: "PRECONDITION_FAILED" });
+      expect(mocks.searchAvailableNumbers).not.toHaveBeenCalled();
+      expect(mocks.reserveMessagingProfileAttempt).not.toHaveBeenCalled();
+      expect(mocks.createMessagingProfile).not.toHaveBeenCalled();
+      expect(mocks.buyNumber).not.toHaveBeenCalled();
+    },
+  );
+
+  it("rechecks the exact staff number immediately before purchase", async () => {
+    process.env.NEXT_PUBLIC_APP_URL = "https://app.example.com";
+    vi.stubEnv("OPENVPM_SMS_STAFF_PILOT_PRACTICE_ID", PRACTICE_ID);
+    const { db } = createDb({
+      selectResults: [[{ id: LOCATION_ID }], [preparedMessagingGate()]],
+    });
+    mocks.findAvailableNumberQuotes
+      .mockResolvedValueOnce([
+        { phoneNumber: "+15555550100", ...SELECTED_QUOTE },
+      ])
+      .mockResolvedValueOnce([]);
+    await expect(
+      callerWithDb(db).provisionNumber(startNumberInput()),
+    ).rejects.toMatchObject({ code: "CONFLICT" });
+    expect(mocks.findAvailableNumberQuotes.mock.calls).toEqual([
+      ["+15555550100", true],
+      ["+15555550100", true],
+    ]);
     expect(mocks.buyNumber).not.toHaveBeenCalled();
   });
 

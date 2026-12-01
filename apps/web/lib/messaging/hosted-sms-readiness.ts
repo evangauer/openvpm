@@ -1,5 +1,6 @@
 import { envFlagEnabled } from "@/lib/env-bool";
 import { envValue } from "@/lib/messaging/env";
+import { hasStaffPilotRecipients } from "./staff-pilot";
 
 function commaSeparatedValues(name: string): string[] {
   return (process.env[name] ?? "")
@@ -41,6 +42,9 @@ export function hostedSmsConfigurationDiagnostics() {
   const sendingLocationIds = commaSeparatedValues(
     "MESSAGING_SENDING_LOCATION_IDS",
   );
+  const staffPracticeId = envValue(
+    "OPENVPM_SMS_STAFF_PILOT_PRACTICE_ID",
+  )?.toLowerCase();
   const provisioningEnabled = envFlagEnabled("MESSAGING_PROVISIONING_ENABLED");
   const sendingEnabled = envFlagEnabled("MESSAGING_SENDING_ENABLED");
   const inboundEnabled = envFlagEnabled("MESSAGING_INBOUND_ENABLED");
@@ -59,6 +63,9 @@ export function hostedSmsConfigurationDiagnostics() {
       envValue("MESSAGING_REGISTRATION_ENCRYPTION_KEY"),
       32,
     ),
+    staffPilotHandsetsConfigured: staffPracticeId
+      ? isUuid(staffPracticeId) && hasStaffPilotRecipients(staffPracticeId)
+      : null,
     provisioningEnabled,
     sendingEnabled,
     inboundEnabled,

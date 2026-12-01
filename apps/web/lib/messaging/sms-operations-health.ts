@@ -1,3 +1,4 @@
+import type { MessagingProgramKind } from "@openpims/db";
 import { sql } from "drizzle-orm";
 import type { Database } from "@openpims/db/client";
 import { withSystem } from "@/lib/tenant-db";
@@ -87,6 +88,9 @@ export interface SmsMessagingState {
   registrationStatus: string | null;
   providerBrandId: string | null;
   providerCampaignId: string | null;
+  programKind: MessagingProgramKind | null;
+  staffPilotSenderE164: string | null;
+  staffPilotMessagingProfileId: string | null;
   registrationDisplayName: string | null;
   registrationEntityType: string | null;
   registrationBusinessPhone: string | null;
@@ -616,6 +620,9 @@ async function loadMessagingStates(db: Database): Promise<SmsMessagingState[]> {
         mr.status::text as "registrationStatus",
         mr.provider_brand_id as "providerBrandId",
         mr.provider_campaign_id as "providerCampaignId",
+        mr.program_kind as "programKind",
+        mr.staff_pilot_sender_e164 as "staffPilotSenderE164",
+        mr.staff_pilot_messaging_profile_id as "staffPilotMessagingProfileId",
         mr.display_name as "registrationDisplayName",
         mr.entity_type::text as "registrationEntityType",
         mr.business_phone as "registrationBusinessPhone",
@@ -754,6 +761,7 @@ async function providerIssues(
           !state.senderE164?.trim() ||
           !state.providerBrandId?.trim() ||
           !state.providerCampaignId?.trim() ||
+          !state.programKind ||
           !state.registrationDisplayName?.trim() ||
           !state.registrationEntityType?.trim() ||
           !state.registrationBusinessPhone?.trim()
@@ -785,6 +793,9 @@ async function providerIssues(
             senderRegistrationStatus:
               state.senderRegistrationStatus ?? "not_started",
             webhookUrl,
+            programKind: state.programKind,
+            staffPilotSenderE164: state.staffPilotSenderE164,
+            staffPilotMessagingProfileId: state.staffPilotMessagingProfileId,
             registrationDisplayName: state.registrationDisplayName,
             registrationEntityType: state.registrationEntityType,
             registrationBusinessPhone: state.registrationBusinessPhone,

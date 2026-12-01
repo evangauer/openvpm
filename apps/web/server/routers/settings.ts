@@ -95,6 +95,7 @@ import {
 import { isValidMigrationSource } from "@/lib/import/sources";
 import { parseBookingPageConfig } from "@/lib/booking/page-config";
 import { takeAppointmentSchedulingLock } from "@/lib/scheduling/location";
+import { isSharedDemoUser } from "@/lib/demo-access";
 import { billingContactEmail } from "@/lib/billing/contact";
 import {
   marketingEmailEnabledForRecipient,
@@ -659,6 +660,14 @@ export const settingsRouter = createRouter({
   })),
 
   getMarketingEmailPreference: adminProcedure.query(async ({ ctx }) => {
+    if (isSharedDemoUser(ctx.user.email)) {
+      return {
+        preview: true as const,
+        enabled: null,
+        configurable: false,
+        recipientEmail: null,
+      };
+    }
     const [practice] = await ctx.db
       .select({ email: practices.email })
       .from(practices)
@@ -954,6 +963,12 @@ export const settingsRouter = createRouter({
   setMarketingEmailPreference: adminProcedure
     .input(z.object({ enabled: z.boolean() }).strict())
     .mutation(async ({ ctx, input }) => {
+      if (isSharedDemoUser(ctx.user.email)) {
+        throw new TRPCError({
+          code: "FORBIDDEN",
+          message: "The shared demo can only preview email preferences.",
+        });
+      }
       const [practice] = await ctx.db
         .select({ email: practices.email })
         .from(practices)

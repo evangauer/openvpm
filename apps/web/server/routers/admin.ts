@@ -13,6 +13,7 @@ import {
   patients,
   locations,
   messagingRegistrations,
+  type MessagingProgramKind,
   messagingRegistrationEvents,
   locationMessaging,
   smsDeliveryEventHistory,
@@ -61,6 +62,8 @@ import {
 import { publicTelnyxWebhookUrl } from "@/lib/messaging/public-webhook";
 import {
   createA2pBrand,
+  findOwnedPhoneNumbers,
+  qualifyStaffPilotCampaign,
   createA2pCampaign,
   ensureA2pNumberAssignment,
   findA2pCampaignByReference,
@@ -70,7 +73,7 @@ import {
   getMessagingProfile,
   getMessagingProfileAutoresponses,
   messagingProfileAutoresponseSafetyIssues,
-  messagingProfileAutoresponsesForClinic,
+  messagingProfileAutoresponsesForProgram,
   ensureMessagingProfileAutoresponses,
   messagingProfileSafetyIssues,
   openVpmMessagingProfileName,
@@ -102,8 +105,23 @@ import {
   observedRegistrationStatus,
   telnyxCampaignIsActive,
 } from "@/lib/messaging/a2p-lifecycle";
+import {
+  isDesignatedStaffPilot,
+  isStaffPilotRecipient,
+} from "@/lib/messaging/staff-pilot";
+import { isOwnedUsLocalNumber } from "@/lib/messaging/us-local-number";
+import { getStaffPilotSubmissionCandidateInTransaction } from "@/lib/messaging/staff-pilot-sender";
+import { STAFF_PILOT_MESSAGES } from "@/lib/messaging/staff-pilot-disclosure";
+import {
+  campaignReferenceId,
+  staffPilotKeywordMessages,
+} from "@/lib/messaging/registration-program";
 import { messagingProgramUrls } from "@/lib/messaging/public-program";
-import { reconcileSmsSendAttempt, resendSmsAttempt } from "@/lib/sms-dispatch";
+import {
+  SMS_COMPLIANCE_FOOTER,
+  reconcileSmsSendAttempt,
+  resendSmsAttempt,
+} from "@/lib/sms-dispatch";
 import { reconcileSmsDeliveryEvent } from "@/lib/messaging/sms-delivery-ledger";
 import { rowsFromExecute } from "@/lib/db/execute-rows";
 import {
@@ -423,6 +441,9 @@ async function inspectMessagingProviderReadiness(input: {
     registrationStatus: registration.status,
     senderRegistrationStatus: sender.registrationStatus,
     webhookUrl,
+    programKind: registration.programKind,
+    staffPilotSenderE164: registration.staffPilotSenderE164,
+    staffPilotMessagingProfileId: registration.staffPilotMessagingProfileId,
     registrationDisplayName: registration.displayName,
     registrationEntityType: registration.entityType,
     registrationBusinessPhone: registration.businessPhone,
@@ -671,20 +692,82 @@ async function recordMessagingProfileDisabled(input: {
   });
 }
 
-function campaignReferenceId(practiceId: string) {
-  return `openvpm-clinic-${practiceId}`;
+function assertDesignatedRegistration(
+  practiceId: string,
+  registration: Pick<
+    typeof messagingRegistrations.$inferSelect,
+    "programKind" | "businessPhone"
+  >,
+) {
+  const { programKind } = registration;
+  if (
+    programKind === "staff_pilot" &&
+    isStaffPilotRecipient(practiceId, registration.businessPhone)
+  ) {
+    throw new TRPCError({
+      code: "PRECONDITION_FAILED",
+      message:
+        "The public staff program help number cannot be a designated recipient.",
+    });
+  }
+  if (isDesignatedStaffPilot(practiceId) !== (programKind === "staff_pilot")) {
+    throw new TRPCError({
+      code: "PRECONDITION_FAILED",
+      message:
+        "The saved carrier registration does not match this practice's deployment designation.",
+    });
+  }
+}
+
+async function verifiedStaffPilotSender(practiceId: string) {
+  const candidate = await withSystem(db, (tx) =>
+    getStaffPilotSubmissionCandidateInTransaction(
+      tx as unknown as Database,
+      practiceId,
+    ),
+  );
+  if (!candidate) {
+    throw new TRPCError({
+      code: "PRECONDITION_FAILED",
+      message:
+        "Staff registration requires exactly one dedicated US texting number at an active location.",
+    });
+  }
+  const owned = await findOwnedPhoneNumbers(candidate.senderE164);
+  if (
+    owned.length !== 1 ||
+    owned[0]?.phoneNumber !== candidate.senderE164 ||
+    owned[0]?.messagingProfileId !== candidate.messagingProfileId ||
+    owned[0]?.status?.toLowerCase() !== "active" ||
+    !isOwnedUsLocalNumber(owned[0])
+  ) {
+    throw new TRPCError({
+      code: "PRECONDITION_FAILED",
+      message:
+        "The carrier must confirm ownership of the dedicated US local 10DLC staff number on its exact profile.",
+    });
+  }
+  return candidate;
 }
 
 function providerRegistrationIdentityMatches(input: {
   practiceId: string;
   registration: Pick<
     typeof messagingRegistrations.$inferSelect,
-    "providerBrandId" | "providerCampaignId" | "displayName" | "entityType"
+    | "providerBrandId"
+    | "providerCampaignId"
+    | "displayName"
+    | "entityType"
+    | "programKind"
   >;
   brand: Awaited<ReturnType<typeof getA2pBrand>>;
   campaign: Awaited<ReturnType<typeof getA2pCampaign>> | null;
 }) {
   return (
+    isDesignatedStaffPilot(input.practiceId) ===
+      (input.registration.programKind === "staff_pilot") &&
+    (input.registration.programKind !== "staff_pilot" ||
+      input.brand.vertical === "TECHNOLOGY") &&
     input.registration.providerBrandId !== null &&
     input.brand.brandId === input.registration.providerBrandId &&
     new Set(["VERIFIED", "VETTED_VERIFIED"]).has(
@@ -698,11 +781,19 @@ function providerRegistrationIdentityMatches(input: {
       (input.registration.providerCampaignId !== null &&
         input.campaign.campaignId === input.registration.providerCampaignId &&
         input.campaign.brandId === input.registration.providerBrandId &&
-        input.campaign.referenceId === campaignReferenceId(input.practiceId)))
+        (input.registration.programKind !== "staff_pilot" ||
+          input.campaign.usecase === "ACCOUNT_NOTIFICATION") &&
+        input.campaign.referenceId ===
+          campaignReferenceId(
+            input.practiceId,
+            input.registration.programKind,
+          )))
   );
 }
 
 export function messagingCampaignCopy(input: {
+  programKind: MessagingProgramKind;
+  staffPilotSenderE164?: string | null;
   displayName: string;
   businessPhone: string;
   website: string;
@@ -711,6 +802,25 @@ export function messagingCampaignCopy(input: {
   termsUrl: string;
   optInUrl: string;
 }) {
+  if (input.programKind === "staff_pilot") {
+    if (!input.staffPilotSenderE164)
+      throw new Error("A verified staff sender is required.");
+    const keywords = staffPilotKeywordMessages(
+      input.displayName,
+      input.businessPhone,
+    );
+    const sample = (content: string) =>
+      `${input.displayName}: ${content} ${SMS_COMPLIANCE_FOOTER}`;
+    return {
+      description:
+        "Approved staff receive synthetic notifications about their internal test accounts and may reply to acknowledge a test update. The program uses no patient, client, marketing or billing data.",
+      sample1: sample(STAFF_PILOT_MESSAGES[0]),
+      sample2: sample(STAFF_PILOT_MESSAGES[1]),
+      sample3: sample(STAFF_PILOT_MESSAGES[2]),
+      messageFlow: `${input.displayName} runs an optional staff test-account SMS program. Pre-approved staff read the disclosure at ${input.optInUrl} and text START from their own approved mobile number to ${input.staffPilotSenderE164} to enroll. The carrier replies to START with “${keywords.optinMessage}” An acknowledgment alone does not enroll an unapproved number. Only pre-approved staff who opt in receive test-account notifications using synthetic data and may reply. Message frequency varies. Message and data rates may apply. Reply HELP for help or STOP to opt out. Consent is not a condition of purchase. Privacy: ${input.privacyPolicyUrl} Terms: ${input.termsUrl}`,
+      ...keywords,
+    };
+  }
   return {
     description:
       "Veterinary clinic communications including appointment reminders, vaccination and care follow-ups, and two-way client support. Messages are sent only to clients whose SMS consent is recorded by the clinic.",
@@ -746,10 +856,27 @@ async function registrationForOperator(practiceId: string) {
   });
 }
 
+// A stale provider read must never overwrite a newer claim, fee-bearing result or retry hold.
+function unchangedStaffRegistration(
+  registration: typeof messagingRegistrations.$inferSelect,
+) {
+  if (registration.programKind !== "staff_pilot") return undefined;
+  return sql`${messagingRegistrations.providerBrandId} is not distinct from ${registration.providerBrandId}
+    and ${messagingRegistrations.providerCampaignId} is not distinct from ${registration.providerCampaignId}
+    and ${messagingRegistrations.staffPilotSenderE164} is not distinct from ${registration.staffPilotSenderE164}
+    and ${messagingRegistrations.staffPilotMessagingProfileId} is not distinct from ${registration.staffPilotMessagingProfileId}
+    and ${messagingRegistrations.submissionLockId} is not distinct from ${registration.submissionLockId}
+    and ${messagingRegistrations.lastError} is not distinct from ${registration.lastError}`;
+}
+
 async function claimRegistrationOperation(opts: {
   registration: typeof messagingRegistrations.$inferSelect;
   operation: "brand" | "campaign" | "assignment";
   allowReviewedRetry: boolean;
+  verifiedStaffPilotSender?: {
+    senderE164: string;
+    messagingProfileId: string;
+  } | null;
   actor: MessagingRegistrationEventActor;
 }) {
   return withSystem(db, async (tx) => {
@@ -757,6 +884,13 @@ async function claimRegistrationOperation(opts: {
     const [claimed] = await tx
       .update(messagingRegistrations)
       .set({
+        ...(opts.verifiedStaffPilotSender
+          ? {
+              staffPilotSenderE164: opts.verifiedStaffPilotSender.senderE164,
+              staffPilotMessagingProfileId:
+                opts.verifiedStaffPilotSender.messagingProfileId,
+            }
+          : {}),
         submissionLockId: lockId,
         submissionLockAt: new Date(),
         status: "pending",
@@ -770,6 +904,7 @@ async function claimRegistrationOperation(opts: {
         and(
           eq(messagingRegistrations.id, opts.registration.id),
           eq(messagingRegistrations.status, opts.registration.status),
+          unchangedStaffRegistration(opts.registration),
           isNull(messagingRegistrations.deletedAt),
           isNull(messagingRegistrations.submissionLockId),
           opts.allowReviewedRetry
@@ -1616,6 +1751,7 @@ export const adminRouter = createRouter({
           id: messagingRegistrations.id,
           practiceId: messagingRegistrations.practiceId,
           practiceName: practices.name,
+          programKind: messagingRegistrations.programKind,
           displayName: messagingRegistrations.displayName,
           legalName: messagingRegistrations.legalName,
           entityType: messagingRegistrations.entityType,
@@ -1841,7 +1977,9 @@ export const adminRouter = createRouter({
               preconfigurationInspection.sender.messagingProfileId,
               {
                 assertMutationAllowed: assertMessagingProviderMutationsEnabled,
-                expectedPolicy: messagingProfileAutoresponsesForClinic({
+                expectedPolicy: messagingProfileAutoresponsesForProgram({
+                  programKind:
+                    preconfigurationInspection.registration.programKind,
                   displayName:
                     preconfigurationInspection.registration.displayName,
                   businessPhone:
@@ -1884,7 +2022,8 @@ export const adminRouter = createRouter({
                 }),
                 ...messagingProfileAutoresponseSafetyIssues(
                   autoresponseReadback,
-                  messagingProfileAutoresponsesForClinic({
+                  messagingProfileAutoresponsesForProgram({
+                    programKind: inspection.registration.programKind,
                     displayName: inspection.registration.displayName,
                     businessPhone: inspection.registration.businessPhone,
                   }),
@@ -1941,12 +2080,16 @@ export const adminRouter = createRouter({
       return withMessagingProviderEffectsAllowed(input.practiceId, async () => {
         const actor = platformMessagingRegistrationActor(ctx.session!.user);
         const registration = await registrationForOperator(input.practiceId);
+        assertDesignatedRegistration(input.practiceId, registration);
         if (registration.providerBrandId) {
           return {
             ok: true,
             providerBrandId: registration.providerBrandId,
             reused: true,
           };
+        }
+        if (registration.programKind === "staff_pilot") {
+          await verifiedStaffPilotSender(input.practiceId);
         }
         const lockId = await claimRegistrationOperation({
           registration,
@@ -1957,6 +2100,7 @@ export const adminRouter = createRouter({
         try {
           assertMessagingProviderMutationsEnabled();
           const brand = await createA2pBrand({
+            programKind: registration.programKind,
             entityType: registration.entityType,
             displayName: registration.displayName,
             legalName: registration.legalName,
@@ -2023,6 +2167,7 @@ export const adminRouter = createRouter({
       return withMessagingProviderEffectsAllowed(input.practiceId, async () => {
         const actor = platformMessagingRegistrationActor(ctx.session!.user);
         const registration = await registrationForOperator(input.practiceId);
+        assertDesignatedRegistration(input.practiceId, registration);
         if (!registration.providerBrandId) {
           throw new TRPCError({
             code: "PRECONDITION_FAILED",
@@ -2108,12 +2253,40 @@ export const adminRouter = createRouter({
           });
         }
 
-        const referenceId = campaignReferenceId(input.practiceId);
+        const referenceId = campaignReferenceId(
+          input.practiceId,
+          registration.programKind,
+        );
         const recovered = await findA2pCampaignByReference({
           brandId: providerBrandId,
           referenceId,
         });
         if (recovered) {
+          if (registration.programKind === "staff_pilot") {
+            if (
+              recovered.usecase !== "ACCOUNT_NOTIFICATION" ||
+              !registration.staffPilotSenderE164 ||
+              !registration.staffPilotMessagingProfileId
+            ) {
+              throw new TRPCError({
+                code: "PRECONDITION_FAILED",
+                message:
+                  "Recovered campaign does not match the registered staff program and dedicated sender.",
+              });
+            }
+            const sender = await verifiedStaffPilotSender(input.practiceId);
+            if (
+              sender.senderE164 !== registration.staffPilotSenderE164 ||
+              sender.messagingProfileId !==
+                registration.staffPilotMessagingProfileId
+            ) {
+              throw new TRPCError({
+                code: "PRECONDITION_FAILED",
+                message:
+                  "Recovered campaign does not match the current staff sender and profile.",
+              });
+            }
+          }
           await withSystem(db, async (tx) => {
             const [updated] = await tx
               .update(messagingRegistrations)
@@ -2136,6 +2309,7 @@ export const adminRouter = createRouter({
                   eq(messagingRegistrations.status, registration.status),
                   eq(messagingRegistrations.providerBrandId, providerBrandId),
                   isNull(messagingRegistrations.providerCampaignId),
+                  unchangedStaffRegistration(registration),
                   isNull(messagingRegistrations.submissionLockId),
                   isNull(messagingRegistrations.deletedAt),
                 ),
@@ -2164,8 +2338,29 @@ export const adminRouter = createRouter({
           };
         }
 
+        let staffSender: Awaited<
+          ReturnType<typeof verifiedStaffPilotSender>
+        > | null = null;
+        if (registration.programKind === "staff_pilot") {
+          await qualifyStaffPilotCampaign(providerBrandId);
+          staffSender = await verifiedStaffPilotSender(input.practiceId);
+          if (
+            registration.staffPilotSenderE164 &&
+            (registration.staffPilotSenderE164 !== staffSender.senderE164 ||
+              registration.staffPilotMessagingProfileId !==
+                staffSender.messagingProfileId)
+          ) {
+            throw new TRPCError({
+              code: "PRECONDITION_FAILED",
+              message:
+                "The verified number differs from the saved staff campaign sender.",
+            });
+          }
+        }
+
         const lockId = await claimRegistrationOperation({
           registration,
+          verifiedStaffPilotSender: staffSender,
           operation: "campaign",
           allowReviewedRetry: input.retryAfterProviderReview,
           actor,
@@ -2173,6 +2368,8 @@ export const adminRouter = createRouter({
         try {
           const programUrls = messagingProgramUrls(registration.practiceId);
           const copy = messagingCampaignCopy({
+            programKind: registration.programKind,
+            staffPilotSenderE164: staffSender?.senderE164,
             displayName: registration.displayName,
             businessPhone: registration.businessPhone,
             website: registration.website,
@@ -2183,6 +2380,7 @@ export const adminRouter = createRouter({
           });
           assertMessagingProviderMutationsEnabled();
           const campaign = await createA2pCampaign({
+            programKind: registration.programKind,
             brandId: providerBrandId,
             referenceId,
             displayName: registration.displayName,
@@ -2244,6 +2442,7 @@ export const adminRouter = createRouter({
       return withMessagingProviderEffectsAllowed(input.practiceId, async () => {
         const actor = platformMessagingRegistrationActor(ctx.session!.user);
         const registration = await registrationForOperator(input.practiceId);
+        assertDesignatedRegistration(input.practiceId, registration);
         if (!registration.providerCampaignId || !registration.providerBrandId) {
           throw new TRPCError({
             code: "PRECONDITION_FAILED",
@@ -2275,7 +2474,10 @@ export const adminRouter = createRouter({
         }
         const senders = await withSystem(db, async (tx) =>
           tx
-            .select({ phoneNumber: locationMessaging.senderE164 })
+            .select({
+              phoneNumber: locationMessaging.senderE164,
+              profileId: locationMessaging.messagingProfileId,
+            })
             .from(locationMessaging)
             .where(
               and(
@@ -2286,6 +2488,19 @@ export const adminRouter = createRouter({
               ),
             ),
         );
+        if (
+          registration.programKind === "staff_pilot" &&
+          (!registration.staffPilotSenderE164 ||
+            senders.length !== 1 ||
+            senders[0]?.phoneNumber !== registration.staffPilotSenderE164 ||
+            senders[0]?.profileId !== registration.staffPilotMessagingProfileId)
+        ) {
+          throw new TRPCError({
+            code: "PRECONDITION_FAILED",
+            message:
+              "Only the dedicated number in the staff campaign can be assigned.",
+          });
+        }
         if (senders.length === 0) {
           throw new TRPCError({
             code: "PRECONDITION_FAILED",
@@ -2293,6 +2508,9 @@ export const adminRouter = createRouter({
           });
         }
 
+        if (registration.programKind === "staff_pilot") {
+          await verifiedStaffPilotSender(input.practiceId);
+        }
         const lockId = await claimRegistrationOperation({
           registration,
           operation: "assignment",
@@ -2702,6 +2920,7 @@ export const adminRouter = createRouter({
     .mutation(async ({ ctx, input }) => {
       const actor = platformMessagingRegistrationActor(ctx.session!.user);
       const registration = await registrationForOperator(input.practiceId);
+      assertDesignatedRegistration(input.practiceId, registration);
       if (
         registration.submissionLockId &&
         (!registration.submissionLockAt ||
@@ -3152,7 +3371,10 @@ export const adminRouter = createRouter({
             ? await getA2pCampaign(registration.providerCampaignId)
             : null;
           const senders = await tx
-            .select({ phoneNumber: locationMessaging.senderE164 })
+            .select({
+              phoneNumber: locationMessaging.senderE164,
+              profileId: locationMessaging.messagingProfileId,
+            })
             .from(locationMessaging)
             .where(
               and(
@@ -3171,12 +3393,29 @@ export const adminRouter = createRouter({
               );
             }
           }
-          const providerIdentityMatches = providerRegistrationIdentityMatches({
-            practiceId: input.practiceId,
-            registration,
-            brand,
-            campaign,
-          });
+          // A brand can be verified before the first campaign claim pins its sender.
+          const staffBrandOnly =
+            registration.programKind === "staff_pilot" &&
+            registration.providerCampaignId === null &&
+            registration.staffPilotSenderE164 === null &&
+            registration.staffPilotMessagingProfileId === null;
+          const staffSenderMatches =
+            registration.programKind !== "staff_pilot" ||
+            staffBrandOnly ||
+            (Boolean(registration.staffPilotSenderE164) &&
+              Boolean(registration.staffPilotMessagingProfileId) &&
+              senders.length === 1 &&
+              senders[0]?.phoneNumber === registration.staffPilotSenderE164 &&
+              senders[0]?.profileId ===
+                registration.staffPilotMessagingProfileId);
+          const providerIdentityMatches =
+            staffSenderMatches &&
+            providerRegistrationIdentityMatches({
+              practiceId: input.practiceId,
+              registration,
+              brand,
+              campaign,
+            });
           const observed = providerIdentityMatches
             ? observedRegistrationStatus({
                 brandIdentityStatus: brand.identityStatus,
@@ -3206,6 +3445,13 @@ export const adminRouter = createRouter({
             .filter(Boolean)
             .join("; ")
             .slice(0, 1000);
+          // A verified brand alone cannot resolve a previously attempted campaign POST.
+          const outstandingCampaignError =
+            registration.programKind === "staff_pilot" &&
+            !registration.providerCampaignId &&
+            !staffBrandOnly
+              ? registration.lastError
+              : null;
           const [updated] = await tx
             .update(messagingRegistrations)
             .set({
@@ -3223,7 +3469,7 @@ export const adminRouter = createRouter({
                       next === "suspended"
                     ? "Carrier registration needs OpenVPM operator review."
                     : "Carrier registration is still processing.",
-              lastError: failureDetail || null,
+              lastError: failureDetail || outstandingCampaignError || null,
               lastSyncedAt: new Date(),
               updatedAt: new Date(),
             })
@@ -3231,6 +3477,7 @@ export const adminRouter = createRouter({
               and(
                 eq(messagingRegistrations.id, registration.id),
                 eq(messagingRegistrations.status, registration.status),
+                unchangedStaffRegistration(registration),
                 isNull(messagingRegistrations.deletedAt),
               ),
             )
