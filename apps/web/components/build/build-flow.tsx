@@ -48,7 +48,7 @@ import {
   acquisitionWithFunnelVisitorId,
 } from "@/lib/acquisition";
 import { FUNNEL_EVENTS } from "@/lib/funnel-analytics";
-import { trackFunnelEvent } from "@/lib/track-funnel-event";
+import { trackSignupFunnelEvent } from "@/lib/track-funnel-event";
 import { getFunnelVisitorId } from "@/lib/funnel-visitor";
 import { isSafeCheckoutRedirectUrl } from "@/lib/checkout-redirect";
 import {
@@ -335,7 +335,7 @@ function StoryScene({
   const playback = useStoryPlayback({
     still,
     onChapter: (chapter: BuildStoryChapter) =>
-      trackFunnelEvent(FUNNEL_EVENTS.buildChapterViewed, {
+      trackSignupFunnelEvent(FUNNEL_EVENTS.buildChapterViewed, {
         scene: "story",
         chapter,
         model: draft.practiceType,
@@ -462,6 +462,12 @@ export function BuildFlow({
   const nextButton = useAnimationControls();
 
   const index = BUILD_SCENES.indexOf(scene);
+  const landingTracked = useRef(false);
+  useEffect(() => {
+    if (landingTracked.current) return;
+    landingTracked.current = true;
+    trackSignupFunnelEvent(FUNNEL_EVENTS.signupLand, { intent: "cloud" });
+  }, []);
 
   useEffect(() => {
     const saved = restore();
@@ -543,7 +549,7 @@ export function BuildFlow({
     if (!restored) return;
     enteredAt.current = Date.now();
     setPlayId((id) => id + 1);
-    trackFunnelEvent(FUNNEL_EVENTS.buildSceneViewed, {
+    trackSignupFunnelEvent(FUNNEL_EVENTS.buildSceneViewed, {
       scene,
       model: draft.practiceType,
       system: draft.currentSystem,
@@ -575,7 +581,7 @@ export function BuildFlow({
     if (next === scene) return;
     const forward = BUILD_SCENES.indexOf(next) > index;
     if (forward) {
-      trackFunnelEvent(FUNNEL_EVENTS.buildSceneCompleted, {
+      trackSignupFunnelEvent(FUNNEL_EVENTS.buildSceneCompleted, {
         scene,
         model: draft.practiceType,
         system: draft.currentSystem,
@@ -860,7 +866,7 @@ function GateForm({
 
   const register = trpc.auth.register.useMutation({
     onSuccess: (data) => {
-      trackFunnelEvent(FUNNEL_EVENTS.signupSucceeded, {
+      trackSignupFunnelEvent(FUNNEL_EVENTS.signupSucceeded, {
         model: draft.practiceType,
         step: "account",
       });
@@ -922,12 +928,12 @@ function GateForm({
     }
     setError("");
     const build = toBuildDraft(draft);
-    trackFunnelEvent(FUNNEL_EVENTS.buildGateSubmitted, {
+    trackSignupFunnelEvent(FUNNEL_EVENTS.buildGateSubmitted, {
       model: draft.practiceType,
       system: draft.currentSystem,
       services: build.services.length,
     });
-    trackFunnelEvent(FUNNEL_EVENTS.signupSubmitted, {
+    trackSignupFunnelEvent(FUNNEL_EVENTS.signupSubmitted, {
       model: draft.practiceType,
       step: "account",
     });
@@ -1109,8 +1115,10 @@ function GateForm({
       </p>
       <p className="mt-2 text-[11px] leading-[17px] text-slate-400">
         After your {trialDays}-day trial, {then.replace("/", " USD/")} per
-        active location, plus applicable taxes
-        {annual ? "" : " and usage overages"}. Billing starts automatically.
+        active location, plus applicable taxes. Usage overages are billed monthly.{" "}
+        <a href="https://openvpm.com/pricing" className="underline" target="_blank" rel="noreferrer">
+          View allowances and overage rates
+        </a>. Billing starts automatically.
         Cancel in Settings → Plan &amp; Billing before the trial ends to avoid a
         subscription charge. By continuing you agree to the{" "}
         <Link href="/legal/terms" className="underline">
