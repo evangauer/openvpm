@@ -1,4 +1,4 @@
-import { NextResponse } from "next/server";
+import { after, NextResponse } from "next/server";
 import { readRequestTextWithLimit } from "@/lib/request-json";
 import {
   MESSAGING_WEBHOOK_BODY_MAX_BYTES,
@@ -13,6 +13,7 @@ import type { RegistrationLifecycleStatus } from "@/lib/messaging/a2p-lifecycle"
 import { envValue } from "@/lib/messaging/env";
 import { sanitizeProviderDiagnostic } from "@/lib/messaging/provider-diagnostics";
 import {
+  type IngestSmsProviderEventResult,
   ingestSmsProviderEvent,
   projectSmsProviderEvent,
 } from "@/lib/messaging/sms-provider-events";
@@ -34,6 +35,32 @@ const A2P_EVENT_TYPES = new Set([
 ]);
 const PROVIDER_FAILURE_DETAIL_MAX_LENGTH = 1_000;
 const PROVIDER_FAILURE_REASON_MAX_LENGTH = 500;
+
+/** The event and its outbound STOP/A2P barriers are committed before this call. */
+function acknowledgeCommittedEvent({
+  eventId,
+  conflict,
+}: IngestSmsProviderEventResult) {
+  if (!conflict) {
+    try {
+      after(async () => {
+        try {
+          await projectSmsProviderEvent(eventId);
+        } catch {
+          console.error(
+            "[telnyx] Deferred projection failed. The SMS worker will retry.",
+          );
+        }
+      });
+    } catch {
+      // The five-minute worker also drains events when a runtime cannot schedule after().
+      console.error(
+        "[telnyx] Deferred projection unavailable. The SMS worker will retry.",
+      );
+    }
+  }
+  return NextResponse.json({ ok: true });
+}
 
 function payloadTooLargeResponse() {
   return NextResponse.json(
@@ -255,8 +282,7 @@ export async function POST(request: Request) {
         payloadString(payload.type),
       providerDetail: providerFailureDetail(payload),
     });
-    if (!ingested.conflict) await projectSmsProviderEvent(ingested.eventId);
-    return NextResponse.json({ ok: true });
+    return acknowledgeCommittedEvent(ingested);
   }
 
   const providerMessageId = telnyxProviderMessageId(payload);
@@ -280,8 +306,7 @@ export async function POST(request: Request) {
         telnyxDeliveryStatus(eventType, payload) ?? "unknown",
       occurredAt: payloadString(data?.occurred_at),
     });
-    if (!ingested.conflict) await projectSmsProviderEvent(ingested.eventId);
-    return NextResponse.json({ ok: true });
+    return acknowledgeCommittedEvent(ingested);
   }
 
   if (eventType !== "message.received") {
@@ -323,6 +348,5 @@ export async function POST(request: Request) {
       payload.autoresponse_type,
     ),
   });
-  if (!ingested.conflict) await projectSmsProviderEvent(ingested.eventId);
-  return NextResponse.json({ ok: true });
+  return acknowledgeCommittedEvent(ingested);
 }

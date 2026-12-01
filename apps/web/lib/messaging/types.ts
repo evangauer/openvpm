@@ -12,14 +12,13 @@
 export type MessagingProviderName = "telnyx" | "twilio" | "console";
 
 /**
- * Where a message is sent from. A messaging-service/profile id is preferred —
- * it lets the provider pick from a number pool and binds the A2P campaign — and
- * a bare E.164 `from` number is the fallback when no service is configured.
+ * An explicit clinic number and its assigned provider profile. A profile on
+ * its own requests sender selection from that provider's number pool.
  */
 export interface MessagingSender {
   /** Telnyx messaging profile id / Twilio Messaging Service SID, if configured. */
   messagingServiceId?: string;
-  /** E.164 from-number, used when no messaging service is set. */
+  /** E.164 from-number for this sender. */
   from?: string;
 }
 

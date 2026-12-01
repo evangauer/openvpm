@@ -176,7 +176,7 @@ deploy:
 The plan copy, prices, and included monthly allowances that clinics see are
 defined in `apps/web/lib/billing/catalog.ts` and `apps/web/lib/billing/plans.ts`
 (by default a flat monthly or annual price per active location with unlimited
-staff, including 1,000 AI actions and 1,000 SMS per month). Create Stripe prices
+staff, including 300 AI actions, 300 Scribe minutes, and 1,000 outbound text segments per location per month). Create Stripe prices
 that match what those files show, or change both together.
 
 Signup sends the new owner to Stripe Checkout to collect payment details; the
@@ -291,14 +291,15 @@ is advisory. The first rollout signal makes the provider selection, API key,
 webhook key, registration encryption key, and a single-clinic scope
 release-blocking, and health rejects placeholder credentials (the Telnyx v2 key
 must use the `KEY_` format; the Ed25519 webhook key and registration key must
-decode to 32 bytes). A healthy shape is not proof of account access; verify the
-key with a read-only provider request.
+decode to 32 bytes). Use the Telnyx connection check in the platform-admin SMS configuration
+card to verify that the deployed key can read phone-number inventory.
 
 **Activating a clinic.** Provider profiles are created disabled. In the
 platform-admin queue:
 
 1. Reconcile the brand as `VERIFIED` or `VETTED_VERIFIED`, the campaign as
-   `ACTIVE` or `MNO_PROVISIONED`, and the number assignment as `ASSIGNED`.
+   `MNO_PROVISIONED`, and the number assignment as `ASSIGNED`. Telnyx sets the
+   separate campaign lifecycle field to `ACTIVE` when a campaign is created.
 2. Select **Inspect profile**. OpenVPM reads the exact profile, number, brand,
    campaign, and assignment; the profile must have the canonical v2 webhook, a
    US-only destination allowlist, smart encoding, and the enforced daily cap.
@@ -321,6 +322,11 @@ platform-admin queue:
 To stop texting, turn global sending off first, clear both sending allowlists,
 disable the clinic sender, and finally select **Disable provider profile**.
 Provider deactivation closes the database gate before contacting Telnyx.
+
+Telnyx callbacks acknowledge signed events after the database commits them.
+The app then applies them to the inbox, consent records, or delivery history.
+A pending STOP immediately blocks sends to that recipient. If a function exits
+after acknowledgement, the scheduled worker picks up the committed event.
 
 **Monitoring.** `/api/cron/sms-provider-events` (every five minutes) is the only
 scheduled writer of provider-event projections; it never sends a message or
