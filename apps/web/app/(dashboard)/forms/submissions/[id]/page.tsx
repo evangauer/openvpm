@@ -59,9 +59,15 @@ export default function SubmissionPage() {
   }, [data, client, existingPatients.data]);
 
   const onError = (error: { message: string }) => toast.error(error.message);
+  // Filing, dismissing or reopening changes the sidebar's count of
+  // submissions to review, so it updates straight away.
   const done = async () => {
-    await utils.forms.submissions.invalidate();
-    await utils.forms.list.invalidate();
+    await Promise.all([
+      utils.forms.submissions.invalidate(),
+      utils.forms.list.invalidate(),
+      utils.forms.newCount.invalidate(),
+      utils.forms.clientSubmissions.invalidate(),
+    ]);
   };
   const file = trpc.forms.file.useMutation({
     onError,
