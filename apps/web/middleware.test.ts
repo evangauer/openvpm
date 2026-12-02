@@ -23,9 +23,10 @@ const nextConfig = require("./next.config.js")(
     }[]
   >;
 };
-const { contentSecurityPolicy, securityHeaders } =
+const { contentSecurityPolicy, embeddableFormHeaders, securityHeaders } =
   require("./lib/security-headers.js") as {
     contentSecurityPolicy: string;
+    embeddableFormHeaders: { key: string; value: string }[];
     securityHeaders: { key: string; value: string }[];
   };
 
@@ -150,6 +151,29 @@ describe("middleware security headers", () => {
       "https://openvpm.test/login?next=%2Fbookish",
     );
     expectSecurityHeaders(bookingResponse);
+    expectSecurityHeaders(lookalikeResponse);
+  });
+
+  it("lets only public visit forms be embedded, without a session lookup", async () => {
+    mocks.getToken.mockResolvedValue(null);
+
+    const formResponse = await middleware(request("/f/new-client-abcdefghij"));
+    const staffResponse = await middleware(request("/forms"));
+    const lookalikeResponse = await middleware(request("/fake"));
+
+    expect(mocks.getToken).toHaveBeenCalledTimes(2);
+    expect(formResponse.headers.get("location")).toBeNull();
+    expect(formResponse.headers.get("X-Frame-Options")).toBeNull();
+    expect(formResponse.headers.get("Content-Security-Policy")).toContain(
+      "frame-ancestors *",
+    );
+    expect(formResponse.headers.get("X-Robots-Tag")).toBe(
+      "noindex, nofollow, noarchive",
+    );
+    expect(staffResponse.headers.get("location")).toBe(
+      "https://openvpm.test/login?next=%2Fforms",
+    );
+    expectSecurityHeaders(staffResponse);
     expectSecurityHeaders(lookalikeResponse);
   });
 
@@ -291,8 +315,18 @@ describe("middleware security headers", () => {
   it("also configures app-wide headers for static and framework assets", async () => {
     const [globalHeaders] = await nextConfig.headers();
 
-    expect(globalHeaders.source).toBe("/:path*");
+    // Every path but the embeddable public forms under /f/.
+    expect(globalHeaders.source).toBe("/:path((?!f/).*)");
     expect(globalHeaders.headers).toEqual(securityHeaders);
+    const formHeaders = (await nextConfig.headers()).find(
+      (entry) => entry.source === "/f/:path*",
+    );
+    expect(formHeaders?.headers).toEqual(embeddableFormHeaders);
+    expect(
+      embeddableFormHeaders.find(
+        ({ key }) => key === "Content-Security-Policy",
+      )?.value,
+    ).toBe(contentSecurityPolicy.replace("frame-ancestors 'none'", "frame-ancestors *"));
   });
 
   it("disables the framework powered-by response header", () => {
