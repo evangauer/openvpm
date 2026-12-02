@@ -54,6 +54,11 @@ export function Sidebar({
       retry: false,
     },
   );
+  const { data: formsToReview } = trpc.forms.newCount.useQuery(undefined, {
+    enabled: canShowNav && role !== "viewer",
+    refetchInterval: 60000,
+    retry: false,
+  });
   const { data: fieldPilot } = trpc.offlineField.availability.useQuery(
     undefined,
     {
@@ -98,11 +103,21 @@ export function Sidebar({
   );
   const [toolsOpen, setToolsOpen] = useState(false);
   const unreadInboxCount = Math.max(0, Number(unreadInbox?.total ?? 0));
-  const unreadInboxLabel =
-    unreadInboxCount > 99 ? "99+" : String(unreadInboxCount);
+  // Count badges: unread conversations, and form submissions to review.
+  const badges: Record<string, { count: number; label: string }> = {
+    "/inbox": {
+      count: unreadInboxCount,
+      label: `${unreadInboxCount} unread inbox conversations`,
+    },
+    "/forms": {
+      count: Math.max(0, Number(formsToReview ?? 0)),
+      label: `${Number(formsToReview ?? 0)} form submissions to review`,
+    },
+  };
 
   function navLink(item: NavigationItem) {
     const active = isNavigationActive(item.href, pathname);
+    const badge = badges[item.href]?.count ? badges[item.href] : null;
     return (
       <Link
         href={item.href}
@@ -120,20 +135,20 @@ export function Sidebar({
       >
         <span className="relative shrink-0">
           <item.icon className="h-4 w-4" aria-hidden="true" />
-          {isCollapsed && item.href === "/inbox" && unreadInboxCount > 0 && (
+          {isCollapsed && badge && (
             <span
-              aria-label={`${unreadInboxCount} unread inbox conversations`}
+              aria-label={badge.label}
               className="absolute -right-1 -top-1 h-2.5 w-2.5 rounded-full bg-primary ring-2 ring-surface"
             />
           )}
         </span>
         {!isCollapsed && <span className="truncate">{item.label}</span>}
-        {!isCollapsed && item.href === "/inbox" && unreadInboxCount > 0 && (
+        {!isCollapsed && badge && (
           <span
-            aria-label={`${unreadInboxCount} unread inbox conversations`}
+            aria-label={badge.label}
             className="ml-auto rounded-full bg-primary px-1.5 py-0.5 text-[10px] font-semibold leading-none text-primary-foreground"
           >
-            {unreadInboxLabel}
+            {badge.count > 99 ? "99+" : badge.count}
           </span>
         )}
       </Link>

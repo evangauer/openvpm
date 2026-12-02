@@ -53,3 +53,4 @@ export * from "./lab-report-intake";
 export * from "./offline-field-batches";
 export * from "./scribe-transcripts";
 export * from "./telemetry";
+export * from "./forms";

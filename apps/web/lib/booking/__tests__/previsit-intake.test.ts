@@ -1,13 +1,34 @@
 import { describe, expect, it } from "vitest";
 import { APPOINTMENT_NOTES_MAX_LENGTH } from "@/lib/scheduling/appointment-policy";
 import {
-  filterPrevisitIntakeByFieldKeys,
-  preflightOnlineBookingAppointmentNote,
   PREVISIT_INTAKE_FIELD_DEFINITIONS,
   PREVISIT_INTAKE_FIELD_MAX_LENGTH,
   previsitIntakeFieldKeyInput,
   previsitIntakeInput,
+  type PrevisitIntake,
 } from "../previsit-intake";
+import { formSnapshot, previsitIntakeForm } from "@/lib/forms";
+import {
+  preflightBookingIntakeNote,
+  previsitIntakeAnswers,
+} from "@/lib/forms/booking-intake";
+
+const everyField = previsitIntakeForm(
+  PREVISIT_INTAKE_FIELD_DEFINITIONS.map(({ key }) => key),
+)!;
+
+/** The appointment note a request in the original intake shape produces. */
+function preflightOnlineBookingAppointmentNote(input: {
+  reason: string;
+  intake?: PrevisitIntake;
+}) {
+  return preflightBookingIntakeNote({
+    reason: input.reason,
+    snapshot: input.intake
+      ? formSnapshot(everyField, { answers: previsitIntakeAnswers(input.intake) })
+      : [],
+  });
+}
 
 describe("PREVISIT_INTAKE_FIELD_DEFINITIONS", () => {
   it("puts service address first and exposes the eight fields in stable order", () => {
@@ -61,41 +82,7 @@ describe("previsitIntakeInput", () => {
   });
 });
 
-describe("filterPrevisitIntakeByFieldKeys", () => {
-  it("drops disabled fields and emits values in catalog order", () => {
-    const filtered = filterPrevisitIntakeByFieldKeys(
-      previsitIntakeInput.parse({
-        diet: "Hay",
-        serviceAddress: "10 Farm Road",
-        symptoms: "Coughing",
-        handlingNotes: "Use the side gate",
-      }),
-      ["handlingNotes", "symptoms", "serviceAddress"],
-    );
-
-    expect(filtered).toEqual({
-      serviceAddress: "10 Farm Road",
-      symptoms: "Coughing",
-      handlingNotes: "Use the side gate",
-    });
-    expect(Object.keys(filtered)).toEqual([
-      "serviceAddress",
-      "symptoms",
-      "handlingNotes",
-    ]);
-  });
-
-  it("returns no values when the page enables no optional fields", () => {
-    expect(
-      filterPrevisitIntakeByFieldKeys(
-        previsitIntakeInput.parse({ serviceAddress: "Tampered submission" }),
-        [],
-      ),
-    ).toEqual({});
-  });
-});
-
-describe("preflightOnlineBookingAppointmentNote", () => {
+describe("the appointment note for an online request", () => {
   it("preserves the existing note when no intake was provided", () => {
     expect(
       preflightOnlineBookingAppointmentNote({ reason: " New calf checkup " }),
