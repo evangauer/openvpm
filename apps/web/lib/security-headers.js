@@ -65,6 +65,27 @@ const capabilityHeaders = [
   { key: "Cache-Control", value: "private, no-store, max-age=0" },
 ];
 
+// Public visit forms (/f/<link>) are meant to be embedded in a clinic's own
+// website, so they alone may be framed by any site. Everything else keeps
+// frame-ancestors 'none' and X-Frame-Options: DENY. The forms take no
+// session cookie and show nothing but the clinic's questions.
+const embeddableContentSecurityPolicy = contentSecurityPolicy.replace(
+  "frame-ancestors 'none'",
+  "frame-ancestors *",
+);
+
+const embeddableFormHeaders = [
+  ...securityHeaders
+    .filter(({ key }) => key !== "X-Frame-Options")
+    .map((header) =>
+      header.key === "Content-Security-Policy"
+        ? { key: header.key, value: embeddableContentSecurityPolicy }
+        : header,
+    ),
+  { key: "Referrer-Policy", value: "no-referrer" },
+  { key: "X-Robots-Tag", value: "noindex, nofollow, noarchive" },
+];
+
 function applyHeaders(response, headers) {
   for (const { key, value } of headers) {
     response.headers.set(key, value);
@@ -81,8 +102,15 @@ function applyCapabilitySecurityHeaders(response) {
   return applyHeaders(response, capabilityHeaders);
 }
 
+function applyEmbeddableFormHeaders(response) {
+  response.headers.delete("X-Frame-Options");
+  return applyHeaders(response, embeddableFormHeaders);
+}
+
 module.exports = {
   applyCapabilitySecurityHeaders,
+  applyEmbeddableFormHeaders,
+  embeddableFormHeaders,
   capabilityHeaders,
   contentSecurityPolicy,
   securityHeaders,

@@ -15,6 +15,7 @@ import {
   clients,
   patients,
   communications,
+  formSubmissions,
   locations,
 } from "@openpims/db";
 import { rateLimit } from "@/lib/rate-limit";
@@ -44,11 +45,22 @@ import {
   BOOKING_REASON_MAX_LENGTH,
   BOOKING_SLUG_MAX_LENGTH,
 } from "@/lib/booking/page-config";
+import { previsitIntakeInput } from "@/lib/booking/previsit-intake";
+import { randomUUID } from "node:crypto";
 import {
-  filterPrevisitIntakeByFieldKeys,
-  preflightOnlineBookingAppointmentNote,
-  previsitIntakeInput,
-} from "@/lib/booking/previsit-intake";
+  FormAnswersSchema,
+  formIssues,
+  formSnapshot,
+  previsitIntakeForm,
+  type Form,
+} from "@/lib/forms";
+import {
+  PREVISIT_SECTION_ID,
+  preflightBookingIntakeNote,
+  previsitIntakeAnswers,
+} from "@/lib/forms/booking-intake";
+import { formSubmissionDigest } from "@/lib/forms/server";
+import { bookingIntakeForm } from "./forms";
 import {
   listActiveAppointmentLocations,
   resolveAppointmentLocation,
@@ -142,6 +154,25 @@ async function bookingSlugTakenByAnotherPractice(
     .where(eq(bookingPages.slug, slug))
     .limit(1);
   return Boolean(page && page.practiceId !== practiceId);
+}
+
+/**
+ * The questions a booking page asks before the visit: the published booking
+ * form it names, or the form built from its original intake field choices.
+ * Null when it asks none. A named form that is no longer published falls
+ * back to the field choices rather than failing the whole page.
+ */
+async function resolveBookingIntake(
+  db: any,
+  practiceId: string,
+  config: ReturnType<typeof parseBookingPageConfig>,
+): Promise<{ formId: string | null; revision: number; definition: Form } | null> {
+  if (config.intakeFormId) {
+    const form = await bookingIntakeForm(db, practiceId, config.intakeFormId);
+    if (form) return { formId: form.id, revision: form.revision, definition: form.definition };
+  }
+  const definition = previsitIntakeForm(config.intakeFieldKeys);
+  return definition ? { formId: null, revision: 1, definition } : null;
 }
 
 /** Resolve a slug to its live page + owning practice, or 404. */
@@ -339,6 +370,7 @@ export const bookingRouter = createRouter({
         practice.id,
       );
       if (bookingLocations.length === 0) throw pageNotFound();
+      const intake = await resolveBookingIntake(ctx.db, practice.id, config);
 
       return {
         practice: {
@@ -354,7 +386,14 @@ export const bookingRouter = createRouter({
         hours: config.hours,
         leadTimeMinutes: config.leadTimeMinutes,
         bookingWindowDays: config.bookingWindowDays,
-        intakeFieldKeys: config.intakeFieldKeys,
+        intakeForm: intake
+          ? {
+              revision: intake.revision,
+              title: intake.definition.title,
+              intro: intake.definition.intro,
+              sections: intake.definition.sections,
+            }
+          : null,
         types,
         locations: bookingLocations,
       };
@@ -478,6 +517,11 @@ export const bookingRouter = createRouter({
         contact: contactInput,
         pet: petInput,
         reason: z.string().trim().min(1).max(BOOKING_REASON_MAX_LENGTH),
+        /** Answers to the page's intake form, by section id. */
+        intakeAnswers: FormAnswersSchema.optional(),
+        /** The intake form revision the owner answered. */
+        intakeRevision: z.number().int().positive().safe().optional(),
+        /** The original intake shape, from a page opened before intake forms. */
         intake: previsitIntakeInput.optional(),
         /** Honeypot — humans never fill this; bots do. */
         website: z.string().max(255).optional(),
@@ -508,29 +552,55 @@ export const bookingRouter = createRouter({
       const { practice, config } = await getLivePage(ctx.db, input.slug);
       assertBookingBillingAccess(practice);
 
-      const enabledIntake = input.intake
-        ? filterPrevisitIntakeByFieldKeys(input.intake, config.intakeFieldKeys)
-        : undefined;
-      const submittedDisabledIntakeField = input.intake
-        ? Object.entries(input.intake).some(
-            ([key, value]) =>
-              value !== undefined &&
-              !config.intakeFieldKeys.includes(
-                key as (typeof config.intakeFieldKeys)[number],
-              ),
+      const intake = await resolveBookingIntake(ctx.db, practice.id, config);
+      const refreshIntake = () =>
+        new TRPCError({
+          code: "CONFLICT",
+          message:
+            "The clinic changed the questions on this page. Refresh the page and try again.",
+        });
+      let intakeAnswers = input.intakeAnswers ?? {};
+      if (input.intake && Object.values(input.intake).some(Boolean)) {
+        // A page opened before intake forms; its fields map one to one onto
+        // the form built from the same field choices.
+        if (!intake || intake.formId) throw refreshIntake();
+        intakeAnswers = previsitIntakeAnswers(input.intake);
+        const asked = new Set(
+          intake.definition.sections.flatMap((section) =>
+            section.fields.map((field) => field.id),
+          ),
+        );
+        if (
+          Object.keys(intakeAnswers[PREVISIT_SECTION_ID]?.[0] ?? {}).some(
+            (id) => !asked.has(id),
           )
-        : false;
-      if (submittedDisabledIntakeField) {
+        )
+          throw refreshIntake();
+      }
+      if (
+        intake &&
+        input.intakeRevision !== undefined &&
+        input.intakeRevision !== intake.revision
+      )
+        throw refreshIntake();
+      if (!intake && Object.keys(intakeAnswers).length) throw refreshIntake();
+      const intakeIssues = intake
+        ? formIssues(intake.definition, { answers: intakeAnswers })
+        : [];
+      if (intakeIssues.length) {
         throw new TRPCError({
           code: "BAD_REQUEST",
-          message:
-            "One or more optional intake fields are no longer enabled. Refresh the page and try again.",
+          message: intakeIssues[0]!.message,
+          cause: { issues: intakeIssues },
         });
       }
+      const intakeSnapshot = intake
+        ? formSnapshot(intake.definition, { answers: intakeAnswers })
+        : [];
 
-      const appointmentNotePreflight = preflightOnlineBookingAppointmentNote({
+      const appointmentNotePreflight = preflightBookingIntakeNote({
         reason: input.reason,
-        intake: enabledIntake,
+        snapshot: intakeSnapshot,
       });
       if (!appointmentNotePreflight.ok) {
         throw new TRPCError({
@@ -786,6 +856,35 @@ export const bookingRouter = createRouter({
         assignedTo: latestAssignedToForClient(practice.id, clientId),
       });
 
+      // Keep the intake answers as asked, beside the appointment.
+      if (intake && intakeSnapshot.length) {
+        await ctx.db.insert(formSubmissions).values({
+          practiceId: practice.id,
+          formId: intake.formId,
+          formName: intake.definition.name,
+          formRevision: intake.revision,
+          source: "booking",
+          requestId: randomUUID(),
+          digest: formSubmissionDigest({
+            formId: intake.formId,
+            revision: intake.revision,
+            answers: intakeAnswers,
+          }),
+          contact: {
+            firstName: input.contact.firstName,
+            lastName: input.contact.lastName,
+            email: input.contact.email,
+            phone: input.contact.phone ?? "",
+          },
+          sections: intakeSnapshot,
+          status: "filed",
+          clientId,
+          patientIds: [patientId],
+          appointmentId: appt!.id,
+          filedAt: new Date(),
+        });
+      }
+
       await dispatchAppointmentWebhookAfterCommit(
         ctx,
         practice.id,
@@ -887,6 +986,16 @@ export const bookingRouter = createRouter({
             code: "PRECONDITION_FAILED",
             message:
               "Select at least one active visit type before publishing the appointment request page.",
+          });
+        }
+        if (
+          input.config.intakeFormId &&
+          !(await bookingIntakeForm(tx, ctx.practiceId, input.config.intakeFormId))
+        ) {
+          throw new TRPCError({
+            code: "BAD_REQUEST",
+            message:
+              "Choose a published booking form for the intake questions, or use the standard fields.",
           });
         }
         const config = {

@@ -75,9 +75,17 @@ describe("responsive dashboard shell", () => {
     expect(source).toContain("enabled: canShowNav");
     expect(source).toContain("refetchInterval: 30000");
     expect(source).toContain("const unreadInboxCount =");
-    expect(source).toContain('item.href === "/inbox"');
-    expect(source).toContain("unreadInboxCount > 0");
-    expect(source).toContain("unreadInboxLabel");
+    expect(source).toContain('"/inbox": {');
+    expect(source).toContain("count: unreadInboxCount");
     expect(source).toContain("unread inbox conversations");
+  });
+
+  it("badges Forms with the submissions waiting for review", () => {
+    const source = readFileSync("components/layout/sidebar.tsx", "utf8");
+
+    expect(source).toContain("trpc.forms.newCount.useQuery");
+    expect(source).toContain('enabled: canShowNav && role !== "viewer"');
+    expect(source).toContain('"/forms": {');
+    expect(source).toContain("form submissions to review");
   });
 });

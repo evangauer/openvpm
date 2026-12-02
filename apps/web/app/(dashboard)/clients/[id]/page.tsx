@@ -1,6 +1,7 @@
 "use client";
 
 import { useState } from "react";
+import Link from "next/link";
 import { useParams, useRouter } from "next/navigation";
 import { useSession } from "next-auth/react";
 import {
@@ -317,6 +318,8 @@ export default function ClientDetailPage() {
 
       <CommunicationLogPanel clientId={client.id} />
 
+      <ClientFormsPanel clientId={client.id} />
+
       <WellnessEnrollmentPanel
         client={client}
         canManageWellnessMemberships={canManageWellnessMemberships}
@@ -383,6 +386,40 @@ export default function ClientDetailPage() {
           />
         )}
       </div>
+    </div>
+  );
+}
+
+/** Forms this client sent (online, on paper, or with a booking request), as filed. */
+function ClientFormsPanel({ clientId }: { clientId: string }) {
+  const { data: submissions } = trpc.forms.clientSubmissions.useQuery({ clientId });
+  if (!submissions?.length) return null;
+  return (
+    <div className="mt-6 rounded-lg border border-border bg-card p-6">
+      <h3 className="font-heading text-lg font-semibold">Forms</h3>
+      <p className="mt-1 text-sm text-muted-foreground">
+        Owner-reported answers, as sent.
+      </p>
+      <ul className="mt-4 divide-y rounded-md border">
+        {submissions.map((submission) => (
+          <li key={submission.id}>
+            <Link
+              href={`/forms/submissions/${submission.id}`}
+              className="flex items-center justify-between gap-3 px-4 py-3 text-sm hover:bg-muted/50"
+            >
+              <span className="font-medium">{submission.formName}</span>
+              <span className="text-muted-foreground">
+                {submission.source === "paper"
+                  ? "Paper · "
+                  : submission.source === "booking"
+                    ? "With a booking request · "
+                    : ""}
+                {new Date(submission.submittedAt).toLocaleDateString()}
+              </span>
+            </Link>
+          </li>
+        ))}
+      </ul>
     </div>
   );
 }

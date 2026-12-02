@@ -18,6 +18,7 @@ import {
   FlaskConical,
   Archive,
   NotebookPen,
+  ClipboardCheck,
 } from "lucide-react";
 import { SCRIBE_PATH } from "./scribe/availability";
 
@@ -73,6 +74,12 @@ const baseItems: {
     roles: allRoles,
   },
   {
+    href: "/forms",
+    label: "Forms",
+    icon: ClipboardCheck,
+    roles: ["admin", "veterinarian", "technician", "front_desk"],
+  },
+  {
     href: "/migration-archive",
     label: "Imported History",
     icon: Archive,
@@ -122,6 +129,7 @@ const descriptions: Record<string, string> = {
   "/inventory": "Stock, products and supplies",
   "/recalls": "Vaccination recalls and follow-ups",
   "/care-reminders": "Upcoming preventive care",
+  "/forms": "Online forms owners fill in before a visit",
   "/migration-archive": "Records imported from another system",
   "/whiteboard": "See the clinic’s active visits",
   "/agent": "Ask for help with clinic work",

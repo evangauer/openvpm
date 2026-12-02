@@ -5,13 +5,11 @@ import { useParams } from "next/navigation";
 import { AlertCircle, CalendarX2 } from "lucide-react";
 import { trpc } from "@/lib/trpc";
 import { EmptyState } from "@/components/common/empty-state";
-import { PrevisitIntakeFields } from "@/components/booking/previsit-intake-fields";
 import { BOOKING_REASON_MAX_LENGTH } from "@/lib/booking/page-config";
-import {
-  filterPrevisitIntakeByFieldKeys,
-  preflightOnlineBookingAppointmentNote,
-  type PrevisitIntake,
-} from "@/lib/booking/previsit-intake";
+import { FormSectionFields, formErrorKey } from "@/components/forms/form-fields";
+import { formAccentStyle } from "@/components/forms/form-runner";
+import { formIssues, formSnapshot, type FormAnswers } from "@/lib/forms";
+import { preflightBookingIntakeNote } from "@/lib/forms/booking-intake";
 import {
   PATIENT_SPECIES_OPTIONS,
   type PatientSpecies,
@@ -51,7 +49,9 @@ export default function PublicBookingPage() {
   const [petName, setPetName] = useState("");
   const [species, setSpecies] = useState<PatientSpecies>("canine");
   const [reason, setReason] = useState("");
-  const [intake, setIntake] = useState<PrevisitIntake>({});
+  const [intakeAnswers, setIntakeAnswers] = useState<FormAnswers>({});
+  // Intake errors show once the owner has tried to send.
+  const [intakeChecked, setIntakeChecked] = useState(false);
   // Honeypot: hidden from humans, filled by bots.
   const [website, setWebsite] = useState("");
 
@@ -100,9 +100,21 @@ export default function PublicBookingPage() {
   const selectedLocation = data.locations.find(
     (item) => item.id === locationId,
   );
-  const appointmentNotePreflight = preflightOnlineBookingAppointmentNote({
+  const intakeForm = data.intakeForm;
+  const intakeIssues = intakeForm
+    ? formIssues(intakeForm, { answers: intakeAnswers })
+    : [];
+  const intakeErrors: Record<string, string> = {};
+  if (intakeChecked)
+    for (const issue of intakeIssues)
+      intakeErrors[formErrorKey(issue.section, issue.item, issue.field)] ??=
+        issue.message;
+  const appointmentNotePreflight = preflightBookingIntakeNote({
     reason: reason.trim(),
-    intake: filterPrevisitIntakeByFieldKeys(intake, data.intakeFieldKeys),
+    snapshot:
+      intakeForm && !intakeIssues.length
+        ? formSnapshot(intakeForm, { answers: intakeAnswers })
+        : [],
   });
   const intakeLengthError = appointmentNotePreflight.ok
     ? null
@@ -124,6 +136,15 @@ export default function PublicBookingPage() {
   function submit(e: React.FormEvent) {
     e.preventDefault();
     if (!canSubmit) return;
+    if (intakeIssues.length) {
+      setIntakeChecked(true);
+      requestAnimationFrame(() =>
+        document
+          .querySelector<HTMLElement>("[data-booking-intake] [aria-invalid='true']")
+          ?.focus(),
+      );
+      return;
+    }
     book.mutate({
       slug,
       typeId,
@@ -138,7 +159,9 @@ export default function PublicBookingPage() {
       },
       pet: { name: petName.trim(), species },
       reason: reason.trim(),
-      intake,
+      ...(intakeForm
+        ? { intakeAnswers, intakeRevision: intakeForm.revision }
+        : {}),
       website,
     });
   }
@@ -560,12 +583,55 @@ export default function PublicBookingPage() {
             />
           </div>
 
-          <PrevisitIntakeFields
-            enabledFieldKeys={data.intakeFieldKeys}
-            value={intake}
-            onChange={setIntake}
-            disabled={book.isPending}
-          />
+          {intakeForm ? (
+            <fieldset
+              data-booking-intake
+              disabled={book.isPending}
+              className="space-y-5 rounded-xl border border-gray-200 bg-gray-50/60 p-4"
+              style={formAccentStyle(accent)}
+              aria-labelledby={`${formId}-intake-title`}
+            >
+              <div>
+                <p
+                  id={`${formId}-intake-title`}
+                  className="text-sm font-semibold text-gray-900"
+                >
+                  {intakeForm.title}
+                </p>
+                {intakeForm.intro ? (
+                  <p className="mt-1 text-sm text-gray-500">
+                    {intakeForm.intro}
+                  </p>
+                ) : null}
+              </div>
+              {intakeForm.sections.map((section) => (
+                <div key={section.id} className="space-y-3">
+                  {intakeForm.sections.length > 1 ? (
+                    <p className="text-sm font-medium text-gray-800">
+                      {section.title}
+                    </p>
+                  ) : null}
+                  <FormSectionFields
+                    section={section}
+                    items={intakeAnswers[section.id] ?? []}
+                    onChange={(items) =>
+                      setIntakeAnswers((current) => ({
+                        ...current,
+                        [section.id]: items,
+                      }))
+                    }
+                    errors={intakeErrors}
+                    idPrefix={`${formId}-intake`}
+                  />
+                </div>
+              ))}
+              {intakeChecked && intakeIssues.length ? (
+                <p className="text-sm text-red-600" role="alert">
+                  Check the highlighted answers.
+                </p>
+              ) : null}
+            </fieldset>
+          ) : null}
           {intakeLengthError ? (
             <p className="text-sm text-red-600" role="alert">
               {intakeLengthError}

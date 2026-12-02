@@ -3,6 +3,7 @@ import type { NextRequest } from "next/server";
 import { getToken } from "next-auth/jwt";
 import {
   applyCapabilitySecurityHeaders,
+  applyEmbeddableFormHeaders,
   applySecurityHeaders,
 } from "./lib/security-headers";
 import {
@@ -141,6 +142,11 @@ export async function middleware(request: NextRequest) {
 
   if (isVercelObservabilityPath(pathname)) {
     return applySecurityHeaders(NextResponse.next());
+  }
+
+  // Public visit forms: no sign-in, and embeddable in a clinic's website.
+  if (pathname.startsWith("/f/")) {
+    return applyEmbeddableFormHeaders(NextResponse.next());
   }
 
   if (isCapabilityPath(pathname)) {

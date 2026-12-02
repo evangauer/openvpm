@@ -251,7 +251,7 @@ describe("public booking page", () => {
     const result = await publicCaller(db).getPage({ slug: "test-clinic" });
     expect(result.practice.name).toBe("Test Clinic");
     expect(result.types).toEqual([types[0]]);
-    expect(result.intakeFieldKeys).toEqual([]);
+    expect(result.intakeForm).toBeNull();
   });
 
   it("exposes optional intake only after explicit clinic configuration", async () => {
@@ -269,7 +269,9 @@ describe("public booking page", () => {
     });
 
     const result = await publicCaller(db).getPage({ slug: "test-clinic" });
-    expect(result.intakeFieldKeys).toEqual(["serviceAddress", "handlingNotes"]);
+    expect(
+      result.intakeForm?.sections[0]?.fields.map((field) => field.id),
+    ).toEqual(["service_address", "handling_notes"]);
   });
 
   it("fails closed for malformed legacy intake configuration", async () => {
@@ -287,7 +289,7 @@ describe("public booking page", () => {
     });
 
     const result = await publicCaller(db).getPage({ slug: "test-clinic" });
-    expect(result.intakeFieldKeys).toEqual([]);
+    expect(result.intakeForm).toBeNull();
   });
 
   it("hides a published page with no configured active requestable type", async () => {
@@ -587,6 +589,112 @@ describe("public booking", () => {
     expect(updateSet).not.toHaveBeenCalled();
   });
 
+  it("keeps intake answers as a submission filed to the request", async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date("2026-07-19T12:00:00Z"));
+    const { db, insertedValues } = createDb({
+      selectResults: [
+        [pageRow({ intakeFieldKeys: ["symptoms"] })],
+        [{ id: TYPE_A, name: "Wellness Exam", durationMinutes: 30 }],
+        [],
+        [{ id: CLIENT_ID }],
+        [{ id: PATIENT_ID, name: "Milo" }],
+      ],
+      insertResults: [
+        [{ id: APPOINTMENT_ID, startTime: new Date(), endTime: new Date() }],
+        [],
+        [],
+      ],
+    });
+
+    await publicCaller(db).book(
+      bookInput({
+        intakeAnswers: { previsit: [{ symptoms: "Limping on the left foreleg" }] },
+        intakeRevision: 1,
+      }),
+    );
+
+    const [appointment, , submission] = insertedValues as Array<
+      Record<string, unknown>
+    >;
+    expect(appointment.notes).toContain("Current signs: Limping on the left foreleg");
+    expect(submission).toMatchObject({
+      practiceId: PRACTICE_ID,
+      formId: null,
+      formName: "Previsit intake",
+      source: "booking",
+      status: "filed",
+      clientId: CLIENT_ID,
+      patientIds: [PATIENT_ID],
+      appointmentId: APPOINTMENT_ID,
+    });
+    expect(submission.sections).toEqual([
+      expect.objectContaining({
+        id: "previsit",
+        items: [
+          {
+            title: "",
+            answers: [
+              expect.objectContaining({
+                id: "symptoms",
+                value: "Limping on the left foreleg",
+              }),
+            ],
+          },
+        ],
+      }),
+    ]);
+  });
+
+  it("asks the booking form a page names, and holds owners to its rules", async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date("2026-07-19T12:00:00Z"));
+    const FORM_ID = "00000000-0000-0000-0000-0000000000f1";
+    const formRow = {
+      id: FORM_ID,
+      revision: 3,
+      definition: {
+        name: "Surgery intake",
+        use: "booking",
+        title: "Before surgery",
+        sections: [
+          {
+            id: "surgery",
+            title: "Surgery",
+            fields: [
+              { id: "fasted", label: "Fasted since midnight?", type: "yesno", required: true },
+            ],
+          },
+        ],
+      },
+    };
+    const page = pageRow({ intakeFormId: FORM_ID, intakeFieldKeys: ["symptoms"] });
+
+    const asked = createDb({
+      selectResults: [[page], [{ id: TYPE_A, name: "Wellness Exam", durationMinutes: 30 }], [formRow]],
+    });
+    const result = await publicCaller(asked.db).getPage({ slug: "test-clinic" });
+    expect(result.intakeForm).toMatchObject({ revision: 3, title: "Before surgery" });
+
+    const missing = createDb({ selectResults: [[page], [formRow]] });
+    await expect(
+      publicCaller(missing.db).book(bookInput({ intakeAnswers: {}, intakeRevision: 3 })),
+    ).rejects.toMatchObject({ code: "BAD_REQUEST", message: "Choose yes or no." });
+    expect(missing.insert).not.toHaveBeenCalled();
+
+    const stale = createDb({ selectResults: [[page], [formRow]] });
+    await expect(
+      publicCaller(stale.db).book(
+        bookInput({ intakeAnswers: { surgery: [{ fasted: true }] }, intakeRevision: 2 }),
+      ),
+    ).rejects.toMatchObject({ code: "CONFLICT" });
+
+    const legacy = createDb({ selectResults: [[page], [formRow]] });
+    await expect(
+      publicCaller(legacy.db).book(bookInput({ intake: { symptoms: "Old page" } })),
+    ).rejects.toMatchObject({ code: "CONFLICT" });
+  });
+
   it("rejects overlong intake before database work", async () => {
     const { db, select, insert } = createDb();
     await expect(
@@ -643,9 +751,9 @@ describe("public booking", () => {
         }),
       ),
     ).rejects.toMatchObject({
-      code: "BAD_REQUEST",
+      code: "CONFLICT",
       message:
-        "One or more optional intake fields are no longer enabled. Refresh the page and try again.",
+        "The clinic changed the questions on this page. Refresh the page and try again.",
     });
     expect(insert).not.toHaveBeenCalled();
   });

@@ -185,6 +185,11 @@ const configReadSchema = z.object({
    * Values are deduplicated into stable catalog order.
    */
   intakeFieldKeys: intakeFieldKeysReadSchema,
+  /**
+   * A published booking form (Forms) asked as the previsit intake. Null: the
+   * page asks the intake fields chosen in `intakeFieldKeys`.
+   */
+  intakeFormId: z.string().guid().nullable().catch(null).default(null),
   /** Hex accent for the public page, e.g. "#0d9488". */
   accentColor: z
     .string()
@@ -219,6 +224,7 @@ const configWriteSchema = z
       .default(BOOKING_WINDOW_DEFAULT_DAYS),
     welcomeText: z.string().trim().max(BOOKING_WELCOME_MAX_LENGTH).default(""),
     intakeFieldKeys: intakeFieldKeysWriteSchema,
+    intakeFormId: z.string().guid().nullable().default(null),
     accentColor: z
       .string()
       .regex(/^#[0-9a-fA-F]{6}$/)
@@ -237,6 +243,7 @@ export const DEFAULT_BOOKING_PAGE_CONFIG: BookingPageConfig = {
   bookingWindowDays: BOOKING_WINDOW_DEFAULT_DAYS,
   welcomeText: "",
   intakeFieldKeys: DEFAULT_PREVISIT_INTAKE_FIELD_KEYS,
+  intakeFormId: null,
   accentColor: "#0d9488",
 };
 

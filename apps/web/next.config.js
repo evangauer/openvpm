@@ -7,6 +7,7 @@ const { loadEnvConfig, updateInitialEnv } = require(
 
 const {
   capabilityHeaders,
+  embeddableFormHeaders,
   securityHeaders,
 } = require("./lib/security-headers.js");
 
@@ -18,9 +19,12 @@ const nextConfig = {
   async headers() {
     return [
       {
-        source: "/:path*",
+        // Every path except the public visit forms under /f/, which a clinic
+        // may embed in its own website and so get their own headers below.
+        source: "/:path((?!f/).*)",
         headers: securityHeaders,
       },
+      { source: "/f/:path*", headers: embeddableFormHeaders },
       { source: "/capture/:path*", headers: capabilityHeaders },
       { source: "/scribe-capture/:path*", headers: capabilityHeaders },
       { source: "/sign/:path*", headers: capabilityHeaders },
