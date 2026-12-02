@@ -1421,3 +1421,39 @@ export async function sendUsageWarningEmail(data: {
   });
 }
 
+
+// ---------------------------------------------------------------------------
+// Visit form alerts (to the clinic, when an owner sends a form online)
+// ---------------------------------------------------------------------------
+
+/**
+ * One email to the clinic that an owner sent a form. The content carries no
+ * answers or owner details; see `formAlertContent` in `@/lib/forms/alerts`.
+ */
+export async function sendFormAlertEmail(data: {
+  to: string;
+  practiceName: string;
+  content: {
+    subject: string;
+    paragraphs: string[];
+    buttonLabel: string;
+    url: string;
+    footnote: string;
+  };
+  idempotencyKey?: string;
+}): Promise<{ success: boolean; id?: string; error?: string }> {
+  const paragraphs = data.content.paragraphs
+    .map(
+      (paragraph) =>
+        `<p style="margin:0 0 12px;color:#111827;font-size:15px;line-height:1.6;">${escapeEmailText(paragraph)}</p>`,
+    )
+    .join("");
+  const body = `${paragraphs}${ctaButton(escapeEmailText(data.content.buttonLabel), escapeEmailText(data.content.url))}`;
+  const footer = `<p style="margin:0;color:#6b7280;font-size:13px;line-height:1.5;">${escapeEmailText(data.content.footnote)}</p>`;
+  return sendEmail({
+    to: data.to,
+    subject: data.content.subject,
+    html: emailLayout(escapeEmailText(data.practiceName), body, footer),
+    idempotencyKey: data.idempotencyKey,
+  });
+}

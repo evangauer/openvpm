@@ -56,6 +56,27 @@ they are attached and wait in private storage under `<practice>/form-uploads/`.
 Nobody sees one until its submission arrives. Files attached to a form that was
 never sent are deleted after two days by the daily `rate-limit-cleanup` job.
 
+## Email alerts
+
+When an owner sends a form online, the clinic gets an email,
+`New form: <form name>`, saying when it arrived, with a button that opens the
+submission in OpenVPM. Answers, owner and pet details are never in the email;
+they stay in OpenVPM.
+
+- It goes to the practice email in **Settings → Practice Info**. Without one,
+  nothing is sent.
+- Only online sends alert. Booking requests already reach the communications
+  inbox, and paper forms are added by staff.
+- One email per submission, sent after the submission is saved. A retried send
+  doesn't email again, and an email that fails never affects the owner's send.
+- At most 10 alert emails per clinic per hour. Past that, emails pause until
+  the hour is up, and the last one before the pause says so. The inbox still
+  has every submission.
+- Administrators turn alerts off or on with **Email the clinic when a form
+  arrives** under **Forms → Your forms**. They are on by default.
+- Alerts use the same email setup as the rest of OpenVPM (`RESEND_API_KEY`).
+  A self-hosted install without email writes them to the server log instead.
+
 ## Paper forms
 
 **Print** on a form opens a paper copy with lines and boxes for each question.
