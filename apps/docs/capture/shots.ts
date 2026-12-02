@@ -127,6 +127,140 @@ async function openSettings(page: Page, section: string) {
   await settle(page);
 }
 
+/** The ready-made form the Forms shots publish and send. */
+const FORM_NAME = "New client and pet";
+/** The owner who sends it. Not a seeded client, so filing offers a new one. */
+const FORM_OWNER = { first: "Jordan", last: "Rivera", pet: "Biscuit" };
+
+/**
+ * Open the builder for the published "New client and pet" form, creating it
+ * from the ready-made form and publishing it the first time.
+ */
+async function openLiveForm(page: Page) {
+  await page.goto("/forms?tab=forms");
+  await settle(page);
+  const existing = page.locator("main a[href^='/forms/']").filter({ hasText: FORM_NAME }).first();
+  if (await existing.count()) {
+    await page.goto((await existing.getAttribute("href"))!);
+  } else {
+    await page.locator("main").getByRole("button", { name: "New form", exact: true }).click();
+    await page.getByRole("button", { name: new RegExp(`^${FORM_NAME}`) }).click();
+    await page.waitForURL(/\/forms\/[0-9a-f-]{36}$/);
+  }
+  await settle(page);
+  const publish = page.getByRole("button", { name: /^(Publish|Reopen)$/ });
+  if (await publish.isVisible().catch(() => false)) {
+    await publish.click();
+    await page.getByTestId("form-link").waitFor();
+    await settle(page);
+  }
+}
+
+/** Send one owner submission through the form's public link, unless the inbox already has it. */
+async function ensureSubmission(page: Page) {
+  await page.goto("/forms");
+  await settle(page);
+  if (await page.locator("main").getByRole("link", { name: new RegExp(`${FORM_OWNER.first} ${FORM_OWNER.last}`) }).count()) return;
+  await openLiveForm(page);
+  const link = (await page.getByTestId("form-link").innerText()).trim();
+  const owner = await page.context().newPage();
+  try {
+    await owner.goto(link);
+    await owner.getByLabel("First name").fill(FORM_OWNER.first);
+    await owner.getByLabel("Last name").fill(FORM_OWNER.last);
+    await owner.getByLabel("Mobile phone").fill("(555) 010-4477");
+    await owner.getByLabel("Email").fill("jordan.rivera@example.com");
+    await owner.getByLabel("Pet's name").first().fill(FORM_OWNER.pet);
+    await owner.getByLabel("Species").first().selectOption({ label: "Dog" });
+    await owner.getByLabel("Breed").first().fill("Beagle mix");
+    await owner.getByLabel("Sex").first().selectOption({ label: "Male, neutered" });
+    await owner.getByLabel("Approximate weight").first().fill("24");
+    await owner.getByLabel("Current medications or supplements").first().fill("Monthly heartworm chew");
+    await owner.getByLabel("Known allergies or reactions").first().fill("None we know of");
+    await owner.getByLabel("What brings you in?").fill("New patient exam and his yearly vaccines.");
+    await owner.getByLabel("How did you hear about us?").selectOption({ label: "Friend or family" });
+    // The form refuses sends faster than a person could fill it in.
+    await owner.waitForTimeout(3_500);
+    await owner.getByRole("button", { name: "Send", exact: true }).click();
+    await owner.getByRole("heading", { level: 1 }).filter({ hasNotText: "Welcome to our clinic" }).waitFor();
+  } finally {
+    await owner.close();
+  }
+}
+
+/** Open the owner's submission from the Forms inbox. */
+async function openSubmission(page: Page) {
+  await ensureSubmission(page);
+  await page.goto("/forms");
+  await settle(page);
+  await page.locator("main").getByRole("link", { name: new RegExp(`${FORM_OWNER.first} ${FORM_OWNER.last}`) }).first().click();
+  await page.getByRole("heading", { name: "File to a client" }).waitFor();
+  await settle(page);
+}
+
+/** A photo of a filled-in paper copy: the form's own print page, with a few answers written in. */
+async function paperScan(page: Page) {
+  const href = page.url().replace(/\/forms\/([0-9a-f-]{36})$/, "/print/forms/$1");
+  const sheet = await page.context().newPage();
+  try {
+    await sheet.setViewportSize({ width: 820, height: 1060 });
+    await sheet.goto(href);
+    await sheet.getByRole("heading", { level: 1 }).waitFor();
+    await sheet.evaluate(() => {
+      const answers: Record<string, string> = {
+        "First name": "Sam",
+        "Last name": "Okafor",
+        "Mobile phone": "555 010 3381",
+        Email: "sam.okafor@example.com",
+        "Pet's name": "Pepper",
+        Breed: "Tabby",
+      };
+      document.querySelector("main > div")?.remove(); // the Print button
+      for (const label of document.querySelectorAll("main p.text-sm.font-medium")) {
+        const name = (label.textContent ?? "").replace(/\s*\*$/, "");
+        const value = answers[name];
+        if (!value) continue;
+        delete answers[name]; // only the first pet
+        const field = label.parentElement as HTMLElement;
+        field.style.position = "relative";
+        const ink = document.createElement("span");
+        ink.textContent = value;
+        ink.style.cssText = "position:absolute;left:14px;bottom:2px;font:22px 'Bradley Hand','Segoe Print',cursive;color:#1e3a8a;transform:rotate(-1deg)";
+        field.append(ink);
+      }
+    });
+    return await sheet.screenshot({ type: "jpeg", quality: 85 });
+  } finally {
+    await sheet.close();
+  }
+}
+
+/**
+ * Scroll the app's content area so this element sits near the top. The
+ * capture's own scrollTo also scrolls the page around the app frame, which
+ * leaves a blank band under the sidebar on these long pages.
+ */
+async function scrollContentTo(page: Page, selector: string) {
+  await page.locator(selector).first().evaluate((el) => {
+    let scroller = el.parentElement;
+    while (scroller && !(scroller.scrollHeight > scroller.clientHeight && /auto|scroll/.test(getComputedStyle(scroller).overflowY))) scroller = scroller.parentElement;
+    window.scrollTo(0, 0);
+    if (!scroller) return;
+    scroller.scrollTop += el.getBoundingClientRect().top - scroller.getBoundingClientRect().top - 24;
+  });
+  await page.waitForTimeout(400);
+}
+
+/** Show the address the hosted service gives a form, rather than this capture server's. */
+async function hostedFormLink(page: Page) {
+  await page.evaluate((origin) => {
+    const link = document.querySelector<HTMLElement>("[data-testid=form-link]");
+    if (link) link.textContent = (link.textContent ?? "").replace(origin, "https://app.openvpm.com");
+    const embed = document.querySelector<HTMLTextAreaElement>("textarea[aria-label='Embed code']");
+    if (embed) embed.value = embed.value.split(origin).join("https://app.openvpm.com");
+  }, new URL(page.url()).origin);
+}
+
 export const shots: ShotDefinition[] = [
   {
     id: "dashboard",
@@ -553,6 +687,140 @@ export const shots: ShotDefinition[] = [
     },
   },
   {
+    id: "forms",
+    path: "/forms",
+    prepare: async (page) => {
+      await ensureSubmission(page);
+      await page.goto("/forms");
+      await settle(page);
+    },
+    targets: {
+      "nav-forms": { find: (page) => page.locator("aside, nav").getByRole("link", { name: /^Forms/ }).first() },
+      tabs: { find: css("main [role=tablist]") },
+      "new-form": { find: (page) => page.locator("main").getByRole("button", { name: "New form", exact: true }) },
+      "paper-form": { find: (page) => page.locator("main").getByRole("button", { name: "Add a paper form", exact: true }) },
+      actions: { find: (page) => page.locator("main").getByRole("button", { name: "Add a paper form", exact: true }), closest: "div.flex-wrap" },
+      filters: { find: css("main [aria-label='Filter submissions']") },
+      inbox: { find: css("main section[aria-label='Submissions'] ul") },
+    },
+  },
+  {
+    id: "forms-new",
+    path: "/forms",
+    prepare: async (page) => {
+      await page.locator("main").getByRole("button", { name: "New form", exact: true }).click();
+      await page.getByRole("heading", { name: "Start from a ready-made form" }).waitFor();
+      await settle(page);
+    },
+    targets: {
+      templates: { find: css("main section[aria-labelledby='new-form-heading']") },
+      "new-client": { find: (page) => page.getByRole("button", { name: new RegExp(`^${FORM_NAME}`) }) },
+    },
+  },
+  {
+    id: "form-share",
+    path: "/forms",
+    prepare: async (page) => {
+      await openLiveForm(page);
+      await hostedFormLink(page);
+    },
+    targets: {
+      title: { find: css("main h1") },
+      actions: { find: (page) => page.getByRole("button", { name: "Pause", exact: true }), closest: "div.flex-wrap" },
+      pause: { find: (page) => page.getByRole("button", { name: "Pause", exact: true }) },
+      print: { find: (page) => page.locator("main").getByRole("link", { name: "Print" }) },
+      share: { find: css("main section[aria-labelledby='share-heading']") },
+      qr: { find: (page) => page.getByLabel("QR code for the form"), closest: "div" },
+      link: { find: (page) => page.getByTestId("form-link") },
+      embed: { find: (page) => page.getByLabel("Embed code") },
+    },
+  },
+  {
+    id: "form-builder",
+    path: "/forms",
+    prepare: async (page) => {
+      await openLiveForm(page);
+      // Open one question so its settings show.
+      await page.getByRole("button", { name: /^\d+\s*Approximate weight/ }).first().click();
+      await page.waitForTimeout(300);
+      await scrollContentTo(page, "main section[aria-label='Section Your pets']");
+    },
+    targets: {
+      sections: { find: css("main section[aria-label='Section Your pets']") },
+      question: { find: css("[data-field-editor='weight']") },
+      preview: { find: css("main aside[aria-label='Preview']") },
+    },
+  },
+  {
+    id: "form-look",
+    path: "/forms",
+    prepare: async (page) => {
+      await openLiveForm(page);
+      await scrollContentTo(page, "main section[aria-labelledby='builder-look-heading']");
+    },
+    targets: {
+      look: { find: css("main section[aria-labelledby='builder-look-heading']") },
+    },
+  },
+  {
+    id: "form-submission",
+    path: "/forms",
+    prepare: openSubmission,
+    targets: {
+      answers: { find: (page) => page.getByRole("heading", { name: "About you" }), closest: "section" },
+      file: { find: css("form[aria-labelledby='file-heading']") },
+      client: { find: (page) => page.getByText("Client", { exact: true }), closest: "fieldset" },
+      pets: { find: (page) => page.getByText("Pets", { exact: true }), closest: "fieldset" },
+      "file-button": { find: (page) => page.getByRole("button", { name: "File", exact: true }) },
+      dismiss: { find: (page) => page.getByRole("button", { name: "Dismiss without filing" }) },
+    },
+  },
+  {
+    id: "forms-paper",
+    path: "/forms",
+    prepare: async (page) => {
+      await openLiveForm(page);
+      await page.goto("/forms");
+      await settle(page);
+      await page.locator("main").getByRole("button", { name: "Add a paper form", exact: true }).click();
+      await page.getByRole("heading", { name: "Add a paper form" }).waitFor();
+      await settle(page);
+    },
+    targets: {
+      panel: { find: css("main form[aria-labelledby='paper-form-heading']") },
+      which: { find: css("#paper-form"), closest: "div" },
+      photo: { find: (page) => page.getByLabel("Photo or scan of the paper form"), closest: "div" },
+      read: { find: (page) => page.locator("main form[aria-labelledby='paper-form-heading'] button[type=submit]") },
+    },
+  },
+  {
+    id: "form-paper-check",
+    path: "/forms",
+    prepare: async (page) => {
+      await openLiveForm(page);
+      const scan = await paperScan(page);
+      await page.goto("/forms");
+      await settle(page);
+      await page.locator("main").getByRole("button", { name: "Add a paper form", exact: true }).click();
+      await page.locator("#paper-form").selectOption({ label: FORM_NAME });
+      await page.getByLabel("Photo or scan of the paper form").setInputFiles({ name: "new-client-form.jpg", mimeType: "image/jpeg", buffer: scan });
+      await page.locator("main form[aria-labelledby='paper-form-heading'] button[type=submit]").click();
+      await page.getByRole("heading", { name: "Check a paper form" }).waitFor();
+      await page.getByRole("button", { name: "Save to inbox" }).waitFor({ timeout: 60_000 });
+      // Type in what's on the page, as staff do without AI.
+      await page.getByLabel("First name").fill("Sam");
+      await page.getByLabel("Last name").fill("Okafor");
+      await page.getByLabel("Mobile phone").fill("(555) 010-3381");
+      await page.getByLabel("Email").fill("sam.okafor@example.com");
+      await page.evaluate(() => (document.activeElement as HTMLElement | null)?.blur());
+      await settle(page);
+    },
+    targets: {
+      scan: { find: css("main section[aria-label='Scan']") },
+      answers: { find: css("main section[aria-label='Answers']") },
+    },
+  },
+  {
     id: "controlled-substances",
     path: "/controlled-substances",
     targets: {
@@ -615,4 +883,16 @@ export const shots: ShotDefinition[] = [
       },
     }),
   ),
+  {
+    id: "settings-booking-intake",
+    path: "/settings",
+    prepare: async (page) => {
+      await openSettings(page, "Online Booking");
+      await scrollContentTo(page, "section[aria-labelledby='booking-intake-settings-heading']");
+    },
+    targets: {
+      intake: { find: css("section[aria-labelledby='booking-intake-settings-heading']") },
+      source: { find: css("section[aria-labelledby='booking-intake-settings-heading'] fieldset") },
+    },
+  },
 ];
