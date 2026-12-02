@@ -679,6 +679,7 @@ test("sidebar tools persist per account, stay available after unpinning, and res
     "Inbox",
     "Recalls",
     "Care Reminders",
+    "Forms",
     "Imported History",
     "Whiteboard",
     "Agent",
@@ -862,7 +863,7 @@ test("sidebar upgrades preserve preview pins, synchronize across tabs, and recov
       .click();
     await expect(
       page.getByRole("list", { name: "Full navigation" }).getByRole("link"),
-    ).toHaveCount(18);
+    ).toHaveCount(19);
   } finally {
     await peer.close();
   }
@@ -874,7 +875,7 @@ test("sidebar upgrades preserve preview pins, synchronize across tabs, and recov
   await openMainNavigation(page);
   await expect(
     page.getByRole("list", { name: "Full navigation" }).getByRole("link"),
-  ).toHaveCount(18);
+  ).toHaveCount(19);
   await expect(
     page.getByRole("link", { name: "Settings", exact: true }),
   ).toBeVisible();
@@ -1031,6 +1032,7 @@ test("sidebar preserves familiar navigation for every clinic staff role", async 
     "Inbox",
     "Recalls",
     "Care Reminders",
+    "Forms",
     "Imported History",
     "Whiteboard",
     "Agent",
@@ -1051,6 +1053,7 @@ test("sidebar preserves familiar navigation for every clinic staff role", async 
     front_desk: ["Agent", "Controlled Substances", "Reports", "Settings"],
     viewer: [
       "Recalls",
+      "Forms",
       "Agent",
       "Controlled Substances",
       "Reports",
