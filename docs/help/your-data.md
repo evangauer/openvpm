@@ -10,7 +10,8 @@ Everything on this page lives in one place: **Settings → Data**.
   invoices as simple spreadsheet files.
 - **Database backup.** Download your practice's structured data as one JSON
   file: every client, pet, saved SOAP draft, signed note with its attribution,
-  correction, addendum, shot, lab, bill, payment, and attachment manifest.
+  correction, addendum, shot, lab, bill, payment, visit form and the answers
+  owners sent with it, and attachment manifest.
   Click **Export Database Backup** and keep the file somewhere safe. Uploaded
   document and image bytes are not embedded in this JSON file.
 

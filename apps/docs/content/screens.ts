@@ -187,6 +187,34 @@ export const tours: ScreenTour[] = [
     keywords: ["reminder", "follow up", "to do", "task", "recheck"],
   },
   {
+    area: "forms",
+    title: "Forms",
+    navLabel: "Forms",
+    summary: "Questions owners answer before a visit, online or on paper, and an inbox of what they sent.",
+    shot: { id: "forms", callouts: ["tabs", "actions", "inbox"], alt: "The Forms inbox with one new client form waiting to be filed" },
+    legend: [
+      {
+        title: "Inbox and Your forms",
+        body: "[[Inbox]] holds what owners sent. The number is how many are waiting to be filed. [[Your forms]] lists the clinic's forms and whether each is live. Only admins see the tabs; everyone else sees the inbox.",
+      },
+      {
+        title: "Add a paper form and New form",
+        body: "[[Add a paper form]] takes a photo of a filled-in paper copy so you can check its answers. [How](/guides/read-in-a-paper-form) [[New form]] starts from a ready-made form you make your own. Admins only. [How to build one](/guides/build-and-share-a-visit-form)",
+      },
+      {
+        title: "Submissions",
+        body: "Each one shows the owner, the form, and whether it came online, with a booking request, or on paper. Open one to file it to a client. Switch to [[Filed]] or [[Dismissed]] to see older ones.",
+      },
+    ],
+    tasks: ["review-and-file-a-form", "build-and-share-a-visit-form", "read-in-a-paper-form", "ask-intake-questions-with-online-booking"],
+    goodToKnow: [
+      "Answers are owner-reported. Filing never overwrites a client's or patient's saved details, so check anything clinical before you rely on it.",
+      "Files an owner attaches to a form they never send are deleted after two days.",
+      "The Forms number in the sidebar is how many submissions are waiting to be filed.",
+    ],
+    keywords: ["forms", "intake", "questionnaire", "new client form", "paperwork", "submission", "scan", "embed", "qr code", "registration"],
+  },
+  {
     area: "imported-history",
     title: "Imported History",
     navLabel: "Imported History",

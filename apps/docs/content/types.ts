@@ -33,6 +33,7 @@ export type AreaId =
   | "inbox"
   | "recalls"
   | "care-reminders"
+  | "forms"
   | "imported-history"
   | "whiteboard"
   | "agent"
