@@ -44,6 +44,7 @@ import { formSubmissionDigest, newFormLinkId, storedForm } from "@/lib/forms/ser
 import { livePublicForm } from "@/lib/forms/live";
 import { attachFormUploads, lockClaimableUploads, promoteFormUploads, readFormUpload } from "@/lib/forms/uploads";
 import { readPaperForm } from "@/lib/forms/paper";
+import { FORM_ALERTS_SETTING, formAlertsEnabled, queueFormAlert } from "@/lib/forms/alerts";
 
 /** Building and publishing forms is a clinic setting, like the booking page. */
 const formBuilderProcedure = protectedProcedure.use(requireRole("admin"));
@@ -615,6 +616,28 @@ export const formsRouter = createRouter({
       return { clientId: clientId!, patientIds };
     }),
 
+  /** Whether the clinic is emailed when an owner sends a form, and where to. */
+  alerts: formBuilderProcedure.query(async ({ ctx }) => {
+    const [practice] = await ctx.db
+      .select({ email: practices.email, settings: practices.settings })
+      .from(practices)
+      .where(eq(practices.id, ctx.practiceId))
+      .limit(1);
+    return { enabled: formAlertsEnabled(practice?.settings), email: practice?.email?.trim() || null };
+  }),
+
+  setAlerts: formBuilderProcedure
+    .input(z.object({ enabled: z.boolean() }).strict())
+    .mutation(async ({ ctx, input }) => {
+      await ctx.db
+        .update(practices)
+        .set({
+          settings: sql`coalesce(${practices.settings}, '{}'::jsonb) || ${JSON.stringify({ [FORM_ALERTS_SETTING]: input.enabled })}::jsonb`,
+        })
+        .where(and(eq(practices.id, ctx.practiceId), isNull(practices.deletedAt)));
+      return { enabled: input.enabled };
+    }),
+
   /** How many submissions wait for review, for the sidebar. */
   newCount: protectedProcedure.query(async ({ ctx }) => {
     const role = ctx.session!.user.role;
@@ -915,8 +938,13 @@ export const formsRouter = createRouter({
         })
         .onConflictDoNothing({ target: [formSubmissions.practiceId, formSubmissions.requestId] })
         .returning({ id: formSubmissions.id });
-      if (inserted.length)
-        await attachFormUploads(ctx.db, { practiceId: row.practiceId, submissionId: inserted[0]!.id, ids: uploadIds });
+      if (inserted.length) {
+        const submissionId = inserted[0]!.id;
+        await attachFormUploads(ctx.db, { practiceId: row.practiceId, submissionId, ids: uploadIds });
+        // Only a newly saved send emails the clinic, after it commits; a retry
+        // of the same send returned above or lands in the branch below.
+        ctx.postCommitEffect?.(async (rootDb) => queueFormAlert(rootDb, { practiceId: row.practiceId, submissionId }));
+      }
       // A send that raced this one with the same id: its answers must match.
       else await sameSend();
       return { ok: true as const };

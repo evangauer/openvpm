@@ -20,12 +20,29 @@ const integration = process.env.FORMS_DB_INTEGRATION === "1" ? describe : descri
 const mocks = vi.hoisted(() => ({
   readPaperForm: vi.fn(),
   activeStaff: vi.fn(),
+  /** Each alert the router queued, as the outcome of really sending it. */
+  alerts: [] as Promise<string>[],
+  sendFormAlertEmail: vi.fn(async (_data: Record<string, unknown>) => ({ success: true, id: "email-1" })),
 }));
 vi.mock("@/lib/forms/paper", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/forms/paper")>()),
   readPaperForm: mocks.readPaperForm,
 }));
 vi.mock("@/lib/forms/staff-session", () => ({ activeStaff: mocks.activeStaff }));
+// Alerts run for real against the database; only the email provider is stubbed.
+vi.mock("@/lib/forms/alerts", async (importOriginal) => {
+  const original = await importOriginal<typeof import("@/lib/forms/alerts")>();
+  return {
+    ...original,
+    queueFormAlert: vi.fn((...args: Parameters<typeof original.sendFormAlert>) => {
+      mocks.alerts.push(original.sendFormAlert(...args));
+    }),
+  };
+});
+vi.mock("@/lib/email", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/email")>()),
+  sendFormAlertEmail: mocks.sendFormAlertEmail,
+}));
 vi.mock("@/lib/agent/runner", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/agent/runner")>()),
   isAgentConfigured: () => true,
@@ -65,6 +82,7 @@ integration("Visit forms", () => {
         .values(
           ["Primary", "Other"].map((name) => ({
             name: `Synthetic ${name}`,
+            email: `${name.toLowerCase()}@clinic.example.invalid`,
             country: "US",
             currency: "usd",
             taxRatePercent: "0.00",
@@ -161,6 +179,17 @@ integration("Visit forms", () => {
       ).rejects.toMatchObject({ code: "BAD_REQUEST" });
       await expect(owner.forms.submit({ ...send, revision: 1 })).rejects.toMatchObject({ code: "CONFLICT" });
       expect(await owner.forms.submit(send)).toEqual({ ok: true });
+      // The clinic is emailed once, with no answers or owner details.
+      expect(mocks.alerts).toHaveLength(1);
+      expect(await Promise.all(mocks.alerts)).toEqual(["sent"]);
+      expect(mocks.sendFormAlertEmail).toHaveBeenCalledTimes(1);
+      const alert = mocks.sendFormAlertEmail.mock.calls[0]![0];
+      expect(alert).toMatchObject({
+        to: "primary@clinic.example.invalid",
+        content: { subject: "New form: New client and pet" },
+      });
+      for (const detail of ["Dana", "Rivera", "555-0142", "Biscuit", "Annual exam"])
+        expect(JSON.stringify(alert)).not.toContain(detail);
       // A retry of the same send is the same submission; a changed retry is refused.
       expect(await owner.forms.submit(send)).toEqual({ ok: true });
       await expect(
@@ -171,10 +200,13 @@ integration("Visit forms", () => {
       expect(await owner.forms.submit({ ...send, id: randomUUID(), confirm: "https://spam.example" })).toEqual({
         ok: true,
       });
+      // None of those queued another alert.
+      expect(mocks.alerts).toHaveLength(1);
 
       // The inbox, scoped to the clinic.
       const inbox = await staff(frontDesk).forms.submissions({ status: "new" });
       expect(inbox).toHaveLength(1);
+      expect(alert).toMatchObject({ content: { url: expect.stringMatching(new RegExp(`/forms/submissions/${inbox[0]!.id}$`)) } });
       expect(inbox[0]!.contact).toMatchObject({ firstName: "Dana", lastName: "Rivera" });
       expect(await staff(outsider).forms.submissions({ status: "new" })).toEqual([]);
       const list = await staff().forms.list();
@@ -220,12 +252,21 @@ integration("Visit forms", () => {
         staff(frontDesk).forms.file({ id: detail.id, clientId: filed.clientId, pets: [] }),
       ).rejects.toMatchObject({ code: "CONFLICT" });
 
+      // Administrators can turn the alert off; a send then emails nobody.
+      expect(await staff().forms.alerts()).toEqual({ enabled: true, email: "primary@clinic.example.invalid" });
+      await expect(staff(frontDesk).forms.setAlerts({ enabled: false })).rejects.toMatchObject({ code: "FORBIDDEN" });
+      await staff().forms.setAlerts({ enabled: false });
+      expect(await staff().forms.alerts()).toMatchObject({ enabled: false });
+
       // A second owner who is already a client is matched by phone; dismiss and reopen.
       await owner.forms.submit({
         ...send,
         id: randomUUID(),
         answers: { ...answers, contact: [{ ...answers.contact![0], email: "", phone: "518-555-0142" }] },
       });
+      expect(await Promise.all(mocks.alerts)).toEqual(["sent", "turned_off"]);
+      expect(mocks.sendFormAlertEmail).toHaveBeenCalledTimes(1);
+      await staff().forms.setAlerts({ enabled: true });
       const [second] = await staff(frontDesk).forms.submissions({ status: "new" });
       const secondDetail = await staff(frontDesk).forms.submission({ id: second!.id });
       expect(secondDetail.matches.map((match) => match.id)).toEqual([filed.clientId]);
@@ -315,6 +356,8 @@ integration("Visit forms", () => {
         .where(
           and(eq(schema.formSubmissions.practiceId, practice!.id), eq(schema.formSubmissions.source, "booking")),
         );
+      // A booking request reaches the communications inbox instead of an alert.
+      expect(mocks.alerts).toHaveLength(2);
       expect(bookingSubmission).toMatchObject({
         formId: intakeId,
         status: "filed",
@@ -434,6 +477,8 @@ integration("Visit forms", () => {
         { id: saved.id, source: "paper" },
       ]);
       expect(await staff(frontDesk).forms.newCount()).toBe(0);
+      // Staff add paper forms themselves, so they never alert; the boarding form sent online did.
+      expect(await Promise.all(mocks.alerts)).toEqual(["sent", "turned_off", "sent"]);
 
       // A file attached to a form nobody sent is deleted after two days.
       const abandoned = (await (await post({ name: "left.png", type: "image/png", bytes: PNG })).json()) as { id: string };
