@@ -666,7 +666,7 @@ refuses to run. Hosted-only jobs return early on self-hosted deployments.
 | `customer-lifecycle` | 16:00 daily | Lifecycle email (hosted, default-off) |
 | `newsletter-followup` | hourly | Newsletter welcome email (default-off) |
 | `wellness-billing` | 05:00 daily | Wellness plan billing |
-| `rate-limit-cleanup` | 04:30 daily | Expire rate-limit rows and Scribe transcripts |
+| `rate-limit-cleanup` | 04:30 daily | Expire rate-limit rows and Scribe transcripts, and delete form uploads never sent |
 | `auth-cleanup` | 04:45 daily | Expire auth tokens |
 | `prescription-expiry` | 10:30 daily | Prescription expiry handling |
 | `activation-digest` | Mondays 13:00 | Weekly activation summary for operators |

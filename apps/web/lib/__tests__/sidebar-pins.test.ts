@@ -26,6 +26,7 @@ describe("personal sidebar tools", () => {
       "/inbox",
       "/recalls",
       "/care-reminders",
+      "/forms",
       "/migration-archive",
       "/whiteboard",
       "/agent",

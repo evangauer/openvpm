@@ -49,6 +49,7 @@ export function BookingTab() {
   const utils = trpc.useUtils();
   const myPage = trpc.booking.getMyPage.useQuery();
   const types = trpc.settings.listAppointmentTypes.useQuery();
+  const bookingForms = trpc.forms.bookingForms.useQuery();
   const [publishError, setPublishError] = useState<string | null>(null);
   const save = trpc.booking.savePage.useMutation({
     onSuccess: (saved) => {
@@ -413,6 +414,11 @@ export function BookingTab() {
         selectedFieldKeys={config.intakeFieldKeys}
         onChange={(intakeFieldKeys) =>
           setConfig((current) => ({ ...current, intakeFieldKeys }))
+        }
+        intakeFormId={config.intakeFormId}
+        bookingForms={bookingForms.data ?? []}
+        onFormChange={(intakeFormId) =>
+          setConfig((current) => ({ ...current, intakeFormId }))
         }
         disabled={save.isPending}
       />

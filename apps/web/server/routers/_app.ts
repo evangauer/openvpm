@@ -40,6 +40,7 @@ import { usageBillingAdminRouter } from "./usage-billing-admin";
 import { telemetryRouter } from "./telemetry";
 import { messagingRouter } from "./messaging";
 import { bookingRouter } from "./booking";
+import { formsRouter } from "./forms";
 import { careRemindersRouter } from "./care-reminders";
 import { migrationArchiveRouter } from "./migration-archive";
 import { visitTreatmentPlansRouter } from "./visit-treatment-plans";
@@ -86,6 +87,7 @@ export const appRouter = createRouter({
   telemetry: telemetryRouter,
   messaging: messagingRouter,
   booking: bookingRouter,
+  forms: formsRouter,
   careReminders: careRemindersRouter,
   migrationArchive: migrationArchiveRouter,
   visitTreatmentPlans: visitTreatmentPlansRouter,

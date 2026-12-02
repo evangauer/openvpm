@@ -220,6 +220,9 @@ export async function POST(req: NextRequest) {
       const file = formData.get("file");
       const category = formData.get("category");
       const patientIdValue = formData.get("patientId");
+      // A logo for one visit form, not the clinic logo: stored the same way,
+      // but it doesn't replace the practice logo.
+      const isFormLogo = formData.get("purpose") === "form-logo";
       const supersedesValue = formData.get("supersedesId");
       const supersedesId =
         typeof supersedesValue === "string" && supersedesValue
@@ -373,7 +376,7 @@ export async function POST(req: NextRequest) {
           category: dashboardCategory,
           source:
             dashboardCategory === "branding"
-              ? "practice_logo"
+              ? isFormLogo ? "form_logo" : "practice_logo"
               : dashboardCategory === "patient-photos"
                 ? "profile_photo"
                 : dashboardCategory === "lab-results"
@@ -437,7 +440,9 @@ export async function POST(req: NextRequest) {
         throw new Error("Upload reservation disappeared before finalization");
       }
 
-      if (dashboardCategory === "branding") {
+      if (dashboardCategory === "branding" && isFormLogo) {
+        // Linked from the form's definition when the form is saved.
+      } else if (dashboardCategory === "branding") {
         const [linked] = await leaseTx
           .update(practices)
           .set({ logoUrl: reservation.fileUrl, updatedAt: new Date() })
