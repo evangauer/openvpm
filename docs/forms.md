@@ -77,3 +77,20 @@ by the staff member who filed. Filed forms are listed on the client's page.
 
 Answers are owner-reported. They do not overwrite an existing client's or
 patient's saved details.
+
+## Backups
+
+The practice database backup (**Settings → Data → Export Database Backup**, and
+the nightly backup on OpenVPM Cloud) includes the clinic's forms, every
+submission with the owner's original answers whether it is filed, waiting or
+dismissed, and a manifest of each attachment on a submission: its storage key,
+size and SHA-256. Like other attachments, the file bytes are not in the JSON.
+Once a submission is filed its attachments are also patient documents and are
+covered by attachment recovery. Until then they are only in primary storage.
+Files attached to a form that was never sent are left out. A removed form is
+kept in the backup when submissions were made from it.
+
+Restoring a backup brings forms back as they were, including their published
+links, then submissions, then attachments. A backup with form attachments
+restores only into its original practice. See
+[Backup and Restore Runbook](backup-restore-runbook.md).
