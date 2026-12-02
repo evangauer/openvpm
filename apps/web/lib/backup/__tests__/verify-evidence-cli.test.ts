@@ -20,6 +20,7 @@ function evidenceFixture(
   options: {
     omitVersion?: boolean;
     beforeLabReports?: boolean;
+    beforeForms?: boolean;
     providerNullVersion?: boolean;
     formatVersion?: number;
   } = {},
@@ -34,6 +35,11 @@ function evidenceFixture(
   if (options.beforeLabReports) {
     delete sections.labReportReceipts;
     delete sections.labReportDecisions;
+  }
+  if (options.beforeForms) {
+    delete sections.forms;
+    delete sections.formSubmissions;
+    delete sections.formUploads;
   }
   sections.clients = [{ id: "client-1" }, { id: "client-2" }];
   sections.patients = [
@@ -118,6 +124,10 @@ afterEach(() => {
 describe("backup recovery evidence CLI", () => {
   it("accepts an intact v8 backup created before lab-report intake sections existed", () => {
     const result = run(evidenceFixture({ beforeLabReports: true }));
+    expect(result.status).toBe(0);
+  });
+  it("accepts an intact v9 backup created before visit forms existed", () => {
+    const result = run(evidenceFixture({ beforeForms: true }));
     expect(result.status).toBe(0);
   });
   it("verifies checksum-addressed catalog and exact-version recovery evidence without restoring", () => {

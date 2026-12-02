@@ -10,6 +10,7 @@ import { trpc } from "@/lib/trpc";
 import { cn } from "@/lib/utils";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
+import { Checkbox } from "@/components/ui/checkbox";
 import { EmptyState } from "@/components/common/empty-state";
 
 const STATUS_FILTERS = [
@@ -91,6 +92,50 @@ function SubmissionsInbox({ status, onStatus }: { status: Status; onStatus: (sta
         </ul>
       )}
     </section>
+  );
+}
+
+function FormAlertsSetting() {
+  const utils = trpc.useUtils();
+  const alerts = trpc.forms.alerts.useQuery();
+  const update = trpc.forms.setAlerts.useMutation({
+    onSuccess: (saved) => {
+      utils.forms.alerts.setData(undefined, (current) => (current ? { ...current, ...saved } : current));
+      toast.success(saved.enabled ? "Form emails turned on" : "Form emails turned off");
+    },
+    onError: (error) => toast.error(error.message),
+  });
+  if (!alerts.data) return null;
+  const { enabled, email } = alerts.data;
+  return (
+    <label className="flex cursor-pointer items-start gap-3 rounded-xl border bg-card p-4">
+      <Checkbox
+        className="mt-0.5"
+        checked={enabled}
+        disabled={update.isPending}
+        onChange={(event) => update.mutate({ enabled: event.currentTarget.checked })}
+        aria-describedby="form-alerts-description"
+      />
+      <span>
+        <span className="block text-sm font-medium">Email the clinic when a form arrives</span>
+        <span id="form-alerts-description" className="mt-1 block text-sm text-muted-foreground">
+          {email ? (
+            <>
+              When an owner sends a form online, we email <span className="font-medium text-foreground">{email}</span>{" "}
+              with a link to it. Answers aren&apos;t included.
+            </>
+          ) : (
+            <>
+              Add your practice email in{" "}
+              <Link href="/settings?tab=practice" className="font-medium text-primary hover:underline">
+                Settings → Practice Info
+              </Link>{" "}
+              to get these emails.
+            </>
+          )}
+        </span>
+      </span>
+    </label>
   );
 }
 
@@ -338,7 +383,10 @@ function FormsView() {
       ) : null}
 
       {tab === "forms" ? (
-        <FormsList />
+        <div className="space-y-4">
+          <FormsList />
+          <FormAlertsSetting />
+        </div>
       ) : (
         <SubmissionsInbox status={status} onStatus={(next) => go({ tab: "inbox", status: next })} />
       )}
