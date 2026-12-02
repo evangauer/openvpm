@@ -1143,3 +1143,35 @@ describe("lifecycle email branding", () => {
     );
   });
 });
+
+describe("form alert email", () => {
+  it("renders the alert content escaped, with a link to the submission and a per-submission key", async () => {
+    vi.stubEnv("RESEND_API_KEY", "re_test");
+    mocks.resendSend.mockResolvedValue({ data: { id: "email-1" } });
+    const { sendFormAlertEmail } = await loadEmail();
+
+    await expect(
+      sendFormAlertEmail({
+        to: "frontdesk@clinic.example",
+        practiceName: "Paws & <Claws>",
+        content: {
+          subject: "New form: Boarding & grooming",
+          paragraphs: ["An owner sent “Boarding & grooming” online on Saturday, December 5 at 9:14 AM EST."],
+          buttonLabel: "Open the form",
+          url: "https://app.example.test/forms/submissions/abc",
+          footnote: "Answers stay in OpenVPM and aren't included in email.",
+        },
+        idempotencyKey: "form-alert:abc",
+      }),
+    ).resolves.toEqual({ success: true, id: "email-1" });
+
+    const [payload, options] = mocks.resendSend.mock.calls[0]!;
+    expect(payload).toMatchObject({ to: "frontdesk@clinic.example", subject: "New form: Boarding & grooming" });
+    expect(payload.html).toContain("Paws &amp; &lt;Claws&gt;");
+    expect(payload.html).not.toContain("<Claws>");
+    expect(payload.html).toContain("“Boarding &amp; grooming”");
+    expect(payload.html).toContain('href="https://app.example.test/forms/submissions/abc"');
+    expect(payload.html).toContain("Answers stay in OpenVPM");
+    expect(options).toMatchObject({ idempotencyKey: "form-alert:abc" });
+  });
+});
