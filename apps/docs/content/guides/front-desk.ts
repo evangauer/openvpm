@@ -356,4 +356,144 @@ export const frontDesk: Guide[] = [
     ],
     next: "check-in-a-patient",
   },
+  {
+    slug: "review-and-file-a-form",
+    title: "Review and file a form",
+    summary: "Check what an owner sent, then file it to their client record and pets.",
+    category: "front-desk",
+    area: "forms",
+    audience: "Front desk, vets, techs, admins",
+    minutes: 4,
+    keywords: ["file form", "intake", "new client form", "questionnaire", "submission", "forms inbox", "match client", "paperwork", "dismiss", "owner answers", "registration"],
+    steps: [
+      {
+        id: "open",
+        title: "Open the submission",
+        body: [
+          "Choose [[Forms]] ((1)) in the sidebar. The number beside it is how many forms are waiting.",
+          "Under [[To review]] ((2)), click a submission ((3)). Each shows the owner, the form, and whether it came online, with a booking request, or on paper.",
+        ],
+        shot: {
+          id: "forms",
+          callouts: ["nav-forms", "filters", "inbox"],
+          alt: "The Forms inbox. Forms is highlighted in the sidebar, with one submission waiting under To review.",
+        },
+      },
+      {
+        id: "read",
+        title: "Read the answers",
+        body: ["The owner's answers ((1)) are grouped the way they were asked. Photos or PDFs they attached are under **Attachments**."],
+        important: "Answers are owner-reported. Check anything clinical, like medications or allergies, before you rely on it.",
+        shot: {
+          id: "form-submission",
+          callouts: ["answers"],
+          alt: "A new client form from an owner, with their answers and the File to a client panel",
+        },
+      },
+      {
+        id: "file",
+        title: "Choose the client and match each pet",
+        body: [
+          "Under **File to a client**, pick the client ((1)). OpenVPM suggests any client whose email or phone matches. Otherwise choose **New client** to add one from the owner's answers, or search under **Or find another client**.",
+          "For each pet ((2)), choose [[Add as a new patient]], **Same as** a patient the client already has, or [[Don't add]]. Filing to an existing client picks a pet with the same name for you.",
+          "Choose [[File]] ((3)). The client's page opens.",
+        ],
+        shot: {
+          id: "form-submission",
+          focus: "file",
+          pad: 12,
+          callouts: ["client", "pets", "file-button"],
+          alt: "The File to a client panel with the new client chosen, the pet set to Add as a new patient, and the File button",
+        },
+      },
+      {
+        id: "what",
+        title: "Know what filing does",
+        body: [
+          "Filing adds the client and any new patients, and records a weight the owner gave. Attached files and any paper scan go on the pet's [[Documents]] tab, uploaded by you.",
+          "The form then shows in the **Forms** card on the client's page, and under [[Filed]] in the inbox.",
+        ],
+        important: "Filing never overwrites saved details for a client or pet you already have. If the owner reported a new phone number or allergy, update the record yourself.",
+      },
+      {
+        id: "dismiss",
+        title: "Dismiss what doesn't belong",
+        body: [
+          "For a duplicate, a test, or spam, choose [[Dismiss without filing]] ((1)). Add a reason if you like, then choose [[Dismiss]].",
+          "Dismissed forms are under [[Dismissed]]. Open one and choose [[Reopen]] to file it after all.",
+        ],
+        shot: {
+          id: "form-submission",
+          focus: ["file", "dismiss"],
+          pad: 12,
+          callouts: ["dismiss"],
+          alt: "The Dismiss without filing button below the File to a client panel",
+        },
+      },
+    ],
+    next: "read-in-a-paper-form",
+  },
+  {
+    slug: "read-in-a-paper-form",
+    title: "Read in a paper form",
+    summary: "Turn a filled-in paper copy into a form you can file, with the scan kept on the chart.",
+    category: "front-desk",
+    area: "forms",
+    audience: "Front desk, vets, techs, admins",
+    minutes: 4,
+    keywords: ["paper form", "scan", "photo", "handwritten", "clipboard", "print", "ai", "read", "paperwork", "intake", "new client form"],
+    steps: [
+      {
+        id: "print",
+        title: "Print blank copies",
+        body: [
+          "An admin opens the form from [[Forms]] → [[Your forms]] and chooses [[Print]]. Each question prints with lines or boxes to fill in. Keep a few at the front desk.",
+        ],
+      },
+      {
+        id: "photo",
+        title: "Take a photo of the filled-in copy",
+        body: [
+          "In [[Forms]], choose [[Add a paper form]]. Pick which form it is ((1)), then take a photo or choose a scan ((2)). JPG, PNG, WebP, or PDF all work.",
+          "Choose [[Read the page]] ((3)). If your clinic doesn't use AI, the button says [[Continue]] instead, and you'll type the answers in yourself.",
+        ],
+        shot: {
+          id: "forms-paper",
+          focus: "panel",
+          pad: 12,
+          callouts: ["which", "photo", "read"],
+          caption: "A clinic without AI. With AI, the button says Read the page.",
+          alt: "The Add a paper form panel with the form to use, the photo picker, and Read the page",
+        },
+      },
+      {
+        id: "check",
+        title: "Check every answer beside the scan",
+        body: [
+          "If your clinic has AI, it reads the page into the form's questions. Anything it can't make out, or that doesn't fit the question, is left blank rather than guessed.",
+          "The scan ((1)) sits beside the answers ((2)). Check each answer against the page and fix anything that's wrong or missing. Without AI, type the answers in.",
+        ],
+        important: "AI can misread handwriting. Nothing is saved until you check it and save it.",
+        shot: {
+          id: "form-paper-check",
+          callouts: ["scan", "answers"],
+          caption: "Here the answers are typed in, as they are when a clinic doesn't use AI.",
+          alt: "Check a paper form, with the photo of the filled-in page beside the form's answers",
+        },
+      },
+      {
+        id: "save",
+        title: "Save it to the inbox, then file it",
+        body: [
+          "Choose [[Save to inbox]] at the bottom of the answers. The submission opens with the scan attached as the **Paper copy**.",
+          "[File it](/guides/review-and-file-a-form) like any other form. The scan goes on the pet's chart.",
+        ],
+      },
+    ],
+    faq: [
+      ["The page didn't read", "Choose **Type the answers in instead** and fill them in from the scan."],
+      ["Does reading a page cost anything?", "On OpenVPM Cloud, each page read counts as one AI action."],
+    ],
+    next: "review-and-file-a-form",
+  },
 ];

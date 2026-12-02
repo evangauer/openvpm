@@ -60,6 +60,7 @@ export const clientCare: Guide[] = [
         body: [
           "Open [[Inbox]] and find the request. Check the client, pet, reason, preferred time, and any message.",
           "OpenVPM also puts a provisional **Scheduled** appointment in the requested slot.",
+          "If your booking page asks [intake questions](/guides/ask-intake-questions-with-online-booking), the owner's answers are in that appointment's note.",
         ],
       },
       {

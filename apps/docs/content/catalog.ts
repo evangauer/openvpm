@@ -22,6 +22,7 @@ export const areas: { id: AreaId; label: string }[] = [
   { id: "inbox", label: "Inbox" },
   { id: "recalls", label: "Recalls" },
   { id: "care-reminders", label: "Care Reminders" },
+  { id: "forms", label: "Forms" },
   { id: "imported-history", label: "Imported History" },
   { id: "whiteboard", label: "Whiteboard" },
   { id: "agent", label: "Agent" },
@@ -47,6 +48,7 @@ export const trainings: Training[] = [
         guides: ["capture-visit-charges", "create-and-present-an-invoice", "take-a-payment", "place-a-balance-in-accounts-receivable"],
       },
       { title: "Help clients", guides: ["give-client-portal-access", "manage-appointment-requests", "send-a-client-message", "send-vaccine-recalls"] },
+      { title: "File forms", guides: ["review-and-file-a-form", "read-in-a-paper-form"] },
     ],
   },
   {
@@ -69,6 +71,7 @@ export const trainings: Training[] = [
     sections: [
       { title: "Get oriented", guides: ["your-first-day", "understand-team-roles"] },
       { title: "Set up the clinic", guides: ["set-up-your-clinic", "invite-and-manage-staff", "send-appointment-reminders", "run-a-solo-practice"] },
+      { title: "Forms", guides: ["build-and-share-a-visit-form", "ask-intake-questions-with-online-booking", "review-and-file-a-form"] },
       { title: "Money", guides: ["set-up-client-card-payments"] },
       { title: "Your data", guides: ["import-your-data", "export-and-back-up-your-data"] },
     ],
