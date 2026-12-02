@@ -6,6 +6,7 @@ import { reportCronHeartbeat } from "@/lib/cron-heartbeat";
 import { db } from "@openpims/db/client";
 import { withSystem } from "@/lib/tenant-db";
 import { purgeStaleScribeTranscripts } from "@/lib/scribe/visit-store";
+import { purgeAbandonedFormUploads } from "@/lib/forms/uploads";
 
 /**
  * Scribe transcripts are deleted when a visit's note is finalized; this
@@ -23,6 +24,21 @@ async function purgeScribeTranscripts(): Promise<number | null> {
   }
 }
 
+/**
+ * Files attached to a form that was never sent are deleted after two days,
+ * so an abandoned page leaves nothing behind. Like the transcripts, this never
+ * fails the cleanup it rides along with.
+ */
+async function purgeFormUploads(): Promise<number | null> {
+  try {
+    return await withSystem(db, (tx) => purgeAbandonedFormUploads(tx));
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    void alertOps("Abandoned form upload cleanup failed", message);
+    return null;
+  }
+}
+
 export const dynamic = "force-dynamic";
 export const maxDuration = 60;
 
@@ -33,6 +49,7 @@ export async function GET(request: Request) {
   try {
     const result = await cleanupExpiredRateLimitBuckets();
     const scribeTranscriptsDeleted = await purgeScribeTranscripts();
+    const formUploadsDeleted = await purgeFormUploads();
     await reportCronHeartbeat({
       job: "rate-limit-cleanup",
       status: "ok",
@@ -42,6 +59,7 @@ export async function GET(request: Request) {
         ...(scribeTranscriptsDeleted === null
           ? {}
           : { scribeTranscriptsDeleted }),
+        ...(formUploadsDeleted === null ? {} : { formUploadsDeleted }),
       },
     });
     return NextResponse.json({

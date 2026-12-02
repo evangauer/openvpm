@@ -29,6 +29,12 @@ const owner = {
   email: `dana.${run}@example.invalid`,
 };
 let sql: any;
+let newClientFormId = "";
+/** A real 1×1 PNG. */
+const PNG = Buffer.from(
+  "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==",
+  "base64",
+);
 let linkId = "";
 const require = createRequire(path.resolve("packages/db/package.json"));
 
@@ -70,8 +76,10 @@ test("an admin builds a form from a starter and publishes it", async ({ page }) 
   await login(page, "admin@neighborhoodvet.example.com");
   await page.goto("/forms");
   await expect(page.getByRole("heading", { name: "Forms", level: 1 })).toBeVisible();
+  await page.getByRole("button", { name: "New form" }).click();
   await page.getByRole("button", { name: /New client and pet/ }).click();
   await page.waitForURL(/\/forms\/[0-9a-f-]{36}$/);
+  newClientFormId = page.url().split("/forms/")[1]!;
 
   await page.getByLabel("Title owners see").fill(`Welcome, new friends ${run}`);
   // Add a question that's only asked after a "Yes".
@@ -132,6 +140,10 @@ test("an owner with no account answers the form", async ({ browser }) => {
   await pets.getByLabel(/Date of birth/).fill("06012019");
   await expect(pets.getByLabel(/Date of birth/)).toHaveValue("06/01/2019");
   await pets.getByLabel(/Approximate weight/).fill("44");
+  // Records from the previous clinic, attached as a photo.
+  await pets.getByRole("radiogroup", { name: /seen another veterinarian/ }).first().getByText("Yes").click();
+  await pets.locator('input[type="file"]').first().setInputFiles({ name: "rabies-certificate.png", mimeType: "image/png", buffer: PNG });
+  await expect(pets.getByText("rabies-certificate.png")).toBeVisible();
   await pets.getByRole("button", { name: "Add another pet" }).click();
   await pets.getByLabel("Pet's name").nth(1).fill("Miso");
   await pets.getByLabel("Species").nth(1).selectOption({ label: "Cat" });
@@ -157,6 +169,7 @@ test("the front desk files the answers to a new client with both pets", async ({
   await page.getByRole("link", { name: new RegExp(`${owner.first} ${owner.last}`) }).click();
   await expect(page.getByRole("heading", { name: new RegExp(`${owner.first} ${owner.last}`) })).toBeVisible();
   await expect(page.getByText("Treats and a towel")).toBeVisible();
+  await expect(page.getByRole("region", { name: "Attachments" }).getByText("rabies-certificate.png")).toBeVisible();
   await expect(page.getByText("Male, neutered")).toBeVisible();
 
   await expect(page.getByLabel(`New client: ${owner.first} ${owner.last}`)).toBeChecked();
@@ -176,11 +189,17 @@ test("the front desk files the answers to a new client with both pets", async ({
     { name: "Biscuit", species: "canine", sex: "male_neutered", dob: "2019-06-01", weight: 19.958 },
     { name: "Miso", species: "feline", sex: null, dob: null, weight: null },
   ]);
+  // The attached record is now one of Biscuit's documents.
+  const documents = await sql`
+    select f.file_name, f.storage_status, f.source from files f join patients p on p.id = f.patient_id
+    where p.client_id = ${client.id} and p.name = 'Biscuit'`;
+  expect(documents).toEqual([{ file_name: "rabies-certificate.png", storage_status: "available", source: "owner_form" }]);
 });
 
 test("a booking page asks the clinic's own intake form", async ({ page, browser }) => {
   await login(page, "admin@neighborhoodvet.example.com");
   await page.goto("/forms");
+  await page.getByRole("button", { name: "New form" }).click();
   await page.getByRole("button", { name: /Previsit intake/ }).click();
   await page.waitForURL(/\/forms\/[0-9a-f-]{36}$/);
   await page.getByLabel("Name (only your team sees this)").fill(`Surgery intake ${run}`);
@@ -234,4 +253,39 @@ test("a booking page asks the clinic's own intake form", async ({ page, browser 
   const [submission] = await sql`
     select status, source, form_name from form_submissions where appointment_id = ${appointment.id}`;
   expect(submission).toEqual({ status: "filed", source: "booking", form_name: `Surgery intake ${run}` });
+});
+
+test("a paper copy is printed, photographed, checked and filed", async ({ page }) => {
+  await login(page, "admin@neighborhoodvet.example.com");
+  await page.goto(`/print/forms/${newClientFormId}`);
+  await expect(page.getByRole("heading", { name: `Welcome, new friends ${run}` })).toBeVisible();
+  await expect(page.getByText("Pet 2")).toBeVisible();
+  await expect(page.getByRole("button", { name: "Print" })).toBeVisible();
+
+  await page.goto("/forms");
+  await page.getByRole("button", { name: "Add a paper form" }).click();
+  await page.getByLabel("Which form is it?").selectOption({ label: "New client and pet" });
+  await page.getByLabel("Photo or scan of the paper form").setInputFiles({ name: "IMG_0412.png", mimeType: "image/png", buffer: PNG });
+  // No AI provider in this environment: staff type the answers beside the scan.
+  await page.getByRole("button", { name: /^(Continue|Read the page)$/ }).click();
+  await page.waitForURL(/\/forms\/paper\/[0-9a-f-]{36}$/);
+  await expect(page.getByRole("img", { name: "Scan: IMG_0412.png" })).toBeVisible();
+  const answers = page.getByRole("region", { name: "Answers" });
+  await answers.getByLabel("First name").fill("Pat");
+  await answers.getByLabel("Last name").fill(`Paper${run}`);
+  await answers.getByLabel("Mobile phone").fill(`518556${line}`);
+  await answers.getByLabel("Pet's name").fill("Olive");
+  await answers.getByLabel("Species").selectOption({ label: "Cat" });
+  await answers.getByRole("button", { name: "Save to inbox" }).click();
+  await page.waitForURL(/\/forms\/submissions\/[0-9a-f-]{36}$/);
+  await expect(page.getByText(/paper copy added/)).toBeVisible();
+  await expect(page.getByRole("link", { name: /Paper copy/ })).toBeVisible();
+  await page.getByRole("button", { name: "File", exact: true }).click();
+  await page.waitForURL(/\/clients\/[0-9a-f-]{36}$/);
+  await expect(page.getByRole("heading", { name: "Forms" })).toBeVisible();
+
+  const [scan] = await sql`
+    select f.source, f.file_name from files f join patients p on p.id = f.patient_id
+    join clients c on c.id = p.client_id where c.last_name = ${`Paper${run}`}`;
+  expect(scan).toEqual({ source: "paper_form", file_name: "IMG_0412.png" });
 });

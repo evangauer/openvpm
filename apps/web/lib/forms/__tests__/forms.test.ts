@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
   FormSchema,
   STARTER_FORMS,
+  formAttachedUploads,
   formContact,
   formFieldError,
   formIssues,
@@ -152,6 +153,37 @@ describe("answers", () => {
     expect(pets[0]).toMatchObject({ name: "Biscuit", species: "canine", sex: "male_neutered", dob: "2019-06-01", weightKg: 19.958 });
     expect(pets[1]).toMatchObject({ name: "Miso", species: "feline", weightKg: null });
     expect(formValueText("male_neutered", "sex")).toBe("Male, neutered");
+  });
+});
+
+describe("file questions", () => {
+  const boarding = starterForm("boarding-grooming")!.form;
+  const base: FormAnswers = {
+    contact: [contact],
+    emergency: [{ emergency_contact: "Sam Rivera", emergency_phone: "5185550100" }],
+    pets: [{ pet_name: "Biscuit", species: "canine" }],
+  };
+  const upload = (n: number) => `00000000-0000-4000-8000-${String(n).padStart(12, "0")}`;
+
+  it("holds attached uploads by id and lists where each was attached", () => {
+    const answers: FormAnswers = { ...base, pets: [{ ...base.pets![0], vaccines: [upload(1), upload(2)] }] };
+    expect(formIssues(boarding, { answers })).toEqual([]);
+    expect(formAttachedUploads(boarding, answers)).toEqual([
+      { id: upload(1), section: "pets", item: 0, field: "vaccines" },
+      { id: upload(2), section: "pets", item: 0, field: "vaccines" },
+    ]);
+    const snapshot = formSnapshot(boarding, { answers }, new Map([[upload(1), { name: "rabies.pdf", mimeType: "application/pdf", bytes: 2048 }]]));
+    const vaccines = snapshot.find((section) => section.id === "pets")!.items[0]!.answers.find((answer) => answer.id === "vaccines")!;
+    expect(vaccines.files).toEqual([{ id: upload(1), name: "rabies.pdf", mimeType: "application/pdf", bytes: 2048 }]);
+    expect(formValueText(vaccines.value, "file", undefined, vaccines.files)).toBe("rabies.pdf");
+  });
+
+  it("refuses anything but a short list of upload ids", () => {
+    const vaccines = (value: unknown) =>
+      formIssues(boarding, { answers: { ...base, pets: [{ ...base.pets![0], vaccines: value as string[] }] } });
+    expect(vaccines(["not-an-id"])[0]?.message).toBe("Attach the file again.");
+    expect(vaccines([upload(1), upload(1)])[0]?.message).toBe("Attach the file again.");
+    expect(vaccines([1, 2, 3, 4, 5, 6].map(upload))[0]?.message).toBe("Attach up to 5 files here.");
   });
 });
 

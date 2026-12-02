@@ -46,6 +46,21 @@ function PublicFormView() {
         clinic={data.clinic}
         open={data.open}
         embedded={embedded}
+        upload={async (file) => {
+          const body = new FormData();
+          body.append("file", file);
+          const response = await fetch(`/api/forms/${linkId}/files`, { method: "POST", body });
+          const result = (await response.json().catch(() => ({}))) as {
+            error?: string;
+            id?: string;
+            name?: string;
+            bytes?: number;
+            mimeType?: string;
+          };
+          if (!response.ok || !result.id)
+            throw new Error(result.error ?? "That file didn't upload. Try again.");
+          return { id: result.id, name: result.name ?? file.name, bytes: result.bytes ?? file.size, mimeType: result.mimeType ?? file.type };
+        }}
         onSubmit={async (input): Promise<FormRunnerResult> => {
           try {
             await submit.mutateAsync({ linkId, revision: data.revision, ...input });

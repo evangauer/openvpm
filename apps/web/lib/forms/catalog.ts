@@ -92,7 +92,7 @@ export const STARTER_FORMS: readonly StarterForm[] = [
       petSection(true, [
         { id: "color", label: "Color or markings", type: "text" },
         { id: "microchip", label: "Microchip number", type: "text" },
-        { id: "weight", label: "Approximate weight (lb)", type: "weight", unit: "lb" },
+        { id: "weight", label: "Approximate weight", type: "weight", unit: "lb" },
         {
           id: "seen_elsewhere",
           label: "Has this pet seen another veterinarian?",
@@ -102,6 +102,13 @@ export const STARTER_FORMS: readonly StarterForm[] = [
           id: "previous_vet",
           label: "Previous clinic's name",
           type: "text",
+          showIf: { field: "seen_elsewhere", equals: true },
+        },
+        {
+          id: "records",
+          label: "Vaccine or medical records",
+          help: "Photos or PDFs from your previous clinic, if you have them.",
+          type: "file",
           showIf: { field: "seen_elsewhere", equals: true },
         },
         medicationsField,
@@ -183,9 +190,9 @@ export const STARTER_FORMS: readonly StarterForm[] = [
         medicationsField,
         {
           id: "vaccines",
-          label: "Where are your pet's vaccine records?",
-          help: "The clinic that gave them, or tell us you'll bring a copy.",
-          type: "text",
+          label: "Vaccine records",
+          help: "A photo or PDF is fine. Or bring a copy at drop-off.",
+          type: "file",
         },
         { id: "behavior", label: "Anything we should know about handling?", type: "longtext" },
       ]),
@@ -197,7 +204,7 @@ export const STARTER_FORMS: readonly StarterForm[] = [
     sections: [
       contactSection,
       petSection(false, [
-        { id: "weight", label: "Approximate weight (lb)", type: "weight", unit: "lb" },
+        { id: "weight", label: "Approximate weight", type: "weight", unit: "lb" },
         medicationsField,
       ]),
       {

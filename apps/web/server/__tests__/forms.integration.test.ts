@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
+import { NextRequest } from "next/server";
 import { and, eq } from "drizzle-orm";
 import * as schema from "../../../../packages/db/schema/index";
 import { createRouter, type TRPCContext } from "../trpc";
@@ -14,12 +15,47 @@ import type { FormAnswers } from "@/lib/forms";
 
 const integration = process.env.FORMS_DB_INTEGRATION === "1" ? describe : describe.skip;
 
+// Only the AI read of a paper page and the staff browser session are stubbed;
+// storage is the local S3-compatible store (MinIO).
+const mocks = vi.hoisted(() => ({
+  readPaperForm: vi.fn(),
+  activeStaff: vi.fn(),
+}));
+vi.mock("@/lib/forms/paper", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/forms/paper")>()),
+  readPaperForm: mocks.readPaperForm,
+}));
+vi.mock("@/lib/forms/staff-session", () => ({ activeStaff: mocks.activeStaff }));
+vi.mock("@/lib/agent/runner", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/agent/runner")>()),
+  isAgentConfigured: () => true,
+}));
+
+/** A real 1×1 PNG, so the byte check passes. */
+const PNG = Buffer.from(
+  "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==",
+  "base64",
+);
+
+function multipart(url: string, file: { name: string; type: string; bytes: Buffer }, fields: Record<string, string> = {}) {
+  const body = new FormData();
+  for (const [key, value] of Object.entries(fields)) body.append(key, value);
+  body.append("file", new File([new Uint8Array(file.bytes)], file.name, { type: file.type }));
+  return new NextRequest(url, { method: "POST", body, headers: { "x-forwarded-for": "198.51.100.7" } });
+}
+
 integration("Visit forms", () => {
   it("publishes a form, takes an owner's answers once, files them to the chart, and asks booking intake", async () => {
     const fixture = await disposableClinic();
     const originalUrl = process.env.DATABASE_URL;
     // The rate limiter uses the app's own connection.
     process.env.DATABASE_URL = fixture.appUrl;
+    vi.stubEnv("FILE_STORAGE_PROVIDER", "s3");
+    vi.stubEnv("S3_ENDPOINT", process.env.S3_ENDPOINT ?? "http://localhost:9000");
+    vi.stubEnv("S3_ACCESS_KEY", process.env.S3_ACCESS_KEY ?? "openpims");
+    vi.stubEnv("S3_SECRET_KEY", process.env.S3_SECRET_KEY ?? "openpims123");
+    vi.stubEnv("S3_BUCKET", process.env.S3_BUCKET ?? "openpims");
+    vi.stubEnv("S3_REGION", process.env.S3_REGION ?? "us-east-1");
     try {
       const { formsRouter } = await import("../routers/forms");
       const { bookingRouter } = await import("../routers/booking");
@@ -286,7 +322,135 @@ integration("Visit forms", () => {
         appointmentId: appointment!.id,
         patientIds: [appointment!.patientId],
       });
+
+      // ---------------------------------------------------------------
+      // Files: an owner attaches vaccine records; filing puts them on the chart.
+      // ---------------------------------------------------------------
+      const uploadRoute = await import("@/app/api/forms/[link]/files/route");
+      const viewRoute = await import("@/app/api/forms/uploads/[id]/route");
+      const { id: boardingId } = await staff().forms.create({ templateKey: "boarding-grooming" });
+      const { linkId: boardingLink } = await staff().forms.publish({ id: boardingId });
+      const post = (file: { name: string; type: string; bytes: Buffer }, link = boardingLink) =>
+        uploadRoute.POST(multipart(`http://localhost/api/forms/${link}/files`, file), {
+          params: Promise.resolve({ link }),
+        });
+      const rejected = await post({ name: "notes.png", type: "image/png", bytes: Buffer.from("not an image") });
+      expect(rejected.status).toBe(400);
+      expect(await (await post({ name: "x.png", type: "image/png", bytes: PNG }, linkId)).status).toBe(404);
+      const accepted = await post({ name: "rabies.png", type: "image/png", bytes: PNG });
+      expect(accepted.status).toBe(201);
+      const uploaded = (await accepted.json()) as { id: string; name: string };
+      expect(uploaded.name).toBe("rabies.png");
+
+      // Staff can't open an upload no submission has claimed.
+      mocks.activeStaff.mockResolvedValue({ userId: frontDesk!.id, practiceId: practice!.id, role: "front_desk" });
+      const view = (uploadId: string) =>
+        viewRoute.GET(new NextRequest(`http://localhost/api/forms/uploads/${uploadId}`), {
+          params: Promise.resolve({ id: uploadId }),
+        });
+      expect((await view(uploaded.id)).status).toBe(404);
+
+      const boardingAnswers: FormAnswers = {
+        contact: [{ first_name: "Ari", last_name: `Stone`, phone: "5185550188" }],
+        emergency: [{ emergency_contact: "Jo Stone", emergency_phone: "5185550189" }],
+        pets: [{ pet_name: "Juniper", species: "canine", vaccines: [uploaded.id] }],
+      };
+      const boardingSend = { linkId: boardingLink, id: randomUUID(), revision: 1, answers: boardingAnswers, elapsedMs: 30_000 };
+      expect(await owner.forms.submit(boardingSend)).toEqual({ ok: true });
+      // One upload can't be sent twice.
+      await expect(owner.forms.submit({ ...boardingSend, id: randomUUID() })).rejects.toMatchObject({
+        code: "BAD_REQUEST",
+      });
+      const boardingSubmissions = (await staff(frontDesk).forms.submissions({ status: "new" })).filter(
+        (row) => row.formId === boardingId,
+      );
+      // The refused send left nothing behind.
+      expect(boardingSubmissions).toHaveLength(1);
+      const [boardingSubmission] = boardingSubmissions;
+      const boardingDetail = await staff(frontDesk).forms.submission({ id: boardingSubmission!.id });
+      expect(boardingDetail.attachments).toMatchObject([{ id: uploaded.id, name: "rabies.png", fileId: null }]);
+      const opened = await view(uploaded.id);
+      expect(opened.status).toBe(200);
+      expect(Buffer.from(await opened.arrayBuffer()).equals(PNG)).toBe(true);
+      // Another clinic's staff can't open it.
+      mocks.activeStaff.mockResolvedValue({ userId: outsider!.id, practiceId: otherPractice!.id, role: "admin" });
+      expect((await view(uploaded.id)).status).toBe(404);
+
+      const boardingFiled = await staff(frontDesk).forms.file({
+        id: boardingDetail.id,
+        clientId: null,
+        pets: [{ section: "pets", item: 0, patient: "new" }],
+      });
+      const [juniper] = boardingFiled.patientIds;
+      const [document] = await db
+        .select()
+        .from(schema.files)
+        .where(and(eq(schema.files.patientId, juniper!), eq(schema.files.category, "documents")));
+      expect(document).toMatchObject({
+        fileName: "rabies.png",
+        storageStatus: "available",
+        source: "owner_form",
+        uploadedBy: frontDesk!.id,
+        checksumSha256: (await import("@/lib/file-replication")).checksumSha256Hex(PNG),
+      });
+      const [promoted] = await db.select().from(schema.formUploads).where(eq(schema.formUploads.id, uploaded.id));
+      expect(promoted!.fileId).toBe(document!.id);
+
+      // ---------------------------------------------------------------
+      // Paper: a photo of a filled-in copy, read into the form, checked, filed.
+      // ---------------------------------------------------------------
+      const paperRoute = await import("@/app/api/forms/paper/route");
+      mocks.activeStaff.mockResolvedValue({ userId: frontDesk!.id, practiceId: practice!.id, role: "front_desk" });
+      const scanResponse = await paperRoute.POST(
+        multipart("http://localhost/api/forms/paper", { name: "IMG_0412.png", type: "image/png", bytes: PNG }, { formId }),
+      );
+      expect(scanResponse.status).toBe(201);
+      const scan = (await scanResponse.json()) as { id: string };
+      expect((await view(scan.id)).status).toBe(200);
+      mocks.readPaperForm.mockResolvedValue({
+        contact: [{ first_name: "Pat", last_name: "Lee", phone: "(518) 555-0177" }],
+        pets: [{ pet_name: "Olive", species: "feline" }],
+      });
+      const read = await staff(frontDesk).forms.readPaper({ uploadId: scan.id });
+      expect(read).toMatchObject({ read: true, scan: { name: "IMG_0412.png" } });
+      expect(read.answers.pets).toEqual([{ pet_name: "Olive", species: "feline" }]);
+      const saved = await staff(frontDesk).forms.savePaper({ uploadId: scan.id, answers: read.answers });
+      // Saving the same scan again keeps one submission.
+      expect(await staff(frontDesk).forms.savePaper({ uploadId: scan.id, answers: read.answers })).toEqual(saved);
+      const paperDetail = await staff(frontDesk).forms.submission({ id: saved.id });
+      expect(paperDetail).toMatchObject({ source: "paper", status: "new", contact: { firstName: "Pat" } });
+      expect(paperDetail.attachments.map((file) => file.source)).toEqual(["paper"]);
+      const paperFiled = await staff(frontDesk).forms.file({
+        id: saved.id,
+        clientId: null,
+        pets: [{ section: "pets", item: 0, patient: "new" }],
+      });
+      const [scanDocument] = await db
+        .select()
+        .from(schema.files)
+        .where(eq(schema.files.patientId, paperFiled.patientIds[0]!));
+      expect(scanDocument).toMatchObject({ source: "paper_form", fileName: "IMG_0412.png", storageStatus: "available" });
+      expect(await staff(frontDesk).forms.clientSubmissions({ clientId: paperFiled.clientId })).toMatchObject([
+        { id: saved.id, source: "paper" },
+      ]);
+      expect(await staff(frontDesk).forms.newCount()).toBe(0);
+
+      // A file attached to a form nobody sent is deleted after two days.
+      const abandoned = (await (await post({ name: "left.png", type: "image/png", bytes: PNG })).json()) as { id: string };
+      const uploadsLib = await import("@/lib/forms/uploads");
+      const { withSystem } = await import("@/lib/tenant-db");
+      expect(await withSystem(fixture.db, (tx) => uploadsLib.purgeAbandonedFormUploads(tx))).toBe(0);
+      await db
+        .update(schema.formUploads)
+        .set({ createdAt: new Date(Date.now() - 3 * 86_400_000) })
+        .where(eq(schema.formUploads.id, abandoned.id));
+      expect(await withSystem(fixture.db, (tx) => uploadsLib.purgeAbandonedFormUploads(tx))).toBe(1);
+      expect(await db.select().from(schema.formUploads).where(eq(schema.formUploads.id, abandoned.id))).toEqual([]);
+      expect(await uploadsLib.readFormUpload(`${practice!.id}/form-uploads/${abandoned.id}`)).toBeNull();
+      // Filed uploads are kept.
+      expect(await uploadsLib.readFormUpload(`${practice!.id}/form-uploads/${uploaded.id}`)).not.toBeNull();
     } finally {
+      vi.unstubAllEnvs();
       process.env.DATABASE_URL = originalUrl;
       await fixture.close();
     }

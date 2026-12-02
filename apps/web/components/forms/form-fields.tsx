@@ -1,8 +1,9 @@
 "use client";
 
-import React from "react";
-import { Plus, X } from "lucide-react";
+import React, { createContext, useContext, useRef, useState } from "react";
+import { FileText, Loader2, Paperclip, Plus, X } from "lucide-react";
 import {
+  FORM_UPLOADS_PER_FIELD,
   formFieldChoices,
   formItemCount,
   formTyped,
@@ -13,6 +14,152 @@ import {
   type FormSection,
   type FormValue,
 } from "@/lib/forms";
+
+export interface FormUploadedFile {
+  id: string;
+  name: string;
+  bytes: number;
+  mimeType: string;
+}
+
+/**
+ * How a file question attaches files where the form is shown. The owner's
+ * page uploads to the form's link; the builder preview and staff entry of a
+ * paper copy can't attach anything.
+ */
+export interface FormUploads {
+  upload: ((file: File) => Promise<FormUploadedFile>) | null;
+  /** Files attached so far, by id, so a question can show their names. */
+  files: ReadonlyMap<string, FormUploadedFile>;
+  remember: (file: FormUploadedFile) => void;
+}
+
+const FormUploadsContext = createContext<FormUploads>({ upload: null, files: new Map(), remember: () => {} });
+export const FormUploadsProvider = FormUploadsContext.Provider;
+
+/** State for FormUploadsProvider: an uploader plus the names of what it has sent. */
+export function useFormUploads(upload: FormUploads["upload"]): FormUploads {
+  const [files, setFiles] = useState<ReadonlyMap<string, FormUploadedFile>>(new Map());
+  return {
+    upload,
+    files,
+    remember: (file) => setFiles((current) => new Map(current).set(file.id, file)),
+  };
+}
+
+function sizeText(bytes: number) {
+  return bytes < 1024 * 1024 ? `${Math.max(1, Math.round(bytes / 1024))} KB` : `${(bytes / 1024 / 1024).toFixed(1)} MB`;
+}
+
+function FileInput({
+  id,
+  value,
+  onChange,
+  invalid,
+  describedBy,
+}: {
+  id: string;
+  value: string[];
+  onChange: (value: string[]) => void;
+  invalid: boolean;
+  describedBy?: string;
+}) {
+  const uploads = useContext(FormUploadsContext);
+  const inputRef = useRef<HTMLInputElement>(null);
+  const [busy, setBusy] = useState(0);
+  const [problem, setProblem] = useState<string | null>(null);
+  const full = value.length + busy >= FORM_UPLOADS_PER_FIELD;
+
+  async function add(list: FileList | null) {
+    if (!list || !uploads.upload) return;
+    setProblem(null);
+    const chosen = Array.from(list).slice(0, FORM_UPLOADS_PER_FIELD - value.length);
+    setBusy((count) => count + chosen.length);
+    let next = value;
+    for (const file of chosen) {
+      try {
+        const uploaded = await uploads.upload(file);
+        uploads.remember(uploaded);
+        next = [...next, uploaded.id];
+        onChange(next);
+      } catch (error) {
+        setProblem(error instanceof Error ? error.message : "That file didn't upload. Try again.");
+      } finally {
+        setBusy((count) => count - 1);
+      }
+    }
+    if (inputRef.current) inputRef.current.value = "";
+  }
+
+  return (
+    <div className="space-y-2" aria-describedby={describedBy}>
+      {value.length ? (
+        <ul className="space-y-2">
+          {value.map((uploadId) => {
+            const file = uploads.files.get(uploadId);
+            return (
+              <li
+                key={uploadId}
+                className="flex items-center gap-3 rounded-lg border border-gray-200 bg-white px-3 py-2 text-sm"
+              >
+                <FileText className="h-4 w-4 shrink-0 text-gray-500" aria-hidden="true" />
+                <span className="min-w-0 flex-1 truncate text-gray-900">{file?.name ?? "Attached file"}</span>
+                {file ? <span className="shrink-0 text-gray-500">{sizeText(file.bytes)}</span> : null}
+                <button
+                  type="button"
+                  onClick={() => onChange(value.filter((item) => item !== uploadId))}
+                  className="rounded p-1 text-gray-500 hover:bg-gray-100 hover:text-gray-900"
+                  aria-label={`Remove ${file?.name ?? "file"}`}
+                >
+                  <X className="h-4 w-4" aria-hidden="true" />
+                </button>
+              </li>
+            );
+          })}
+        </ul>
+      ) : null}
+      {uploads.upload ? (
+        <>
+          <input
+            ref={inputRef}
+            id={id}
+            type="file"
+            multiple
+            accept="application/pdf,image/jpeg,image/png,image/webp"
+            className="sr-only"
+            disabled={full}
+            aria-invalid={invalid}
+            aria-describedby={describedBy}
+            onChange={(event) => void add(event.target.files)}
+          />
+          <label
+            htmlFor={id}
+            className={`inline-flex cursor-pointer items-center gap-2 rounded-lg border border-dashed px-4 py-2.5 text-sm font-medium ${
+              invalid ? "border-red-500 text-red-700" : "border-gray-300 text-gray-700"
+            } hover:border-[color:var(--form-accent)] hover:text-gray-900 ${full ? "pointer-events-none opacity-50" : ""}`}
+          >
+            {busy ? (
+              <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />
+            ) : (
+              <Paperclip className="h-4 w-4" aria-hidden="true" />
+            )}
+            {busy ? "Uploading…" : value.length ? "Attach another" : "Attach a photo or PDF"}
+          </label>
+          <p className="text-xs text-gray-500">PDF, JPG or PNG, up to 4 MB each.</p>
+        </>
+      ) : (
+        <p className="rounded-lg border border-dashed border-gray-300 px-4 py-2.5 text-sm text-gray-500">
+          Owners attach a photo or PDF here.
+        </p>
+      )}
+      {problem ? (
+        <p className="text-sm font-medium text-red-600" role="alert">
+          {problem}
+        </p>
+      ) : null}
+    </div>
+  );
+}
 
 const US_STATES = [
   "AL", "AK", "AZ", "AR", "CA", "CO", "CT", "DE", "DC", "FL", "GA", "HI", "ID", "IL", "IN", "IA",
@@ -145,8 +292,18 @@ export function FormFieldInput({
   );
 
   let input: React.ReactNode;
-  const grouped = field.type === "yesno" || field.type === "multiselect";
-  if (field.type === "yesno") {
+  const grouped = field.type === "yesno" || field.type === "multiselect" || field.type === "file";
+  if (field.type === "file") {
+    input = (
+      <FileInput
+        id={id}
+        value={Array.isArray(value) ? value : []}
+        onChange={onChange}
+        invalid={invalid}
+        describedBy={describedBy}
+      />
+    );
+  } else if (field.type === "yesno") {
     input = (
       <div className="flex gap-2" role="radiogroup" aria-labelledby={`${id}-label`} aria-describedby={describedBy}>
         {[true, false].map((choice) => (

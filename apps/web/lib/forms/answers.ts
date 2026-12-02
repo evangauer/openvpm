@@ -3,7 +3,10 @@ import {
   FORM_CONTACT_FIELDS,
   FORM_CONTACT_SECTION,
   FORM_PATIENT_FIELDS,
+  FORM_UPLOAD_MAX_FILES,
+  FORM_UPLOADS_PER_FIELD,
   FormAddressValueSchema,
+  isFormUploadId,
   formFieldChoices,
   type FormAnswers,
   type FormContact,
@@ -194,6 +197,14 @@ function validDate(value: string) {
 
 /** Why one answer can't be accepted, or null. Shared by the page and the server. */
 export function formFieldError(field: FormField, value: FormValue | undefined): string | null {
+  if (field.type === "file") {
+    const ids = Array.isArray(value) ? value : [];
+    if (value !== undefined && !Array.isArray(value)) return "Attach the file again.";
+    if (!ids.length) return field.required ? "Attach a file." : null;
+    if (ids.length > FORM_UPLOADS_PER_FIELD) return `Attach up to ${FORM_UPLOADS_PER_FIELD} files here.`;
+    if (ids.some((id) => !isFormUploadId(id)) || new Set(ids).size !== ids.length) return "Attach the file again.";
+    return null;
+  }
   if (field.type === "yesno") {
     if (typeof value === "boolean") return null;
     return field.required || !formValueEmpty(value) ? "Choose yes or no." : null;
@@ -285,7 +296,38 @@ export function formIssues(form: FormShape, input: FormAnswerInput): FormIssue[]
       }
     }
   }
+  const attached = formAttachedUploads(form, input.answers);
+  if (attached.length > FORM_UPLOAD_MAX_FILES) {
+    const extra = attached[FORM_UPLOAD_MAX_FILES]!;
+    issues.push({
+      section: extra.section,
+      item: extra.item,
+      field: extra.field,
+      message: `This form takes up to ${FORM_UPLOAD_MAX_FILES} files in all. Remove one.`,
+    });
+  }
   return issues;
+}
+
+/** Every upload the answers attach, where it was attached, in question order. */
+export function formAttachedUploads(
+  form: FormShape,
+  answers: FormAnswers,
+): { id: string; section: string; item: number; field: string }[] {
+  return form.sections.flatMap((section) => {
+    const answered = answers[section.id] ?? [];
+    return Array.from({ length: formItemCount(section, answered.length) }, (_unused, index) => {
+      const item = answered[index] ?? {};
+      return formVisibleFields(section, item)
+        .filter((field) => field.type === "file")
+        .flatMap((field) => {
+          const value = item[field.id];
+          return Array.isArray(value)
+            ? value.map((id) => ({ id, section: section.id, item: index, field: field.id }))
+            : [];
+        });
+    }).flat();
+  });
 }
 
 function cleanValue(field: FormField, value: FormValue): FormValue {
@@ -300,7 +342,18 @@ function cleanValue(field: FormField, value: FormValue): FormValue {
  * The answered questions in the order they were asked, with their labels. Call
  * this only for input that has no issues.
  */
-export function formSnapshot(form: FormShape, input: FormAnswerInput): FormSnapshot {
+export interface FormUploadInfo {
+  name: string;
+  mimeType: string;
+  bytes: number;
+}
+
+export function formSnapshot(
+  form: FormShape,
+  input: FormAnswerInput,
+  /** What each attached upload is called, keyed by its id. */
+  uploads: ReadonlyMap<string, FormUploadInfo> = new Map(),
+): FormSnapshot {
   return form.sections.flatMap((section) => {
     const answered = input.answers[section.id] ?? [];
     const items = Array.from({ length: formItemCount(section, answered.length) }, (_unused, index) => {
@@ -316,6 +369,14 @@ export function formSnapshot(form: FormShape, input: FormAnswerInput): FormSnaps
                 type: field.type,
                 value: cleanValue(field, value!),
                 ...(field.type === "weight" ? { unit: field.unit } : {}),
+                ...(field.type === "file" && Array.isArray(value)
+                  ? {
+                      files: value.flatMap((id) => {
+                        const info = uploads.get(id);
+                        return info ? [{ id, ...info }] : [];
+                      }),
+                    }
+                  : {}),
               },
             ];
       });
@@ -400,9 +461,13 @@ export function formPets(sections: FormSnapshot): FormPet[] {
 }
 
 /** An answer as a person reads it. */
-export function formValueText(value: FormValue, type?: FormFieldType, unit?: "lb" | "kg"): string {
+export function formValueText(value: FormValue, type?: FormFieldType, unit?: "lb" | "kg", files?: { name: string }[]): string {
+  if (type === "file" && files?.length) return files.map((file) => file.name).join(", ");
   if (typeof value === "boolean") return value ? "Yes" : "No";
-  if (Array.isArray(value)) return value.join(", ");
+  if (Array.isArray(value)) {
+    if (type === "file") return value.length === 1 ? "1 file" : `${value.length} files`;
+    return value.join(", ");
+  }
   if (typeof value === "object")
     return [
       value.line1,

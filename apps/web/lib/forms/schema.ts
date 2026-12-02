@@ -37,6 +37,7 @@ export const FORM_FIELD_TYPES = [
   "yesno",
   "species",
   "sex",
+  "file",
 ] as const;
 export type FormFieldType = (typeof FORM_FIELD_TYPES)[number];
 
@@ -76,6 +77,17 @@ export function formFieldChoices(
 }
 
 export const FORM_MAX_ITEMS = 10;
+
+/** What an owner may attach. The server checks the bytes, not just the name. */
+export const FORM_UPLOAD_MIME_TYPES = ["application/pdf", "image/jpeg", "image/png", "image/webp"] as const;
+/** Stays under hosted request limits, like patient documents. */
+export const FORM_UPLOAD_MAX_BYTES = 4 * 1024 * 1024;
+export const FORM_UPLOADS_PER_FIELD = 5;
+export const FORM_UPLOAD_MAX_FILES = 10;
+const UPLOAD_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+export function isFormUploadId(value: string): boolean {
+  return UPLOAD_ID.test(value);
+}
 export const FORM_MAX_FIELDS = 150;
 
 export const FormFieldSchema = z
@@ -218,6 +230,17 @@ export const FormSchema = z
       .object({
         /** Empty: the practice name is shown. */
         clinicName: z.string().trim().max(120).default(""),
+        /**
+         * "clinic": the practice logo from Settings. "none": no logo. Otherwise
+         * a logo uploaded for this form, served from the practice's public
+         * branding files.
+         */
+        logo: z
+          .union([
+            z.enum(["clinic", "none"]),
+            z.string().regex(/^\/api\/files\/[0-9a-f-]{36}\/branding\/[0-9a-f-]{36}$/),
+          ])
+          .default("clinic"),
         accent: z
           .string()
           .regex(/^#[0-9a-fA-F]{6}$/)
@@ -361,6 +384,20 @@ export const FormAnswerSnapshotSchema = z
     value: FormValueSchema,
     /** The unit a weight was given in, as asked. */
     unit: z.enum(["lb", "kg"]).optional(),
+    /** For a file question: what each attached upload was called. */
+    files: z
+      .array(
+        z
+          .object({
+            id: z.string().uuid(),
+            name: z.string().max(255),
+            mimeType: z.string().max(128),
+            bytes: z.number().int().positive(),
+          })
+          .strict(),
+      )
+      .max(FORM_UPLOADS_PER_FIELD)
+      .optional(),
   })
   .strict();
 export type FormAnswerSnapshot = z.infer<typeof FormAnswerSnapshotSchema>;

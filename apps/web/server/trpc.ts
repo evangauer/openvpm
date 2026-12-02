@@ -572,7 +572,16 @@ export const protectedProcedure = t.procedure.use(
         });
 
         if (
-          (["patientNotes.create", "offline.saveSoapDraft", "offlineField.prepare", "offlineField.sync"].includes(path) ||
+          ([
+            "patientNotes.create",
+            "offline.saveSoapDraft",
+            "offlineField.prepare",
+            "offlineField.sync",
+            // Filing creates the client, patients, weights and documents
+            // together; a paper form saves its submission and claims its scan.
+            "forms.file",
+            "forms.savePaper",
+          ].includes(path) ||
             path.startsWith("labReports.")) &&
           !result.ok
         ) {

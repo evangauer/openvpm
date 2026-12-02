@@ -17,6 +17,7 @@ import { practices } from "./practices";
 import { users } from "./users";
 import { clients } from "./clients";
 import { appointments } from "./scheduling";
+import { files } from "./files";
 
 /**
  * Visit forms a practice builds and owners answer online without signing in
@@ -109,6 +110,7 @@ export const formSubmissions = pgTable(
     submittedAt: timestamp("submitted_at", { withTimezone: true }).notNull().defaultNow(),
   },
   (table) => ({
+    practiceIdUq: uniqueIndex("form_submissions_practice_id_uq").on(table.practiceId, table.id),
     requestUq: uniqueIndex("form_submissions_request_uq").on(table.practiceId, table.requestId),
     inboxIdx: index("form_submissions_inbox_idx").on(
       table.practiceId,
@@ -139,7 +141,10 @@ export const formSubmissions = pgTable(
       foreignColumns: [users.practiceId, users.id],
       name: "form_submissions_filer_tenant_fk",
     }),
-    sourceCheck: check("form_submissions_source_check", sql`${table.source} in ('link', 'booking')`),
+    sourceCheck: check(
+      "form_submissions_source_check",
+      sql`${table.source} in ('link', 'booking', 'paper')`,
+    ),
     statusCheck: check(
       "form_submissions_status_check",
       sql`${table.status} in ('new', 'filed', 'dismissed')`,
@@ -151,6 +156,73 @@ export const formSubmissions = pgTable(
     filedCheck: check(
       "form_submissions_filed_check",
       sql`${table.status} <> 'filed' or ${table.clientId} is not null`,
+    ),
+  }),
+);
+
+/**
+ * A file attached to a form: a document an owner uploaded with their answers,
+ * or the photo or scan of a filled-in paper form. It waits in private storage
+ * under `<practice>/form-uploads/` until staff file the submission, when it is
+ * copied into the patient's documents (`fileId`). An upload no submission
+ * claimed (`submissionId` null) is never shown to anyone.
+ */
+export const formUploads = pgTable(
+  "form_uploads",
+  {
+    ...baseColumns(),
+    practiceId: uuid("practice_id")
+      .notNull()
+      .references(() => practices.id),
+    formId: uuid("form_id")
+      .notNull()
+      .references(() => forms.id),
+    /** "owner": sent with a form. "paper": a scan staff added. */
+    source: varchar("source", { length: 16 }).notNull(),
+    storageKey: varchar("storage_key", { length: 512 }).notNull(),
+    fileName: varchar("file_name", { length: 255 }).notNull(),
+    mimeType: varchar("mime_type", { length: 128 }).notNull(),
+    bytes: integer("bytes").notNull(),
+    sha256: varchar("sha256", { length: 64 }).notNull(),
+    submissionId: uuid("submission_id").references(() => formSubmissions.id),
+    /** The patient document this upload became when its submission was filed. */
+    fileId: uuid("file_id").references(() => files.id),
+    /** Staff member who added a paper scan. */
+    createdBy: uuid("created_by").references(() => users.id),
+  },
+  (table) => ({
+    practiceIdUq: uniqueIndex("form_uploads_practice_id_uq").on(table.practiceId, table.id),
+    storageKeyUq: uniqueIndex("form_uploads_storage_key_uq").on(table.storageKey),
+    submissionIdx: index("form_uploads_submission_idx").on(table.practiceId, table.submissionId),
+    unclaimedIdx: index("form_uploads_unclaimed_idx")
+      .on(table.createdAt)
+      .where(sql`${table.submissionId} is null and ${table.deletedAt} is null`),
+    formTenantFk: foreignKey({
+      columns: [table.practiceId, table.formId],
+      foreignColumns: [forms.practiceId, forms.id],
+      name: "form_uploads_form_tenant_fk",
+    }),
+    submissionTenantFk: foreignKey({
+      columns: [table.practiceId, table.submissionId],
+      foreignColumns: [formSubmissions.practiceId, formSubmissions.id],
+      name: "form_uploads_submission_tenant_fk",
+    }),
+    fileTenantFk: foreignKey({
+      columns: [table.practiceId, table.fileId],
+      foreignColumns: [files.practiceId, files.id],
+      name: "form_uploads_file_tenant_fk",
+    }),
+    creatorTenantFk: foreignKey({
+      columns: [table.practiceId, table.createdBy],
+      foreignColumns: [users.practiceId, users.id],
+      name: "form_uploads_creator_tenant_fk",
+    }),
+    sourceCheck: check("form_uploads_source_check", sql`${table.source} in ('owner', 'paper')`),
+    bytesCheck: check("form_uploads_bytes_check", sql`${table.bytes} > 0`),
+    sha256FormatCheck: check("form_uploads_sha256_format_check", sql`${table.sha256} ~ '^[0-9a-f]{64}$'`),
+    storageKeyCheck: check(
+      "form_uploads_storage_key_check",
+      sql`${table.storageKey} = ${table.practiceId}::text || '/form-uploads/' || ${table.id}::text`,
     ),
   }),
 );

@@ -3,7 +3,7 @@
 import { useEffect, useMemo, useState } from "react";
 import Link from "next/link";
 import { useParams, useRouter } from "next/navigation";
-import { ArrowLeft } from "lucide-react";
+import { ArrowLeft, FileText, ScanLine } from "lucide-react";
 import { toast } from "sonner";
 import { trpc } from "@/lib/trpc";
 import { FORM_SPECIES_CHOICES, formValueText } from "@/lib/forms";
@@ -111,7 +111,9 @@ export default function SubmissionPage() {
             </Badge>
           </h1>
           <p className="text-sm text-muted-foreground">
-            {data.formName} · sent {new Date(data.submittedAt).toLocaleString()}
+            {data.formName} ·{" "}
+            {data.source === "paper" ? "paper copy added" : data.source === "booking" ? "sent with a booking request" : "sent"}{" "}
+            {new Date(data.submittedAt).toLocaleString()}
           </p>
           <p className="text-sm text-muted-foreground">
             Owner-reported answers. Check anything clinical before relying on it.
@@ -132,7 +134,7 @@ export default function SubmissionPage() {
                   {item.answers.map((answer) => (
                     <div key={answer.id} className="contents">
                       <dt className="text-muted-foreground">{answer.label}</dt>
-                      <dd className="whitespace-pre-line">{formValueText(answer.value, answer.type, answer.unit)}</dd>
+                      <dd className="whitespace-pre-line">{formValueText(answer.value, answer.type, answer.unit, answer.files)}</dd>
                     </div>
                   ))}
                 </dl>
@@ -143,6 +145,39 @@ export default function SubmissionPage() {
       </div>
 
       <aside className="space-y-4">
+        {data.attachments.length ? (
+          <section aria-labelledby="attachments-heading" className="space-y-2 rounded-xl border bg-card p-4">
+            <h2 id="attachments-heading" className="font-semibold">
+              Attachments
+            </h2>
+            <ul className="space-y-1">
+              {data.attachments.map((file) => {
+                const Icon = file.source === "paper" ? ScanLine : FileText;
+                return (
+                  <li key={file.id}>
+                    <a
+                      href={`/api/forms/uploads/${file.id}`}
+                      target="_blank"
+                      rel="noreferrer"
+                      className="flex items-center gap-2 rounded-md px-2 py-1.5 text-sm hover:bg-muted"
+                    >
+                      <Icon className="h-4 w-4 shrink-0 text-muted-foreground" aria-hidden="true" />
+                      <span className="min-w-0 flex-1 truncate">
+                        {file.source === "paper" ? "Paper copy" : file.name}
+                      </span>
+                      {file.fileId ? <span className="shrink-0 text-xs text-muted-foreground">On the chart</span> : null}
+                    </a>
+                  </li>
+                );
+              })}
+            </ul>
+            {data.status === "new" ? (
+              <p className="text-xs text-muted-foreground">
+                Filing adds these to the pet&apos;s documents.
+              </p>
+            ) : null}
+          </section>
+        ) : null}
         {data.status === "filed" ? (
           <div className="space-y-2 rounded-xl border bg-card p-4 text-sm">
             <p className="font-semibold">Filed</p>

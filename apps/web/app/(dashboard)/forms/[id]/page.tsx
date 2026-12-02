@@ -3,7 +3,7 @@
 import { useEffect, useState } from "react";
 import Link from "next/link";
 import { useParams, useRouter } from "next/navigation";
-import { ArrowLeft, Check, Copy, ExternalLink } from "lucide-react";
+import { ArrowLeft, Check, Copy, ExternalLink, Printer } from "lucide-react";
 import { QRCodeSVG } from "qrcode.react";
 import { toast } from "sonner";
 import { trpc } from "@/lib/trpc";
@@ -192,6 +192,14 @@ export default function FormBuilderPage() {
               {status === "published" ? "Save and update live form" : status === "paused" ? "Reopen" : "Publish"}
             </Button>
           ) : null}
+          {form.data.definition.use === "link" ? (
+            <Button asChild variant="outline">
+              <Link href={`/print/forms/${id}`} target="_blank">
+                <Printer className="mr-1 h-4 w-4" aria-hidden="true" />
+                Print
+              </Link>
+            </Button>
+          ) : null}
           <Button type="button" variant="ghost" className="text-destructive" onClick={() => setConfirmDelete(true)}>
             Delete
           </Button>
@@ -211,7 +219,12 @@ export default function FormBuilderPage() {
         </p>
       ) : null}
 
-      <FormBuilder definition={draft} onChange={setDraft} clinicName={branding.data?.name ?? "Your clinic"} />
+      <FormBuilder
+        definition={draft}
+        onChange={setDraft}
+        clinicName={branding.data?.name ?? "Your clinic"}
+        clinicLogoUrl={branding.data?.logoUrl ?? null}
+      />
 
       <ActionConfirmationDialog
         open={confirmDelete}

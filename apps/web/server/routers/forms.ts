@@ -5,6 +5,7 @@ import {
   bookingPages,
   clients,
   formSubmissions,
+  formUploads,
   forms,
   patientWeights,
   patients,
@@ -13,7 +14,11 @@ import {
 import type { Database } from "@openpims/db/client";
 import { createRouter, protectedProcedure, publicProcedure, requireRole } from "../trpc";
 import { rateLimit } from "@/lib/rate-limit";
-import { billingEnforced, hasHostedFullAccess } from "@/lib/billing/plans";
+import { readHostedAiAccess } from "@/lib/billing/ai-access";
+import { recordUsageEvent } from "@/lib/billing/usage";
+import { readUsageAvailability } from "@/lib/billing/usage-limits";
+import { AgentNotConfiguredError, isAgentConfigured } from "@/lib/agent/runner";
+import type { ModelUsage } from "@/lib/ai/model-usage";
 import { parseBookingPageConfig } from "@/lib/booking/page-config";
 import {
   FORM_SPECIES_CHOICES,
@@ -24,15 +29,21 @@ import {
   FormSnapshotSchema,
   STARTER_FORMS,
   formContact,
+  formAttachedUploads,
   formIssues,
   formPets,
   formSnapshot,
+  type FormAnswers,
+  type FormUploadInfo,
   publicForm,
   starterForm,
   type Form,
   type FormContact,
 } from "@/lib/forms";
 import { formSubmissionDigest, newFormLinkId, storedForm } from "@/lib/forms/server";
+import { livePublicForm } from "@/lib/forms/live";
+import { attachFormUploads, lockClaimableUploads, promoteFormUploads, readFormUpload } from "@/lib/forms/uploads";
+import { readPaperForm } from "@/lib/forms/paper";
 
 /** Building and publishing forms is a clinic setting, like the booking page. */
 const formBuilderProcedure = protectedProcedure.use(requireRole("admin"));
@@ -83,49 +94,6 @@ async function bookingPagesUsingForm(db: Database, practiceId: string, formId: s
   return pages.filter((page) => parseBookingPageConfig(page.config).intakeFormId === formId);
 }
 
-/**
- * A live public form and its practice, or 404 for anything else. Paused forms
- * resolve so their page can say the form is closed and how to reach the clinic.
- */
-async function livePublicForm(db: Database, linkId: string) {
-  const [row] = await db
-    .select({
-      form: forms,
-      practice: {
-        id: practices.id,
-        name: practices.name,
-        phone: practices.phone,
-        logoUrl: practices.logoUrl,
-        subscriptionTier: practices.subscriptionTier,
-        billingStatus: practices.billingStatus,
-        trialEndsAt: practices.trialEndsAt,
-      },
-    })
-    .from(forms)
-    .innerJoin(
-      practices,
-      and(eq(practices.id, forms.practiceId), isNull(practices.deletedAt), eq(practices.recoveryHold, false)),
-    )
-    .where(
-      and(
-        eq(forms.linkId, linkId),
-        eq(forms.use, "link"),
-        inArray(forms.status, ["published", "paused"]),
-        isNull(forms.deletedAt),
-      ),
-    )
-    .limit(1);
-  if (!row) throw formNotFound();
-  if (
-    billingEnforced() &&
-    !hasHostedFullAccess(row.practice.subscriptionTier, row.practice.billingStatus, row.practice.trialEndsAt)
-  )
-    throw formNotFound();
-  const definition = storedForm(row.form.definition);
-  if (!definition) throw formNotFound();
-  return { row: row.form, practice: row.practice, definition };
-}
-
 const definitionInput = z.unknown().transform((value, ctx) => {
   const parsed = FormSchema.safeParse(value);
   if (parsed.success) return parsed.data;
@@ -147,7 +115,7 @@ function summaryOf(row: typeof formSubmissions.$inferSelect) {
     id: row.id,
     formId: row.formId,
     formName: row.formName,
-    source: row.source as "link" | "booking",
+    source: row.source as "link" | "booking" | "paper",
     status: row.status as "new" | "filed" | "dismissed",
     contact: contact?.success ? (contact.data as FormContact) : null,
     clientId: row.clientId,
@@ -157,6 +125,15 @@ function summaryOf(row: typeof formSubmissions.$inferSelect) {
 }
 
 const digitsOf = (value: string) => value.replace(/\D/g, "").replace(/^1(?=\d{10}$)/, "");
+
+/** A custom logo must be one of this practice's own public branding files. */
+function assertOwnLogo(definition: Form, practiceId: string) {
+  const logo = definition.branding.logo;
+  if (logo !== "clinic" && logo !== "none" && !logo.startsWith(`/api/files/${practiceId}/branding/`))
+    throw new TRPCError({ code: "BAD_REQUEST", message: "Upload the logo again." });
+}
+
+const fileAgain = () => new TRPCError({ code: "BAD_REQUEST", message: "Attach the file again. It didn't finish uploading." });
 
 export const formsRouter = createRouter({
   // -------------------------------------------------------------------
@@ -226,13 +203,26 @@ export const formsRouter = createRouter({
     .mutation(async ({ ctx, input }) => {
       const template = starterForm(input.templateKey);
       if (!template) throw new TRPCError({ code: "NOT_FOUND", message: "Template not found." });
+      const [practice] = await ctx.db
+        .select({ settings: practices.settings })
+        .from(practices)
+        .where(eq(practices.id, ctx.practiceId))
+        .limit(1);
+      const brandColor = (practice?.settings as { brandColor?: unknown } | null)?.brandColor;
+      const definition = FormSchema.parse({
+        ...template.form,
+        branding: {
+          ...template.form.branding,
+          ...(typeof brandColor === "string" && /^#[0-9a-fA-F]{6}$/.test(brandColor) ? { accent: brandColor } : {}),
+        },
+      });
       const [created] = await ctx.db
         .insert(forms)
         .values({
           practiceId: ctx.practiceId,
           name: template.form.name,
           use: template.form.use,
-          definition: template.form,
+          definition,
           templateKey: template.key,
           createdBy: ctx.user.id,
         })
@@ -251,6 +241,7 @@ export const formsRouter = createRouter({
     )
     .mutation(async ({ ctx, input }) => {
       const row = await practiceFormRow(ctx.db, ctx.practiceId, input.id);
+      assertOwnLogo(input.definition, ctx.practiceId);
       if (row.revision !== input.revision)
         throw new TRPCError({
           code: "CONFLICT",
@@ -417,11 +408,30 @@ export const formsRouter = createRouter({
           .limit(1)
           .then(([client]) => (client ? { id: client.id, name: `${client.firstName} ${client.lastName}` } : null))
       : null;
+    const attachments = await ctx.db
+      .select({
+        id: formUploads.id,
+        name: formUploads.fileName,
+        mimeType: formUploads.mimeType,
+        bytes: formUploads.bytes,
+        source: formUploads.source,
+        fileId: formUploads.fileId,
+      })
+      .from(formUploads)
+      .where(
+        and(
+          eq(formUploads.practiceId, ctx.practiceId),
+          eq(formUploads.submissionId, row.id),
+          isNull(formUploads.deletedAt),
+        ),
+      )
+      .orderBy(formUploads.createdAt);
     return {
       ...summary,
       sections,
       pets,
       matches,
+      attachments,
       filedClient,
       filedAt: row.filedAt,
       dismissReason: row.dismissReason,
@@ -521,6 +531,7 @@ export const formsRouter = createRouter({
 
       const pets = formPets(sections);
       const patientIds: string[] = [];
+      const patientForPet = new Map<string, string>();
       const speciesValues = new Set<string>(FORM_SPECIES_CHOICES.map((choice) => choice.value));
       const sexValues = new Set<string>(FORM_SEX_CHOICES.map((choice) => choice.value));
       for (const choice of input.pets) {
@@ -567,13 +578,208 @@ export const formsRouter = createRouter({
             recordedBy: ctx.user.id,
           });
         patientIds.push(patientId);
+        patientForPet.set(`${pet.section}.${pet.item}`, patientId);
       }
+
+      // Attached files go on the chart: on the pet they were attached for,
+      // otherwise the first pet filed. With no pet filed they stay here.
+      const uploadPlace = new Map<string, string>();
+      for (const section of sections)
+        section.items.forEach((item, index) => {
+          for (const answer of item.answers)
+            for (const file of answer.files ?? []) uploadPlace.set(file.id, `${section.id}.${index}`);
+        });
+      const replications = await promoteFormUploads(ctx.db, {
+        practiceId: ctx.practiceId,
+        submissionId: row.id,
+        uploadedBy: ctx.user.id,
+        patientFor: (uploadId) => {
+          const place = uploadPlace.get(uploadId);
+          return (place && patientForPet.get(place)) || patientIds[0] || null;
+        },
+      }).catch((error: unknown) => {
+        throw new TRPCError({
+          code: "SERVICE_UNAVAILABLE",
+          message: error instanceof Error && error.name === "Error" ? "Files couldn't be saved. Try again." : (error as Error).message,
+        });
+      });
+      if (replications.length)
+        ctx.postCommitEffect?.(async () => {
+          for (const replicate of replications) await replicate().catch(() => false);
+        });
 
       await ctx.db
         .update(formSubmissions)
         .set({ status: "filed", clientId, patientIds, filedAt: new Date(), filedBy: ctx.user.id })
         .where(and(eq(formSubmissions.id, row.id), eq(formSubmissions.practiceId, ctx.practiceId)));
       return { clientId: clientId!, patientIds };
+    }),
+
+  /** How many submissions wait for review, for the sidebar. */
+  newCount: protectedProcedure.query(async ({ ctx }) => {
+    const role = ctx.session!.user.role;
+    if (role === "viewer") return 0;
+    const [row] = await ctx.db
+      .select({ count: sql<number>`count(*)::int` })
+      .from(formSubmissions)
+      .where(
+        and(
+          eq(formSubmissions.practiceId, ctx.session!.user.practiceId),
+          eq(formSubmissions.status, "new"),
+          isNull(formSubmissions.deletedAt),
+        ),
+      );
+    return row?.count ?? 0;
+  }),
+
+  /** Forms a client has sent that were filed to them, newest first, for their chart. */
+  clientSubmissions: protectedProcedure
+    .input(z.object({ clientId: z.string().uuid() }))
+    .query(async ({ ctx, input }) => {
+      const rows = await ctx.db
+        .select()
+        .from(formSubmissions)
+        .where(
+          and(
+            eq(formSubmissions.practiceId, ctx.session!.user.practiceId),
+            eq(formSubmissions.clientId, input.clientId),
+            eq(formSubmissions.status, "filed"),
+            isNull(formSubmissions.deletedAt),
+          ),
+        )
+        .orderBy(desc(formSubmissions.submittedAt))
+        .limit(50);
+      return rows.map(summaryOf);
+    }),
+
+  // -------------------------------------------------------------------
+  // Paper forms: a photo or scan of a filled-in copy, read into the form's
+  // questions for staff to check. The scan itself is added by
+  // POST /api/forms/paper and kept with the submission.
+  // -------------------------------------------------------------------
+
+  /** Link forms a paper copy can be read into. */
+  paperForms: submissionProcedure.query(async ({ ctx }) => ({
+    forms: await ctx.db
+      .select({ id: forms.id, name: forms.name })
+      .from(forms)
+      .where(and(eq(forms.practiceId, ctx.practiceId), eq(forms.use, "link"), isNull(forms.deletedAt)))
+      .orderBy(forms.name),
+    /** Whether AI can read the page; without it staff type the answers in. */
+    canRead: isAgentConfigured(),
+  })),
+
+  /** A scan, its form's questions, and the answers AI read from it (empty when AI is off). */
+  readPaper: submissionProcedure
+    .input(z.object({ uploadId: z.string().uuid(), read: z.boolean().default(true) }))
+    .mutation(async ({ ctx, input }) => {
+      const [upload] = await ctx.db
+        .select()
+        .from(formUploads)
+        .where(
+          and(
+            eq(formUploads.id, input.uploadId),
+            eq(formUploads.practiceId, ctx.practiceId),
+            eq(formUploads.source, "paper"),
+            isNull(formUploads.submissionId),
+            isNull(formUploads.deletedAt),
+          ),
+        )
+        .limit(1);
+      if (!upload) throw new TRPCError({ code: "NOT_FOUND", message: "That scan isn't waiting to be read." });
+      const formRow = await practiceFormRow(ctx.db, ctx.practiceId, upload.formId);
+      const definition = storedForm(formRow.definition);
+      if (!definition) throw new TRPCError({ code: "INTERNAL_SERVER_ERROR", message: "This form can't be read." });
+      const base = {
+        form: publicForm(definition, formRow.revision, formRow.linkId ?? "paper"),
+        scan: { id: upload.id, name: upload.fileName, mimeType: upload.mimeType },
+      };
+      if (!input.read || !isAgentConfigured()) return { ...base, answers: {} as FormAnswers, read: false };
+
+      const aiAccess = await readHostedAiAccess(ctx.db, ctx.practiceId);
+      if (!aiAccess?.allowed)
+        throw new TRPCError({ code: "FORBIDDEN", message: aiAccess?.message ?? "OpenVPM AI is not available." });
+      const availability = await readUsageAvailability(ctx.db, ctx.practiceId, "ai_action");
+      if (!availability.allowed) throw new TRPCError({ code: "FORBIDDEN", message: availability.message! });
+      const bytes = await readFormUpload(upload.storageKey);
+      if (!bytes) throw new TRPCError({ code: "SERVICE_UNAVAILABLE", message: "The scan isn't available right now. Try again." });
+      let model: ModelUsage | null = null;
+      let answers: FormAnswers;
+      try {
+        answers = await readPaperForm(
+          { form: definition, file: { bytes, mimeType: upload.mimeType } },
+          { onUsage: (usage) => (model = usage) },
+        );
+      } catch (error) {
+        if (error instanceof AgentNotConfiguredError) return { ...base, answers: {} as FormAnswers, read: false };
+        throw new TRPCError({
+          code: "INTERNAL_SERVER_ERROR",
+          message: "The page couldn't be read. Type the answers in, or try a clearer photo.",
+        });
+      }
+      // Reading a page is one AI action (no-op on self-host).
+      await recordUsageEvent(
+        ctx.db,
+        { practiceId: ctx.practiceId, feature: "agent", sourceKey: `form-paper:${upload.id}`, model },
+        { afterCommit: ctx.postCommitEffect },
+      );
+      return { ...base, answers, read: true };
+    }),
+
+  /** Save checked answers from a paper copy as a submission, with the scan attached. */
+  savePaper: submissionProcedure
+    .input(z.object({ uploadId: z.string().uuid(), answers: FormAnswersSchema }))
+    .mutation(async ({ ctx, input }) => {
+      const [upload] = await ctx.db
+        .select()
+        .from(formUploads)
+        .where(
+          and(
+            eq(formUploads.id, input.uploadId),
+            eq(formUploads.practiceId, ctx.practiceId),
+            eq(formUploads.source, "paper"),
+            isNull(formUploads.deletedAt),
+          ),
+        )
+        .for("update")
+        .limit(1);
+      if (!upload) throw new TRPCError({ code: "NOT_FOUND", message: "That scan isn't available." });
+      if (upload.submissionId) return { id: upload.submissionId };
+      const formRow = await practiceFormRow(ctx.db, ctx.practiceId, upload.formId);
+      const definition = storedForm(formRow.definition);
+      if (!definition) throw new TRPCError({ code: "INTERNAL_SERVER_ERROR", message: "This form can't be read." });
+      const issues = formIssues(definition, { answers: input.answers });
+      if (issues.length)
+        throw new TRPCError({ code: "BAD_REQUEST", message: issues[0]!.message, cause: { issues } });
+      const uploadIds = formAttachedUploads(definition, input.answers).map((item) => item.id);
+      const uploads = await lockClaimableUploads(ctx.db, {
+        practiceId: ctx.practiceId,
+        formId: formRow.id,
+        ids: [upload.id, ...uploadIds],
+      });
+      if (!uploads) throw fileAgain();
+      const sections = formSnapshot(definition, { answers: input.answers }, uploads);
+      const [created] = await ctx.db
+        .insert(formSubmissions)
+        .values({
+          practiceId: ctx.practiceId,
+          formId: formRow.id,
+          formName: definition.name,
+          formRevision: formRow.revision,
+          source: "paper",
+          // The scan is the request: saving it twice keeps one submission.
+          requestId: upload.id,
+          digest: formSubmissionDigest({ formId: formRow.id, revision: formRow.revision, answers: input.answers }),
+          contact: formContact(sections),
+          sections,
+        })
+        .returning({ id: formSubmissions.id });
+      await attachFormUploads(ctx.db, {
+        practiceId: ctx.practiceId,
+        submissionId: created!.id,
+        ids: [upload.id, ...uploadIds],
+      });
+      return { id: created!.id };
     }),
 
   dismiss: submissionProcedure
@@ -618,7 +824,9 @@ export const formsRouter = createRouter({
 
   publicForm: publicProcedure.input(z.object({ linkId: FormLinkId })).query(async ({ ctx, input }) => {
     await assertRateLimit(`forms-read:ip:${ctx.ip || "unknown"}`, PUBLIC_READ_IP_LIMIT);
-    const { row, practice, definition } = await livePublicForm(ctx.db, input.linkId);
+    const live = await livePublicForm(ctx.db, input.linkId);
+    if (!live) throw formNotFound();
+    const { row, practice, definition } = live;
     const form = publicForm(definition, row.revision, input.linkId);
     return {
       ...form,
@@ -627,7 +835,12 @@ export const formsRouter = createRouter({
         name: definition.branding.clinicName || practice.name,
         phone: definition.branding.phone || practice.phone || "",
         email: definition.branding.email,
-        logoUrl: practice.logoUrl,
+        logoUrl:
+          definition.branding.logo === "clinic"
+            ? practice.logoUrl
+            : definition.branding.logo === "none"
+              ? null
+              : definition.branding.logo,
       },
     };
   }),
@@ -648,7 +861,9 @@ export const formsRouter = createRouter({
       if (input.confirm.trim() || input.elapsedMs < MIN_FILL_MS) return { ok: true as const };
       await assertRateLimit(`forms-submit:ip:${ctx.ip || "unknown"}`, SUBMIT_IP_LIMIT);
       await assertRateLimit(`forms-submit:link:${input.linkId}`, SUBMIT_LINK_LIMIT);
-      const { row, definition } = await livePublicForm(ctx.db, input.linkId);
+      const live = await livePublicForm(ctx.db, input.linkId);
+      if (!live) throw formNotFound();
+      const { row, definition } = live;
       if (row.status !== "published")
         throw new TRPCError({ code: "PRECONDITION_FAILED", message: "This form is closed. Please contact the clinic." });
       if (row.revision !== input.revision)
@@ -663,8 +878,28 @@ export const formsRouter = createRouter({
           message: issues[0]!.message,
           cause: { issues },
         });
-      const sections = formSnapshot(definition, { answers: input.answers });
       const digest = formSubmissionDigest({ formId: row.id, revision: row.revision, answers: input.answers });
+      // Public procedures commit whatever ran before an error, so every check
+      // comes before the first write.
+      const sameSend = async () => {
+        const [existing] = await ctx.db
+          .select({ digest: formSubmissions.digest })
+          .from(formSubmissions)
+          .where(and(eq(formSubmissions.practiceId, row.practiceId), eq(formSubmissions.requestId, input.id)))
+          .limit(1);
+        if (!existing) return false;
+        if (existing.digest !== digest)
+          throw new TRPCError({
+            code: "CONFLICT",
+            message: "We already have your answers from a moment ago. Contact the clinic if something needs to change.",
+          });
+        return true;
+      };
+      if (await sameSend()) return { ok: true as const };
+      const uploadIds = formAttachedUploads(definition, input.answers).map((upload) => upload.id);
+      const uploads = await lockClaimableUploads(ctx.db, { practiceId: row.practiceId, formId: row.id, ids: uploadIds });
+      if (!uploads) throw fileAgain();
+      const sections = formSnapshot(definition, { answers: input.answers }, uploads);
       const inserted = await ctx.db
         .insert(formSubmissions)
         .values({
@@ -680,18 +915,10 @@ export const formsRouter = createRouter({
         })
         .onConflictDoNothing({ target: [formSubmissions.practiceId, formSubmissions.requestId] })
         .returning({ id: formSubmissions.id });
-      if (!inserted.length) {
-        const [existing] = await ctx.db
-          .select({ digest: formSubmissions.digest })
-          .from(formSubmissions)
-          .where(and(eq(formSubmissions.practiceId, row.practiceId), eq(formSubmissions.requestId, input.id)))
-          .limit(1);
-        if (existing?.digest !== digest)
-          throw new TRPCError({
-            code: "CONFLICT",
-            message: "We already have your answers from a moment ago. Contact the clinic if something needs to change.",
-          });
-      }
+      if (inserted.length)
+        await attachFormUploads(ctx.db, { practiceId: row.practiceId, submissionId: inserted[0]!.id, ids: uploadIds });
+      // A send that raced this one with the same id: its answers must match.
+      else await sameSend();
       return { ok: true as const };
     }),
 });

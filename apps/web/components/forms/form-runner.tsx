@@ -8,7 +8,13 @@ import {
   type FormItem,
   type PublicForm,
 } from "@/lib/forms";
-import { FormSectionFields, formErrorKey } from "./form-fields";
+import {
+  FormSectionFields,
+  FormUploadsProvider,
+  formErrorKey,
+  useFormUploads,
+  type FormUploadedFile,
+} from "./form-fields";
 
 /** CSS variables the form inputs read for the clinic's color. */
 export function formAccentStyle(accent: string): React.CSSProperties {
@@ -39,16 +45,30 @@ export function FormRunner({
   clinic,
   open = true,
   embedded = false,
+  upload = null,
+  initialAnswers,
+  submitLabel = "Send",
+  showHeader = true,
+  confirmOnSend = true,
   onSubmit,
 }: {
   form: PublicForm;
   clinic: FormRunnerClinic;
   open?: boolean;
   embedded?: boolean;
+  /** Sends one attached file; null where files can't be attached (a preview). */
+  upload?: ((file: File) => Promise<FormUploadedFile>) | null;
+  /** Answers to start from, such as those read from a paper copy. */
+  initialAnswers?: FormAnswers;
+  submitLabel?: string;
+  showHeader?: boolean;
+  /** Show the owner's thank-you once sent. Staff entry moves on instead. */
+  confirmOnSend?: boolean;
   onSubmit: (input: { id: string; answers: FormAnswers; elapsedMs: number; confirm: string }) => Promise<FormRunnerResult>;
 }) {
   const idPrefix = useId().replace(/:/g, "");
-  const [answers, setAnswers] = useState<FormAnswers>({});
+  const [answers, setAnswers] = useState<FormAnswers>(initialAnswers ?? {});
+  const uploads = useFormUploads(upload);
   const [errors, setErrors] = useState<Record<string, string>>({});
   const [message, setMessage] = useState<string | null>(null);
   const [sending, setSending] = useState(false);
@@ -101,6 +121,7 @@ export function FormRunner({
         elapsedMs: Date.now() - startedAt.current,
         confirm,
       });
+      if (result.ok && !confirmOnSend) return;
       if (result.ok) {
         setSent(true);
         window.scrollTo({ top: 0 });
@@ -112,7 +133,7 @@ export function FormRunner({
   }
 
   const accent = form.branding.accent;
-  const header = (
+  const header = !showHeader ? null : (
     <header className="space-y-3">
       <div className="flex items-center gap-3">
         {clinic.logoUrl ? (
@@ -170,6 +191,7 @@ export function FormRunner({
     );
 
   return (
+    <FormUploadsProvider value={uploads}>
     <div ref={rootRef} style={formAccentStyle(accent)}>
       <form onSubmit={submit} noValidate className="space-y-6">
         {header}
@@ -213,10 +235,11 @@ export function FormRunner({
           className="w-full rounded-lg px-4 py-3 text-base font-semibold text-white shadow-sm disabled:opacity-60 sm:w-auto"
           style={{ backgroundColor: accent }}
         >
-          {sending ? "Sending…" : "Send"}
+          {sending ? "Sending…" : submitLabel}
         </button>
       </form>
     </div>
+    </FormUploadsProvider>
   );
 }
 
