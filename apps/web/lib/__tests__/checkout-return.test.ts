@@ -18,6 +18,12 @@ describe("checkout return", () => {
     ).toEqual({ result: "success", from: "settings" });
   });
 
+  it("recognizes a return to the page a preview clinic started from", () => {
+    expect(
+      checkoutReturnFrom(new URLSearchParams("view=week&checkout=success&from=preview")),
+    ).toEqual({ result: "success", from: "preview" });
+  });
+
   it("recognizes a return to guided setup", () => {
     expect(
       checkoutReturnFrom(new URLSearchParams("setup=resume&checkout=success")),

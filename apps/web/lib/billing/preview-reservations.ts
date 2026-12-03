@@ -176,8 +176,10 @@ export async function verifyPreviewRecipient(
 
 // Commit before contacting a provider. An ambiguous outcome or a later rollback
 // must not release an allowance which may already have paid for external work.
-export async function reservePreviewAi(practiceId: string) {
+// Calls that share a `sourceKey` share one AI action: a Scribe recording's
+// transcription segments and its note draft count once, not once per segment.
+export async function reservePreviewAi(practiceId: string, sourceKey?: string) {
   await withTenant(db, practiceId, (tx) =>
-    reservePreview(tx, practiceId, "ai"),
+    reservePreview(tx, practiceId, "ai", 1, sourceKey),
   );
 }

@@ -297,8 +297,8 @@ describe("subscription checkout", () => {
     const returnTo = "/schedule?view=week";
     await caller.createCheckout({ returnTo });
     expect(mocks.createSubscriptionCheckoutSession).toHaveBeenCalledWith(expect.objectContaining({
-      successUrl: "https://app.example.com/schedule?view=week",
-      cancelUrl: "https://app.example.com/schedule?view=week",
+      successUrl: "https://app.example.com/schedule?view=week&checkout=success&from=preview",
+      cancelUrl: "https://app.example.com/schedule?view=week&checkout=cancelled&from=preview",
       trialPeriodDays: TRIAL_DAYS,
     }));
     await expect(caller.createCheckout({ returnTo: "//elsewhere.example/" })).rejects.toMatchObject({ code: "BAD_REQUEST" });

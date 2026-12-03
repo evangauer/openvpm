@@ -308,7 +308,10 @@ export const subscriptionRouter = createRouter({
       const returnUrl = (outcome: "success" | "cancelled") => {
         if (input.returnTo === "setup") return `${base}/?setup=resume&checkout=${outcome}`;
         if (input.returnTo === "settings") return `${base}/settings?tab=billing&checkout=${outcome}&plan=${input.billingCadence}`;
-        return `${base}${input.returnTo}`;
+        // The clinic returns to the page it started from, marked so the
+        // return is counted once and the page knows Checkout just ran.
+        const separator = input.returnTo.includes("?") ? "&" : "?";
+        return `${base}${input.returnTo}${separator}checkout=${outcome}&from=preview`;
       };
       const result = await createSubscriptionCheckoutSession({
         lineItems,

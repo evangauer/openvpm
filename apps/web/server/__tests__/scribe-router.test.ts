@@ -744,6 +744,17 @@ describe("scribe recording", () => {
     expect(mocks.transcribeScribeSegment).not.toHaveBeenCalled();
   });
 
+  it("counts one preview AI action for a whole recording, not one per part", async () => {
+    mocks.readHostedAiAccess.mockResolvedValue({ allowed: true, reason: "preview", message: null });
+    mocks.reservePreviewAi.mockClear();
+    await caller(createDb([OPTED_IN]).db).transcribeSegment({ audio: AUDIO, recordingKey: RECORDING_KEY }).catch(() => undefined);
+    await caller(createDb([OPTED_IN]).db).transcribeSegment({ audio: AUDIO, recordingKey: RECORDING_KEY }).catch(() => undefined);
+    const keys = mocks.reservePreviewAi.mock.calls.map((call) => (call as unknown[])[1]);
+    expect(keys).toHaveLength(2);
+    expect(keys[0]).toBe(`scribe:recording:${RECORDING_KEY}`);
+    expect(keys[1]).toBe(keys[0]);
+  });
+
   it("does not meter a part the provider failed to transcribe", async () => {
     mocks.transcribeScribeSegment.mockRejectedValueOnce(new Error("provider down"));
     const { db, insertValues } = createDb([OPTED_IN]);
