@@ -13,6 +13,7 @@ import {
 } from "react";
 import Link from "next/link";
 import { useSearchParams } from "next/navigation";
+import { signIn } from "next-auth/react";
 import {
   AnimatePresence,
   motion,
@@ -51,6 +52,7 @@ import { FUNNEL_EVENTS } from "@/lib/funnel-analytics";
 import { trackSignupFunnelEvent } from "@/lib/track-funnel-event";
 import { getFunnelVisitorId } from "@/lib/funnel-visitor";
 import { isSafeCheckoutRedirectUrl } from "@/lib/checkout-redirect";
+import { previewArmFor } from "@/lib/billing/preview";
 import {
   CLINIC_REGION_OPTIONS,
   type ClinicRegionCode,
@@ -269,8 +271,22 @@ function Columns({
   );
 }
 
+/**
+ * How this signup opens its clinic: card first (Stripe Checkout), a preview
+ * with no card (the preview-before-card arm), or a card-free trial.
+ */
+type GateMode = "card" | "preview" | "noCard";
+
 /** What the walkthrough is about to show, before it asks for anything. */
-function WelcomeText({ trialDays }: { trialDays: number }) {
+function WelcomeText({
+  trialDays,
+  mode,
+  previewDays,
+}: {
+  trialDays: number;
+  mode: GateMode;
+  previewDays: number;
+}) {
   const steps = [
     {
       title: "Make it yours",
@@ -280,10 +296,18 @@ function WelcomeText({ trialDays }: { trialDays: number }) {
       title: "Watch a day play out",
       detail: "A client books, gets a reminder, is seen, and pays.",
     },
-    {
-      title: "Start your free trial",
-      detail: `${trialDays} days free. Your clinic opens as soon as you start.`,
-    },
+    mode === "preview"
+      ? {
+          title: "Open your clinic",
+          detail: `Use it for ${previewDays} days with no card. Add one when you're ready for your ${trialDays}-day trial.`,
+        }
+      : {
+          title: "Start your free trial",
+          detail:
+            mode === "noCard"
+              ? `${trialDays} days free, no card needed. Your clinic opens right away.`
+              : `${trialDays} days free. Your clinic opens as soon as you start.`,
+        },
   ];
   return (
     <div>
@@ -362,11 +386,15 @@ function StoryScene({
 function GateScene({
   props,
   trialDays,
+  mode,
+  previewDays,
   onBack,
   children,
 }: {
   props: SceneProps;
   trialDays: number;
+  mode: GateMode;
+  previewDays: number;
   onBack: () => void;
   children: ReactNode;
 }) {
@@ -397,7 +425,11 @@ function GateScene({
                 {brandName(draft)} is ready for you.
               </h1>
               <p className="mt-3 text-[17px] leading-7 text-slate-600 [@media(max-height:720px)]:lg:mt-2 [@media(max-height:720px)]:lg:text-base">
-                Start your {trialDays}-day free trial and open it today.
+                {mode === "preview"
+                  ? `Open it now and use it for ${previewDays} days. No card needed yet.`
+                  : mode === "noCard"
+                    ? `Start your ${trialDays}-day free trial and open it today. No card needed.`
+                    : `Start your ${trialDays}-day free trial and open it today.`}
               </p>
             </div>
             {/* Stacked, what's included follows the form instead. */}
@@ -423,6 +455,10 @@ const NEXT_LABEL: Record<Exclude<BuildScene, "gate">, string> = {
   story: "Start my free trial",
 };
 
+function nextLabel(scene: Exclude<BuildScene, "gate">, mode: GateMode): string {
+  return scene === "story" && mode === "preview" ? "Open my clinic" : NEXT_LABEL[scene];
+}
+
 /**
  * "Build your clinic": a short walk through OpenVPM in the clinic's own name
  * and color, ending at the card gate. Nothing is created until the gate;
@@ -433,6 +469,9 @@ export function BuildFlow({
   monthlyPriceUsd,
   annualPriceUsd,
   clinicLookup = false,
+  cardRequired = true,
+  previewPercent = 0,
+  previewHours = 72,
 }: {
   trialDays: number;
   monthlyPriceUsd: number;
@@ -440,6 +479,12 @@ export function BuildFlow({
   annualPriceUsd: number | null;
   /** Whether clinic name suggestions are configured on this deployment. */
   clinicLookup?: boolean;
+  /** False when the hosted trial starts without a card. */
+  cardRequired?: boolean;
+  /** Share (0-100) of card-required signups that open a preview first. */
+  previewPercent?: number;
+  /** How long the preview lasts before the card is needed. */
+  previewHours?: number;
 }) {
   const searchParams = useSearchParams();
   const acquisition = useMemo(
@@ -460,6 +505,24 @@ export function BuildFlow({
   const enteredAt = useRef(Date.now());
   const scroller = useRef<HTMLDivElement>(null);
   const nextButton = useAnimationControls();
+
+  // Mirrors the server's preview-before-card assignment from the same funnel
+  // id, so the copy matches what registration will do. Registration handles
+  // either answer, so a mismatch can only affect wording, never the account.
+  const [gateMode, setGateMode] = useState<GateMode>(
+    cardRequired ? "card" : "noCard",
+  );
+  useEffect(() => {
+    if (!cardRequired || previewPercent <= 0) return;
+    const funnelId = acquisitionWithFunnelVisitorId(
+      acquisition,
+      getFunnelVisitorId(),
+    )?.funnelId;
+    if (previewArmFor(funnelId, previewPercent) === "preview") {
+      setGateMode("preview");
+    }
+  }, [acquisition, cardRequired, previewPercent]);
+  const previewDays = Math.max(1, Math.round(previewHours / 24));
 
   const index = BUILD_SCENES.indexOf(scene);
   const landingTracked = useRef(false);
@@ -607,7 +670,13 @@ export function BuildFlow({
   if (scene === "welcome") {
     content = (
       <Columns
-        text={<WelcomeText trialDays={trialDays} />}
+        text={
+          <WelcomeText
+            trialDays={trialDays}
+            mode={gateMode}
+            previewDays={previewDays}
+          />
+        }
         picture={{ stage: <WelcomeStage {...props} /> }}
       />
     );
@@ -632,8 +701,17 @@ export function BuildFlow({
     content = <StoryScene props={props} onFinished={nudge} />;
   } else {
     content = (
-      <GateScene props={props} trialDays={trialDays} onBack={() => go(index - 1)}>
+      <GateScene
+        props={props}
+        trialDays={trialDays}
+        mode={gateMode}
+        previewDays={previewDays}
+        onBack={() => go(index - 1)}
+      >
         <GateForm
+          mode={gateMode}
+          previewDays={previewDays}
+          experimentRunning={cardRequired && previewPercent > 0}
           draft={draft}
           update={update}
           savedEmail={savedEmail}
@@ -745,7 +823,7 @@ export function BuildFlow({
               className="inline-flex h-12 items-center gap-2 whitespace-nowrap rounded-xl px-6 text-base font-semibold text-white transition-[background] duration-500"
               style={{ background: "var(--b)" }}
             >
-              {NEXT_LABEL[scene]}
+              {nextLabel(scene, gateMode)}
               <ArrowRight className="h-[18px] w-[18px]" />
             </motion.button>
         </footer>
@@ -816,6 +894,9 @@ function PlanOption({
 }
 
 function GateForm({
+  mode,
+  previewDays,
+  experimentRunning,
   draft,
   update,
   savedEmail,
@@ -827,6 +908,10 @@ function GateForm({
   cadence,
   setCadence,
 }: {
+  mode: GateMode;
+  previewDays: number;
+  /** Whether the preview-before-card experiment assigns arms right now. */
+  experimentRunning: boolean;
   draft: BuildState;
   update: (patch: Partial<BuildState>) => void;
   /** The address this build is already saved under, if any. */
@@ -860,32 +945,64 @@ function GateForm({
       ),
     [trialDays],
   );
+  const previewEnds = useMemo(
+    () =>
+      new Date(Date.now() + previewDays * 24 * 60 * 60 * 1000).toLocaleDateString(
+        "en-US",
+        { month: "long", day: "numeric" },
+      ),
+    [previewDays],
+  );
   const then = annual
     ? `$${annualPriceUsd.toLocaleString("en-US")}/year`
     : `$${monthlyPriceUsd}/month`;
+  const arm = experimentRunning
+    ? mode === "preview"
+      ? "preview"
+      : "control"
+    : "unassigned";
 
   const register = trpc.auth.register.useMutation({
-    onSuccess: (data) => {
+    onSuccess: async (data) => {
       trackSignupFunnelEvent(FUNNEL_EVENTS.signupSucceeded, {
         model: draft.practiceType,
         step: "account",
+        arm,
       });
-      if (data.checkoutUrl && isSafeCheckoutRedirectUrl(data.checkoutUrl)) {
-        try {
-          // Hand the logo to the workspace, which uploads it after checkout.
-          if (draft.logo) {
-            window.localStorage.setItem(PENDING_LOGO_KEY, draft.logo);
-          }
-          window.localStorage.removeItem(STORAGE_KEY);
-          window.localStorage.removeItem(LOGO_KEY);
-          window.localStorage.removeItem(`${STORAGE_KEY}_email`);
-        } catch {
-          // The account exists either way.
+      if (data.checkoutUrl && !isSafeCheckoutRedirectUrl(data.checkoutUrl)) {
+        setError("Secure checkout is unavailable right now. Please try again.");
+        return;
+      }
+      try {
+        // Hand the logo to the workspace, which uploads it once the trial
+        // allows file uploads.
+        if (draft.logo) {
+          window.localStorage.setItem(PENDING_LOGO_KEY, draft.logo);
         }
+        window.localStorage.removeItem(STORAGE_KEY);
+        window.localStorage.removeItem(LOGO_KEY);
+        window.localStorage.removeItem(`${STORAGE_KEY}_email`);
+      } catch {
+        // The account exists either way.
+      }
+      // Sign in now, so the owner lands in the workspace instead of a login
+      // form: straight away for a preview or card-free trial, and on the way
+      // back from Stripe Checkout otherwise.
+      const signedIn = await signIn("credentials", {
+        email: email.trim().toLowerCase(),
+        password,
+        redirect: false,
+      })
+        .then((result) => result?.ok === true)
+        .catch(() => false);
+      if (data.checkoutUrl) {
+        // A failed sign-in only means Stripe returns the owner through login.
         window.location.href = data.checkoutUrl;
         return;
       }
-      setError("Secure checkout is unavailable right now. Please try again.");
+      // Full document navigation: a soft navigation could replay a cached
+      // signed-out redirect for a brand-new account.
+      window.location.assign(signedIn ? "/" : "/login");
     },
     onError: (err) => setError(err.message),
   });
@@ -932,10 +1049,12 @@ function GateForm({
       model: draft.practiceType,
       system: draft.currentSystem,
       services: build.services.length,
+      arm,
     });
     trackSignupFunnelEvent(FUNNEL_EVENTS.signupSubmitted, {
       model: draft.practiceType,
       step: "account",
+      arm,
     });
     register.mutate({
       email: email.trim().toLowerCase(),
@@ -1067,7 +1186,11 @@ function GateForm({
             />
             <span className="font-semibold text-slate-900">Today</span>
             <span className="w-full pl-[18px] text-slate-500 sm:w-auto sm:pl-0">
-              {trialDays}-day free trial starts
+              {mode === "preview"
+                ? "Your clinic opens, no card"
+                : mode === "noCard"
+                  ? `${trialDays}-day free trial starts, no card`
+                  : `${trialDays}-day free trial starts`}
             </span>
           </dt>
           <dd className="shrink-0 font-semibold tabular-nums text-slate-900">
@@ -1081,13 +1204,19 @@ function GateForm({
               aria-hidden="true"
             />
             <span className="whitespace-nowrap font-medium text-slate-700">
-              {trialEnds}
+              {mode === "preview" ? previewEnds : trialEnds}
             </span>
             <span className="w-full pl-[18px] text-slate-500 sm:w-auto sm:pl-0">
-              unless you cancel first
+              {mode === "preview"
+                ? `add a card for your ${trialDays}-day free trial`
+                : mode === "noCard"
+                  ? "add a card to keep going"
+                  : "unless you cancel first"}
             </span>
           </dt>
-          <dd className="shrink-0 tabular-nums text-slate-600">{then}</dd>
+          <dd className="shrink-0 tabular-nums text-slate-600">
+            {mode === "preview" ? "$0.00" : then}
+          </dd>
         </div>
       </dl>
 
@@ -1100,27 +1229,59 @@ function GateForm({
         {register.isPending ? (
           <>
             <Loader2 className="h-4 w-4 animate-spin" />
-            Opening secure checkout
+            {mode === "card" ? "Opening secure checkout" : "Opening your clinic"}
           </>
         ) : (
           <>
-            Start free trial
+            {mode === "preview" ? "Open my clinic" : "Start free trial"}
             <ArrowRight className="h-4 w-4" />
           </>
         )}
       </button>
       <p className="mt-3 flex items-center gap-1.5 text-[13px] text-slate-600">
-        <Lock className="h-3.5 w-3.5 shrink-0" />
-        Card details are collected securely by Stripe.
+        {mode === "card" ? (
+          <>
+            <Lock className="h-3.5 w-3.5 shrink-0" />
+            Card details are collected securely by Stripe.
+          </>
+        ) : (
+          <>
+            <Check className="h-3.5 w-3.5 shrink-0" />
+            {mode === "preview"
+              ? `No card needed for ${previewDays} days.`
+              : "No card needed to start."}
+          </>
+        )}
       </p>
       <p className="mt-2 text-[11px] leading-[17px] text-slate-400">
-        After your {trialDays}-day trial, {then.replace("/", " USD/")} per
-        active location, plus applicable taxes. Usage overages are billed monthly.{" "}
-        <a href="https://openvpm.com/pricing" className="underline" target="_blank" rel="noreferrer">
-          View allowances and overage rates
-        </a>. Billing starts automatically.
-        Cancel in Settings → Plan &amp; Billing before the trial ends to avoid a
-        subscription charge. By continuing you agree to the{" "}
+        {mode === "preview" ? (
+          <>
+            Your clinic opens for {previewDays} days without a card. Email and
+            texts to clients, the AI assistant, and card payments start with
+            your {trialDays}-day free trial. After the trial,{" "}
+            {then.replace("/", " USD/")} per active location, plus applicable
+            taxes.{" "}
+          </>
+        ) : mode === "noCard" ? (
+          <>
+            Your {trialDays}-day trial starts without a card. To keep using
+            OpenVPM after it, add a card in Settings → Plan &amp; Billing:{" "}
+            {then.replace("/", " USD/")} per active location, plus applicable
+            taxes.{" "}
+          </>
+        ) : (
+          <>
+            After your {trialDays}-day trial, {then.replace("/", " USD/")} per
+            active location, plus applicable taxes. Usage overages are billed
+            monthly.{" "}
+            <a href="https://openvpm.com/pricing" className="underline" target="_blank" rel="noreferrer">
+              View allowances and overage rates
+            </a>. Billing starts automatically.
+            Cancel in Settings → Plan &amp; Billing before the trial ends to
+            avoid a subscription charge.{" "}
+          </>
+        )}
+        By continuing you agree to the{" "}
         <Link href="/legal/terms" className="underline">
           Terms of Service
         </Link>{" "}

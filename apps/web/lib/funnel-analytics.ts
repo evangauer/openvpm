@@ -35,7 +35,19 @@ export const FUNNEL_EVENTS = {
   buildSceneCompleted: "build_scene_completed",
   buildChapterViewed: "build_chapter_viewed",
   buildGateSubmitted: "build_gate_submitted",
+  // After signup: the steps between account creation and a booked visit.
+  checkoutReturned: "checkout_returned",
+  workspaceOpened: "workspace_opened",
+  firstVisitStepCompleted: "first_visit_step_completed",
+  importCommitted: "import_committed",
+  migrationReviewRequested: "migration_review_requested",
 } as const;
+
+/** Signup arms of the preview-before-card experiment, as reported in events. */
+export type SignupArm = "preview" | "control" | "unassigned";
+
+/** Guided first clinic day: one owner, one pet, one booked visit. */
+export type FirstVisitStep = "client" | "patient" | "appointment";
 
 export type FunnelEventName =
   (typeof FUNNEL_EVENTS)[keyof typeof FUNNEL_EVENTS];

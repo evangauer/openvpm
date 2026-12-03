@@ -289,11 +289,12 @@ export const authRouter = createRouter({
       // adds a card to convert. Access gating keys off the practice's trial
       // columns (see hasHostedFullAccess), independent of any Stripe object.
       const noCardTrial = hostedBilling && noCardTrialEnabled();
-      // Preview before card (A/B): some card-required signups shape their
-      // workspace on sample data first and add the card to start the trial.
-      // The builder already showed the product, so it always gates on the card.
+      // Preview before card (A/B): some card-required signups open their
+      // workspace first and add the card to start the trial. Builder signups
+      // take part too: a walkthrough is not the same as using the product,
+      // and most clinics that stop at Checkout never see their workspace.
       const previewSharePercent =
-        hostedBilling && !noCardTrial && !input.build ? previewPercent() : 0;
+        hostedBilling && !noCardTrial ? previewPercent() : 0;
       const previewArm =
         previewSharePercent > 0
           ? previewArmFor(input.acquisition?.funnelId, previewSharePercent)
@@ -465,11 +466,14 @@ export const authRouter = createRouter({
           // or untracked sample rows. Seed and persist provenance inside the
           // same transaction as the practice, location, and owner.
           try {
-            await seedPractice(tx as unknown as Database, {
+            const preferredTypeIds = await seedPractice(tx as unknown as Database, {
               practiceId: createdPractice.id,
               locationId: createdLocation.id,
+              clinicModel: input.build?.practiceType ?? input.onboardingDraft?.clinicModel,
+              chosenServices: input.build?.services,
             });
             if (input.build) {
+              (practiceSettings.buildFlow as Record<string, unknown>).preferredTypeIds = preferredTypeIds;
               await applyBuildServices(
                 tx as unknown as Database,
                 createdPractice.id,
@@ -520,8 +524,12 @@ export const authRouter = createRouter({
                 ...(billingAccount === "openvpm" ? { billingAccount } : {}),
                 billingCadence,
                 source: "signup",
-                successUrl: `${base}/login?checkout=success`,
-                cancelUrl: `${base}/login?checkout=cancelled`,
+                // The signup form signs the owner in before Checkout, so
+                // both returns land inside the app: the billing page waits
+                // for Stripe to confirm the trial, then opens the workspace.
+                // Signed-out browsers pass through login to the same page.
+                successUrl: `${base}/settings?tab=billing&checkout=success&from=signup`,
+                cancelUrl: `${base}/settings?tab=billing&checkout=cancelled&from=signup`,
               });
               const checkoutUrl = checkout?.url;
               createdCheckoutUrl = isSafeCheckoutRedirectUrl(checkoutUrl)

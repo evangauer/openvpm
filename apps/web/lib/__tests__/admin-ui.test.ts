@@ -34,7 +34,9 @@ describe("admin UI", () => {
     );
     expect(source).toContain("Trial funnel (30 days)");
     expect(source).toContain("{funnel.totals.signups}");
-    expect(source).toContain("{funnel.totals.setupStarted}");
+    expect(source).toContain("{funnel.totals.reachedWorkspace}");
+    expect(source).toContain("Reached workspace");
+    expect(source).toContain("funnel.signupArms.preview.activated");
     expect(source).toContain("{funnel.totals.setupCompleted}");
     expect(source).toContain("{funnel.totals.activated}");
     expect(source).toContain("First visit done");
@@ -47,7 +49,7 @@ describe("admin UI", () => {
       "formatPct(funnel.totals.firstVisitCompletionRate)",
     );
     expect(source).toContain("formatPct(funnel.totals.paymentMethodRate)");
-    expect(source).toContain("formatPct(funnel.totals.setupStartRate)");
+    expect(source).toContain("formatPct(funnel.totals.reachedWorkspaceRate)");
     expect(source).toContain("formatPct(funnel.totals.setupCompletionRate)");
     expect(source).toContain("formatPct(funnel.totals.positivePaymentRate)");
     expect(compactSource).toContain("Activated = added a");

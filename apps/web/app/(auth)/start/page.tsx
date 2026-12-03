@@ -7,8 +7,10 @@ import {
   cloudCheckoutPriceIds,
   CLOUD_LOCATION_UNIT_PRICE_ANNUAL_USD,
   CLOUD_LOCATION_UNIT_PRICE_MONTHLY_USD,
+  noCardTrialEnabled,
   TRIAL_DAYS,
 } from "@/lib/billing/plans";
+import { PREVIEW_HOURS, previewPercent } from "@/lib/billing/preview";
 import { clinicLookupEnabled } from "@/lib/build/clinic-lookup";
 import { newSubscriptionBillingAccount } from "@/lib/billing/stripe-accounts";
 
@@ -41,6 +43,9 @@ export default function StartPage() {
           annualAvailable ? CLOUD_LOCATION_UNIT_PRICE_ANNUAL_USD : null
         }
         clinicLookup={clinicLookupEnabled()}
+        cardRequired={!noCardTrialEnabled()}
+        previewPercent={noCardTrialEnabled() ? 0 : previewPercent()}
+        previewHours={PREVIEW_HOURS}
       />
     </Suspense>
   );

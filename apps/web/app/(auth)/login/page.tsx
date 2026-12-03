@@ -14,8 +14,21 @@ import { DemoLogin } from "@/components/demo/demo-login";
 import { isValidEmail } from "@/lib/utils";
 import { safeAuthNextPath } from "@/lib/auth-redirect";
 import { loginErrorMessage } from "@/lib/login-error-message";
+import { checkoutReturnFrom } from "@/lib/checkout-return";
 
 const DEMO_MODE = process.env.NEXT_PUBLIC_DEMO_MODE?.trim() === "true";
+
+function checkoutResultInNext(next: string | null): string | null {
+  if (!next?.startsWith("/")) return null;
+  try {
+    return (
+      checkoutReturnFrom(new URL(next, "https://app.openvpm.invalid").searchParams)
+        ?.result ?? null
+    );
+  } catch {
+    return null;
+  }
+}
 
 export default function LoginPage() {
   return (
@@ -34,7 +47,10 @@ export default function LoginPage() {
 function PracticeLogin() {
   const router = useRouter();
   const searchParams = useSearchParams();
-  const checkoutState = searchParams.get("checkout");
+  // Stripe returns signups to /post-login; a signed-out browser arrives here
+  // with that return inside `next`.
+  const checkoutState =
+    searchParams.get("checkout") ?? checkoutResultInNext(searchParams.get("next"));
   const nextPath = safeAuthNextPath(
     searchParams.get("next"),
     checkoutState === "cancelled" ? "/settings?tab=billing" : "/post-login",

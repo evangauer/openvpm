@@ -600,6 +600,15 @@ interface PracticeSettings {
     jurisdictionCountry?: string;
     jurisdictionSelectedAt?: string;
     jurisdictionSource?: "registration" | "onboarding" | "settings";
+    /**
+     * First time an admin used the workspace with trial, subscription, or
+     * preview access. Registration alone never sets it, so it separates
+     * clinics that got in from clinics that stopped at the card.
+     */
+    workspaceOpenedAt?: string;
+  };
+  growthExperiments?: {
+    previewBeforeCard?: { arm?: string; assignedAt?: string };
   };
   accountDeletionRequest?: {
     status: "requested";
@@ -1903,6 +1912,43 @@ export const settingsRouter = createRouter({
       }
       return { ok: true };
     }),
+
+  /**
+   * Record the first time this clinic's workspace opened for an admin with
+   * access. Hosted clinics without a trial, subscription, or preview are
+   * read-only, and the tRPC access gate refuses this mutation for them, so
+   * the marker is proof the clinic got past the card. Idempotent: only the
+   * first open writes, and only that call reports `firstOpen`.
+   */
+  markWorkspaceOpened: adminProcedure.mutation(async ({ ctx }) => {
+    const [updated] = await ctx.db
+      .update(practices)
+      .set({
+        settings: onboardingStateMergePatch({
+          workspaceOpenedAt: new Date().toISOString(),
+        }),
+      })
+      .where(
+        and(
+          activePracticeWhere(ctx.practiceId),
+          sql`nullif(${practices.settings} -> 'onboardingState' ->> 'workspaceOpenedAt', '') is null`,
+        ),
+      )
+      .returning({ settings: practices.settings });
+    if (!updated) {
+      return { firstOpen: false as const };
+    }
+    const settings = (updated.settings ?? {}) as PracticeSettings;
+    const arm = settings.growthExperiments?.previewBeforeCard?.arm;
+    return {
+      firstOpen: true as const,
+      arm:
+        arm === "preview" || arm === "control"
+          ? arm
+          : ("unassigned" as const),
+      model: settings.onboardingState?.clinicModel ?? null,
+    };
+  }),
 
   /**
    * Let a stalled clinic ask for hands-on setup without leaving the product.

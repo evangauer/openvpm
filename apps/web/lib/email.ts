@@ -826,7 +826,7 @@ export async function sendSetupRecoveryEmail(data: {
     stepTitle: data.stepTitle,
     nextAction: data.nextAction,
     attemptNumber: data.attemptNumber,
-    resumeUrl: data.resumeUrl ?? `${brand.appUrl}/?setup=resume`,
+    resumeUrl: new URL(data.resumeUrl ?? "/?setup=resume", brand.appUrl).href,
     unsubscribeUrl: preferenceLinks.preferencesUrl,
   });
   return sendEmail({
