@@ -16,6 +16,9 @@ import {
   communications,
   products,
 } from "@openpims/db";
+import type { BuildService } from "@/lib/build/catalog";
+import type { ClinicModel } from "@/lib/onboarding/clinic-profile";
+import { listActiveAppointmentLocations } from "@/lib/scheduling/location";
 import { centsToMoney, moneyToCents } from "@/lib/billing/invoice-balance";
 import { calculateInvoiceTaxTotals } from "@/lib/billing/invoice-tax";
 import { finalizedSoapInsertValues } from "@/lib/records/soap-lifecycle";
@@ -31,7 +34,7 @@ export interface DefaultAppointmentType {
   durationMinutes: number;
   color: string;
   requiresDoctor: 0 | 1;
-  defaultRoomType: "exam" | "surgery" | "treatment" | "boarding";
+  defaultRoomType: "exam" | "surgery" | "treatment" | "boarding" | null;
 }
 
 export const DEFAULT_APPOINTMENT_TYPES: DefaultAppointmentType[] = [
@@ -77,33 +80,87 @@ export const DEFAULT_SERVICES: DefaultService[] = [
   { name: "Heartworm Test", category: "Diagnostics", defaultPrice: "45.00", taxable: false },
 ];
 
+const visitDurations = new Map<string, number>([
+  ["rabies vaccine", 15],
+  ["microchip", 15],
+  ["follow-up visit", 15],
+  ["spay / neuter", 120],
+  ["in-home euthanasia", 60],
+  ["house-call exam", 45],
+  ["farm call", 45],
+  ["lameness exam", 60],
+  ["dental float", 60],
+  ["herd health visit", 60],
+  ["consultation", 60],
+  ["rehab session", 45],
+]);
+
+function selectedVisitTypes(chosen: readonly BuildService[]): DefaultAppointmentType[] {
+  const visits = new Map<string, DefaultAppointmentType>();
+  for (const service of chosen) {
+    const name = service.name.trim();
+    const key = name.toLowerCase();
+    if (!name || key === "trip fee" || visits.has(key)) continue;
+    const starter = DEFAULT_APPOINTMENT_TYPES.find((type) => type.name.toLowerCase() === key);
+    visits.set(key, {
+      name,
+      durationMinutes: starter?.durationMinutes ?? visitDurations.get(key) ?? 30,
+      color: starter?.color ?? "#0d9488",
+      requiresDoctor: starter?.requiresDoctor ?? 1,
+      defaultRoomType: starter?.defaultRoomType ?? (key === "spay / neuter" ? "surgery" : "exam"),
+    });
+  }
+  return [...visits.values()];
+}
+
 /**
- * Insert the default catalog for a freshly created practice. Idempotency is the
- * caller's responsibility (only call once, at registration).
+ * Insert the starter catalog once during registration. Return the selected
+ * visit type IDs so the schedule can list the clinic's own choices first.
  */
 export async function seedPractice(
   db: Database,
-  opts: { practiceId: string; locationId: string }
-): Promise<void> {
-  await db.insert(appointmentTypes).values(
-    DEFAULT_APPOINTMENT_TYPES.map((t) => ({
+  opts: {
+    practiceId: string;
+    locationId: string;
+    clinicModel?: ClinicModel;
+    chosenServices?: readonly BuildService[];
+  }
+): Promise<string[]> {
+  const model = opts.clinicModel;
+  const fieldPractice = model === "mobile" || model === "equine";
+  const selected = selectedVisitTypes(opts.chosenServices ?? []);
+  const selectedNames = new Set(selected.map((type) => type.name.toLowerCase()));
+  const types = [...selected];
+  if (fieldPractice && !types.length) {
+    types.push({
+      name: model === "mobile" ? "House-Call Exam" : "Farm Call",
+      durationMinutes: 45,
+      color: "#0d9488",
+      requiresDoctor: 1,
+      defaultRoomType: null,
+    });
+  } else if (!fieldPractice) {
+    types.push(...DEFAULT_APPOINTMENT_TYPES.filter(
+      (type) => !selectedNames.has(type.name.toLowerCase()),
+    ));
+  }
+  const inserted = await db.insert(appointmentTypes).values(
+    types.map((type) => ({
+      ...type,
       practiceId: opts.practiceId,
-      name: t.name,
-      durationMinutes: t.durationMinutes,
-      color: t.color,
-      requiresDoctor: t.requiresDoctor,
-      defaultRoomType: t.defaultRoomType,
+      defaultRoomType: fieldPractice ? null : type.defaultRoomType,
     }))
-  );
+  ).returning({ id: appointmentTypes.id, name: appointmentTypes.name });
 
-  await db.insert(rooms).values(
-    DEFAULT_ROOMS.map((r) => ({
-      practiceId: opts.practiceId,
-      locationId: opts.locationId,
-      name: r.name,
-      type: r.type,
-    }))
-  );
+  if (!fieldPractice) {
+    await db.insert(rooms).values(
+      DEFAULT_ROOMS.map((room) => ({
+        ...room,
+        practiceId: opts.practiceId,
+        locationId: opts.locationId,
+      }))
+    );
+  }
 
   await db.insert(services).values(
     DEFAULT_SERVICES.map((s) => ({
@@ -114,6 +171,9 @@ export async function seedPractice(
       taxable: s.taxable,
     }))
   );
+  return inserted
+    .filter((type) => selectedNames.has(type.name.toLowerCase()))
+    .map((type) => type.id);
 }
 
 export interface DemoDataIds {
@@ -163,10 +223,17 @@ export async function seedDemoData(
     .select({ id: appointmentTypes.id, name: appointmentTypes.name })
     .from(appointmentTypes)
     .where(eq(appointmentTypes.practiceId, opts.practiceId));
+  const [location] = await listActiveAppointmentLocations(db, opts.practiceId);
+  if (!location) throw new Error("Demo data requires an active clinic location.");
+  const locationId = location.id;
   const seededRooms = await db
-    .select({ id: rooms.id, locationId: rooms.locationId })
+    .select({ id: rooms.id })
     .from(rooms)
-    .where(eq(rooms.practiceId, opts.practiceId));
+    .where(and(
+      eq(rooms.practiceId, opts.practiceId),
+      eq(rooms.locationId, locationId),
+      isNull(rooms.deletedAt),
+    ));
   const seededServices = await db
     .select({
       id: services.id,
@@ -191,17 +258,13 @@ export async function seedDemoData(
 
   const typeByName = (name: string) =>
     seededTypes.find((t) => t.name === name)?.id ?? null;
-  const wellnessTypeId = typeByName("Wellness Exam");
-  const vaccineTypeId = typeByName("Vaccination");
-  const sickTypeId = typeByName("Sick Visit");
+  const wellnessTypeId = typeByName("Wellness Exam") ?? typeByName("House-Call Exam") ?? typeByName("Farm Call");
+  const vaccineTypeId = typeByName("Vaccination") ?? typeByName("Rabies Vaccine");
+  const sickTypeId = typeByName("Sick Visit") ?? typeByName("Sick / Problem Exam");
   const recheckTypeId = typeByName("Recheck / Follow-up");
   const doctorId = owner?.id ?? null;
   const room1 = seededRooms[0]?.id ?? null;
   const room2 = seededRooms[1]?.id ?? room1;
-  const locationId = seededRooms[0]?.locationId;
-  if (!locationId) {
-    throw new Error("Demo data requires a location-bound starter room.");
-  }
 
   // Build a day of appointments inside business hours (clinic local time),
   // plus one in the future. Hours render 8-18 on the Schedule. The shape
