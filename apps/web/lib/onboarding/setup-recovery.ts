@@ -1,3 +1,5 @@
+import { hasPreviewAccess } from "@/lib/billing/preview";
+
 const HOUR_MS = 60 * 60 * 1000;
 
 export const SETUP_RECOVERY_VERSION = "v1";
@@ -22,7 +24,6 @@ type OnboardingSettings = {
 };
 
 export interface SetupRecoveryState {
-  completed: boolean;
   selfHost: boolean;
   helpRequested: boolean;
   stage: SetupRecoveryStage;
@@ -72,15 +73,18 @@ export function setupRecoveryState(
     ? new Date(0)
     : createdAt;
 
+  const completedAt = validDate(settings.onboardingCompletedAt);
+  const journeyProgressAt =
+    validDate(state?.journeyLastProgressAt) ??
+    validDate(state?.onboardingIntentSelectedAt) ??
+    safeCreatedAt;
+
   return {
-    completed: validDate(settings.onboardingCompletedAt) != null,
     selfHost: state?.onboardingIntent === "self_host",
     helpRequested: validDate(state?.setupHelpRequestedAt) != null,
-    stage: stageFromStep(state?.journeyStepId),
+    stage: completedAt ? "first_day" : stageFromStep(state?.journeyStepId),
     lastProgressAt:
-      validDate(state?.journeyLastProgressAt) ??
-      validDate(state?.onboardingIntentSelectedAt) ??
-      safeCreatedAt,
+      completedAt && completedAt > journeyProgressAt ? completedAt : journeyProgressAt,
   };
 }
 
@@ -102,9 +106,9 @@ export function setupRecoveryCopy(
       };
     case "first_day":
       return {
-        stepTitle: "your first clinic day",
+        stepTitle: "your first booked visit",
         nextAction:
-          "Finish the handoff, then add one real client and appointment. Branding, texting, team invites, and billing can wait.",
+          "Add one real client and their patient, then book their first visit on your schedule.",
       };
     case "start":
       return {
@@ -119,33 +123,29 @@ export function setupRecoveryAttempt(input: {
   now: Date;
   billingStatus: string;
   trialEndsAt: Date | string | null;
+  previewEndsAt: Date | string | null;
+  stripeSubscriptionId: string | null;
+  recipientVerified: boolean;
   activated: boolean;
   state: SetupRecoveryState;
   existingEmailCount: number;
   lastEmailAt: Date | string | null;
 }): SetupRecoveryAttempt | null {
-  if (
-    input.billingStatus !== "trialing" ||
-    input.activated ||
-    input.state.completed ||
-    input.state.selfHost ||
-    input.state.helpRequested
-  ) {
+  if (input.activated || input.state.selfHost || input.state.helpRequested) {
     return null;
   }
 
-  const trialEndsAt = input.trialEndsAt ? new Date(input.trialEndsAt) : null;
-  if (
-    !trialEndsAt ||
-    Number.isNaN(trialEndsAt.getTime()) ||
-    trialEndsAt.getTime() - input.now.getTime() <
-      SETUP_RECOVERY_MINIMUM_TRIAL_HOURS * HOUR_MS
-  ) {
-    return null;
-  }
+  const trialEligible =
+    input.billingStatus === "trialing" &&
+    input.trialEndsAt !== null &&
+    new Date(input.trialEndsAt).getTime() >
+      input.now.getTime() + SETUP_RECOVERY_MINIMUM_TRIAL_HOURS * HOUR_MS;
+  if (!trialEligible && !hasPreviewAccess(input, input.now)) return null;
 
   const count = Math.max(0, Math.floor(input.existingEmailCount));
-  if (count >= SETUP_RECOVERY_MAX_EMAILS) return null;
+  if (count >= SETUP_RECOVERY_MAX_EMAILS || (count > 0 && !input.recipientVerified)) {
+    return null;
+  }
 
   const stalledFor = input.now.getTime() - input.state.lastProgressAt.getTime();
   if (count === 0) {

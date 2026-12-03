@@ -26,10 +26,13 @@ interface CandidateRow {
   practiceName: string;
   billingStatus: string;
   trialEndsAt: Date | string | null;
+  previewEndsAt: Date | string | null;
+  stripeSubscriptionId: string | null;
+  recipientVerified: boolean;
+  activated: boolean;
   createdAt: Date | string;
   settings: unknown;
   adminEmail: string;
-  activated: boolean;
   existingEmailCount: number | string;
   lastEmailAt: Date | string | null;
 }
@@ -40,32 +43,33 @@ function rowsFromExecute<T>(result: unknown): T[] {
   return Array.isArray(rows) ? (rows as T[]) : [];
 }
 
-async function setupRecoveryCandidates(): Promise<CandidateRow[]> {
-  const result = await withSystem(db, (tx) =>
-    tx.execute(sql`
+async function setupRecoveryCandidates(
+  tx: Database,
+  claim?: { practiceId: string; dedupeKey: string },
+): Promise<CandidateRow[]> {
+  const result = await tx.execute(sql`
       select
         p.id as "practiceId",
         p.name as "practiceName",
         p.billing_status as "billingStatus",
         p.trial_ends_at as "trialEndsAt",
+        p.preview_ends_at as "previewEndsAt",
+        p.stripe_subscription_id as "stripeSubscriptionId",
         p.created_at as "createdAt",
         p.settings,
         admin.email as "adminEmail",
-        exists (
-          select 1
-          from practice_conversion_milestones pcm
-          where pcm.practice_id = p.id
-            and pcm.milestone = 'activated'
-        ) as activated,
+        admin.verified as "recipientVerified",
+        activation.practice_id is not null as activated,
         coalesce(email_history.email_count, 0)::int as "existingEmailCount",
         email_history.last_email_at as "lastEmailAt"
       from practices p
+      left join practice_conversion_milestones activation
+        on activation.practice_id = p.id and activation.milestone = 'activated'
       join lateral (
-        select u.email
+        select u.email, u.email_verified_at is not null as verified
         from users u
         where u.practice_id = p.id
           and u.role = 'admin'
-          and u.email_verified_at is not null
           and u.deleted_at is null
         order by u.created_at, u.id
         limit 1
@@ -77,16 +81,20 @@ async function setupRecoveryCandidates(): Promise<CandidateRow[]> {
         from communications c
         where c.practice_id = p.id
           and c.deleted_at is null
+          ${claim ? sql`and c.dedupe_key <> ${claim.dedupeKey}` : sql``}
           and c.dedupe_key like
             ('lc:setup-recovery:v1:' || p.id::text || ':%')
       ) email_history on true
       where p.deleted_at is null
         and p.recovery_hold = false
-        and p.billing_status = 'trialing'
-        and p.trial_ends_at > now() + interval '48 hours'
+        ${claim ? sql`and p.id = ${claim.practiceId}::uuid` : sql``}
+        and (
+          (p.billing_status = 'trialing' and p.trial_ends_at > now() + interval '48 hours')
+          or (p.billing_status = 'none' and p.preview_ends_at > now()
+              and p.trial_ends_at is null and p.stripe_subscription_id is null)
+        )
         and p.created_at <= now() - interval '24 hours'
         and p.settings ->> 'analyticsExcluded' is distinct from 'true'
-        and nullif(p.settings ->> 'onboardingCompletedAt', '') is null
         and coalesce(
           p.settings -> 'onboardingState' ->> 'onboardingIntent',
           ''
@@ -95,17 +103,13 @@ async function setupRecoveryCandidates(): Promise<CandidateRow[]> {
           p.settings -> 'onboardingState' ->> 'setupHelpRequestedAt',
           ''
         ) is null
-        and not exists (
-          select 1
-          from practice_conversion_milestones activated
-          where activated.practice_id = p.id
-            and activated.milestone = 'activated'
-        )
+        and activation.practice_id is null
         and coalesce(email_history.email_count, 0) < 2
+        and (email_history.email_count = 0 or admin.verified)
+        and (email_history.last_email_at is null or email_history.last_email_at <= now() - interval '72 hours')
       order by p.created_at, p.id
       limit ${SETUP_RECOVERY_RUN_LIMIT}
-    `),
-  );
+  `);
   return rowsFromExecute<CandidateRow>(result);
 }
 
@@ -114,34 +118,13 @@ async function setupRecoveryStillEligible(
   candidate: CandidateRow,
   expectedState: ReturnType<typeof setupRecoveryState>,
   expectedAttempt: 1 | 2,
-  now: Date,
 ): Promise<boolean> {
-  const result = await tx.execute(sql`
-    select
-      p.billing_status as "billingStatus",
-      p.trial_ends_at as "trialEndsAt",
-      p.created_at as "createdAt",
-      p.settings,
-      exists (
-        select 1
-        from practice_conversion_milestones pcm
-        where pcm.practice_id = p.id
-          and pcm.milestone = 'activated'
-      ) as activated
-    from practices p
-    where p.id = ${candidate.practiceId}::uuid
-      and p.deleted_at is null
-      and p.recovery_hold = false
-    limit 1
-  `);
-  const current =
-    rowsFromExecute<
-      Pick<
-        CandidateRow,
-        "billingStatus" | "trialEndsAt" | "createdAt" | "settings" | "activated"
-      >
-    >(result)[0];
-  if (!current) return false;
+  // The sender already claimed this attempt. Count only earlier reminders.
+  const [current] = await setupRecoveryCandidates(tx, {
+    practiceId: candidate.practiceId,
+    dedupeKey: setupRecoveryDedupeKey(candidate.practiceId, expectedAttempt),
+  });
+  if (!current || current.adminEmail !== candidate.adminEmail) return false;
 
   const currentState = setupRecoveryState(current.settings, current.createdAt);
   if (
@@ -154,13 +137,10 @@ async function setupRecoveryStillEligible(
 
   return (
     setupRecoveryAttempt({
-      now,
-      billingStatus: current.billingStatus,
-      trialEndsAt: current.trialEndsAt,
-      activated: current.activated,
+      ...current,
+      now: new Date(),
       state: currentState,
-      existingEmailCount: Number(candidate.existingEmailCount) || 0,
-      lastEmailAt: candidate.lastEmailAt,
+      existingEmailCount: Number(current.existingEmailCount),
     }) === expectedAttempt
   );
 }
@@ -181,7 +161,7 @@ export async function GET(request: Request) {
 
   try {
     const now = new Date();
-    const candidates = await setupRecoveryCandidates();
+    const candidates = await withSystem(db, (tx) => setupRecoveryCandidates(tx));
     let eligible = 0;
     let sent = 0;
     let deduped = 0;
@@ -192,13 +172,10 @@ export async function GET(request: Request) {
     for (const candidate of candidates) {
       const state = setupRecoveryState(candidate.settings, candidate.createdAt);
       const attempt = setupRecoveryAttempt({
+        ...candidate,
         now,
-        billingStatus: candidate.billingStatus,
-        trialEndsAt: candidate.trialEndsAt,
-        activated: candidate.activated,
         state,
-        existingEmailCount: Number(candidate.existingEmailCount) || 0,
-        lastEmailAt: candidate.lastEmailAt,
+        existingEmailCount: Number(candidate.existingEmailCount),
       });
       if (!attempt) {
         skipped++;
@@ -214,13 +191,14 @@ export async function GET(request: Request) {
         dedupeKey: setupRecoveryDedupeKey(candidate.practiceId, attempt),
         retryOnFail: true,
         stillEligible: (tx) =>
-          setupRecoveryStillEligible(tx, candidate, state, attempt, now),
+          setupRecoveryStillEligible(tx, candidate, state, attempt),
         send: () =>
           sendSetupRecoveryEmail({
             to: candidate.adminEmail,
             practiceName: candidate.practiceName,
             stepTitle: copy.stepTitle,
             nextAction: copy.nextAction,
+            resumeUrl: state.stage === "first_day" ? "/clients/new?setup=first-visit" : undefined,
             attemptNumber: attempt,
           }),
       });
