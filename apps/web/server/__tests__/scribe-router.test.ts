@@ -8,6 +8,7 @@ import {
 import { SCRIBE_ENABLED_ENV } from "@/lib/scribe/availability";
 
 const mocks = vi.hoisted(() => ({
+  reservePreviewAi: vi.fn(),
   recordAuditLog: vi.fn(async () => undefined),
   draftScribeNote: vi.fn(),
   transcribeScribeSegment: vi.fn(),
@@ -69,6 +70,8 @@ vi.mock("@/lib/billing/usage-limits", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/billing/usage-limits")>()),
   readUsageAvailability: mocks.readUsageAvailability,
 }));
+vi.mock("@/lib/billing/preview-reservations", () => ({ reservePreviewAi: mocks.reservePreviewAi }));
+
 vi.mock("@/lib/billing/ai-access", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/billing/ai-access")>()),
   readHostedAiAccess: mocks.readHostedAiAccess,
@@ -730,6 +733,26 @@ describe("scribe recording", () => {
 
     expect(mocks.transcribeScribeSegment).not.toHaveBeenCalled();
     expect(mocks.recordUsage).not.toHaveBeenCalled();
+  });
+
+  it("reserves the shared AI budget before drafting or transcribing in preview", async () => {
+    mocks.readHostedAiAccess.mockResolvedValue({ allowed: true, reason: "preview", message: null });
+    mocks.reservePreviewAi.mockRejectedValueOnce(new Error("Preview AI limit")).mockRejectedValueOnce(new Error("Preview AI limit"));
+    await expect(caller(createDb([OPTED_IN]).db).draftFromTranscript({ transcript: TRANSCRIPT })).rejects.toThrow("Preview AI limit");
+    await expect(caller(createDb([OPTED_IN]).db).transcribeSegment({ audio: AUDIO, recordingKey: RECORDING_KEY })).rejects.toThrow("Preview AI limit");
+    expect(mocks.draftScribeNote).not.toHaveBeenCalled();
+    expect(mocks.transcribeScribeSegment).not.toHaveBeenCalled();
+  });
+
+  it("counts one preview AI action for a whole recording, not one per part", async () => {
+    mocks.readHostedAiAccess.mockResolvedValue({ allowed: true, reason: "preview", message: null });
+    mocks.reservePreviewAi.mockClear();
+    await caller(createDb([OPTED_IN]).db).transcribeSegment({ audio: AUDIO, recordingKey: RECORDING_KEY }).catch(() => undefined);
+    await caller(createDb([OPTED_IN]).db).transcribeSegment({ audio: AUDIO, recordingKey: RECORDING_KEY }).catch(() => undefined);
+    const keys = mocks.reservePreviewAi.mock.calls.map((call) => (call as unknown[])[1]);
+    expect(keys).toHaveLength(2);
+    expect(keys[0]).toBe(`scribe:recording:${RECORDING_KEY}`);
+    expect(keys[1]).toBe(keys[0]);
   });
 
   it("does not meter a part the provider failed to transcribe", async () => {

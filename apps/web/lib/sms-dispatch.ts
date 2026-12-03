@@ -1,3 +1,4 @@
+import { allottedPreviewState, PREVIEW_ENDED, PREVIEW_TRIAL_ONLY } from "@/lib/billing/preview-allotments";
 import { createHash } from "node:crypto";
 import {
   and,
@@ -776,6 +777,8 @@ async function dispatchWinner(
             tier: practices.subscriptionTier,
             billingStatus: practices.billingStatus,
             trialEndsAt: practices.trialEndsAt,
+            previewEndsAt: practices.previewEndsAt,
+            stripeSubscriptionId: practices.stripeSubscriptionId,
             timezone: practices.timezone,
           })
           .from(practices)
@@ -806,9 +809,10 @@ async function dispatchWinner(
             practice.trialEndsAt,
           )
         ) {
+          const preview = allottedPreviewState(practice);
           const rejected: SendMessageResult = {
             status: "definite_failure",
-            error:
+            error: preview === "ended" ? PREVIEW_ENDED : preview ? PREVIEW_TRIAL_ONLY :
               "OpenVPM Cloud is read-only until your trial or subscription is active.",
           };
           await appendProviderResult(

@@ -1,3 +1,4 @@
+import { TRPCError } from "@trpc/server";
 import { NextRequest, NextResponse } from "next/server";
 import { and, eq, isNull } from "drizzle-orm";
 import { forms } from "@openpims/db";
@@ -55,6 +56,7 @@ export async function POST(req: NextRequest) {
       });
       return NextResponse.json(staged, { status: 201 });
     } catch (error) {
+      if (error instanceof TRPCError) return NextResponse.json({ error: error.message }, { status: 403 });
       if (error instanceof FormUploadRejected) return NextResponse.json({ error: error.message }, { status: 400 });
       console.error("[forms] paper upload failed");
       return NextResponse.json({ error: "We couldn't save that scan. Try again in a moment." }, { status: 503 });

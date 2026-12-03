@@ -1,3 +1,6 @@
+import { TRPCError } from "@trpc/server";
+import { allottedPreviewState, PREVIEW_ENDED, PREVIEW_TRIAL_ONLY } from "@/lib/billing/preview-allotments";
+import { reservePreview } from "@/lib/billing/preview-reservations";
 import {
   labReportIntakeEnabled,
   receiveLabReport,
@@ -115,6 +118,8 @@ export async function POST(req: NextRequest) {
         userId: users.id,
         role: users.role,
         sessionVersion: users.sessionVersion,
+        previewEndsAt: practices.previewEndsAt,
+        stripeSubscriptionId: practices.stripeSubscriptionId,
         tier: practices.subscriptionTier,
         billingStatus: practices.billingStatus,
         trialEndsAt: practices.trialEndsAt,
@@ -152,7 +157,8 @@ export async function POST(req: NextRequest) {
   );
   if (uploadRateLimit) return uploadRateLimit;
 
-  if (billingEnforced()) {
+  const preview = allottedPreviewState(activeAccount);
+  if (billingEnforced() && preview !== "active") {
     if (
       !hasHostedFullAccess(
         activeAccount.tier,
@@ -162,7 +168,7 @@ export async function POST(req: NextRequest) {
     ) {
       return NextResponse.json(
         {
-          error:
+          error: preview === "ended" ? PREVIEW_ENDED :
             "OpenVPM Cloud is read-only until your trial or subscription is active.",
         },
         { status: 403 },
@@ -273,6 +279,7 @@ export async function POST(req: NextRequest) {
       // A patient-bound attachment keeps the existing document workflow.
       // Unassigned PDFs enter the inbox and require explicit matching/review.
       const isLabIntake = dashboardCategory === "lab-results" && patientIdValue == null;
+      if (preview && isLabIntake) return NextResponse.json({ error: PREVIEW_TRIAL_ONLY }, { status: 403 });
       if (
         isLabIntake &&
         (!labReportIntakeEnabled() ||
@@ -365,6 +372,7 @@ export async function POST(req: NextRequest) {
           if (!activePatient) return null;
         }
 
+        if (preview) await reservePreview(tx, practiceId, "uploadBytes", buffer.length, idempotencyKey);
         return reserveManagedUpload(tx, {
           practiceId,
           uploadedBy: session.user.id,
@@ -486,6 +494,7 @@ export async function POST(req: NextRequest) {
     await postCommit.replicationToQueue?.();
     return response;
   } catch (error) {
+    if (error instanceof TRPCError) return NextResponse.json({ error: error.message }, { status: 403 });
     if (error instanceof ManagedUploadConflictError) {
       return NextResponse.json({ error: error.message }, { status: 409 });
     }

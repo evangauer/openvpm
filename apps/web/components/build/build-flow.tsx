@@ -282,10 +282,12 @@ function WelcomeText({
   trialDays,
   mode,
   previewDays,
+  previewTools,
 }: {
   trialDays: number;
   mode: GateMode;
   previewDays: number;
+  previewTools: boolean;
 }) {
   const steps = [
     {
@@ -299,7 +301,9 @@ function WelcomeText({
     mode === "preview"
       ? {
           title: "Open your clinic",
-          detail: `Use it for ${previewDays} days with no card. Add one when you're ready for your ${trialDays}-day trial.`,
+          detail: previewTools
+            ? `Use it for ${previewDays} days with no card, AI assistant and online forms included. Add a card when you're ready for your ${trialDays}-day trial.`
+            : `Use it for ${previewDays} days with no card. Add one when you're ready for your ${trialDays}-day trial.`,
         }
       : {
           title: "Start your free trial",
@@ -472,6 +476,7 @@ export function BuildFlow({
   cardRequired = true,
   previewPercent = 0,
   previewHours = 72,
+  previewTools = false,
 }: {
   trialDays: number;
   monthlyPriceUsd: number;
@@ -485,6 +490,8 @@ export function BuildFlow({
   previewPercent?: number;
   /** How long the preview lasts before the card is needed. */
   previewHours?: number;
+  /** The preview includes a starter allowance of AI, forms, email, uploads. */
+  previewTools?: boolean;
 }) {
   const searchParams = useSearchParams();
   const acquisition = useMemo(
@@ -675,6 +682,7 @@ export function BuildFlow({
             trialDays={trialDays}
             mode={gateMode}
             previewDays={previewDays}
+            previewTools={previewTools}
           />
         }
         picture={{ stage: <WelcomeStage {...props} /> }}
@@ -711,6 +719,7 @@ export function BuildFlow({
         <GateForm
           mode={gateMode}
           previewDays={previewDays}
+          previewTools={previewTools}
           experimentRunning={cardRequired && previewPercent > 0}
           draft={draft}
           update={update}
@@ -896,6 +905,7 @@ function PlanOption({
 function GateForm({
   mode,
   previewDays,
+  previewTools,
   experimentRunning,
   draft,
   update,
@@ -910,6 +920,7 @@ function GateForm({
 }: {
   mode: GateMode;
   previewDays: number;
+  previewTools: boolean;
   /** Whether the preview-before-card experiment assigns arms right now. */
   experimentRunning: boolean;
   draft: BuildState;
@@ -1256,9 +1267,20 @@ function GateForm({
       <p className="mt-2 text-[11px] leading-[17px] text-slate-400">
         {mode === "preview" ? (
           <>
-            Your clinic opens for {previewDays} days without a card. Email and
-            texts to clients, the AI assistant, and card payments start with
-            your {trialDays}-day free trial. After the trial,{" "}
+            {previewTools ? (
+              <>
+                Your clinic opens for {previewDays} days without a card, with a
+                starter allowance of the AI assistant, online forms, client
+                email, and uploads. Texting and card payments start with your{" "}
+                {trialDays}-day free trial. After the trial,{" "}
+              </>
+            ) : (
+              <>
+                Your clinic opens for {previewDays} days without a card. Email
+                and texts to clients, the AI assistant, and card payments start
+                with your {trialDays}-day free trial. After the trial,{" "}
+              </>
+            )}
             {then.replace("/", " USD/")} per active location, plus applicable
             taxes.{" "}
           </>

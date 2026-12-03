@@ -1,3 +1,4 @@
+import { reservePreviewAi } from "@/lib/billing/preview-reservations";
 import { and, eq, isNull } from "drizzle-orm";
 import { TRPCError } from "@trpc/server";
 import { auditLog, practices } from "@openpims/db";
@@ -59,6 +60,11 @@ export function scribeNotAvailable(): TRPCError {
   });
 }
 
+/** One browser recording and the note drafted from it share one preview AI action. */
+export function scribeRecordingPreviewKey(recordingKey: string): string {
+  return `scribe:recording:${recordingKey}`;
+}
+
 /**
  * Everything that must hold before a transcript or recording leaves for the AI
  * provider, in the order the in-chart AI draft uses: the Scribe gates, the
@@ -73,6 +79,11 @@ export async function assertMayCallProvider(
     message: string;
     /** The usage this call spends, checked against a trial's hard cap. */
     unit?: UsageUnit;
+    /**
+     * In a preview, calls with the same key spend one AI action together, so
+     * one visit's recording and its draft count once.
+     */
+    previewKey?: string;
   },
 ) {
   if (!scribeRolloutEnabled() || !scribeClinicAllowed(ctx.practiceId)) {
@@ -126,6 +137,9 @@ export async function assertMayCallProvider(
     if (!availability.allowed) {
       throw new TRPCError({ code: "FORBIDDEN", message: availability.message! });
     }
+  }
+  if (aiAccess.reason === "preview") {
+    await reservePreviewAi(ctx.practiceId, limit.previewKey);
   }
 }
 

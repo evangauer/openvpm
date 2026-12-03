@@ -135,7 +135,7 @@ export function TopBar({
 
       <div className="flex shrink-0 items-center gap-2">
         {/* Below sm the pill would crush the page title into one character. */}
-        <div className="hidden sm:block">
+        <div className="hidden has-[[data-preview-allotments]]:block sm:block">
           <TrialBadge />
         </div>
         <button

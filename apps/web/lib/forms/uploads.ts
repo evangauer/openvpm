@@ -1,3 +1,4 @@
+import { reservePreview } from "@/lib/billing/preview-reservations";
 import { randomUUID } from "node:crypto";
 import { and, eq, inArray, isNull, lt } from "drizzle-orm";
 import { formUploads } from "@openpims/db";
@@ -47,7 +48,7 @@ export function checkFormUpload(file: { name: string; mimeType: string; bytes: U
 
 /** Store a checked file and record it, unclaimed. */
 export async function stageFormUpload(
-  db: Pick<Database, "insert">,
+  db: Database,
   input: {
     practiceId: string;
     formId: string;
@@ -59,6 +60,7 @@ export async function stageFormUpload(
   checkFormUpload(input.file);
   const id = randomUUID();
   const storageKey = formUploadStorageKey(input.practiceId, id);
+  await reservePreview(db, input.practiceId, "uploadBytes", input.file.bytes.length, `form:${id}`);
   await uploadFile(storageKey, input.file.bytes, input.file.mimeType);
   await db.insert(formUploads).values({
     id,

@@ -1,3 +1,7 @@
+import { db } from "@openpims/db/client";
+import { withTenant } from "@/lib/tenant-db";
+import { previewAllotmentsEnabled, PREVIEW_TRIAL_ONLY, PREVIEW_VERIFY_ADMIN } from "@/lib/billing/preview-allotments";
+import { reservePreview, verifyPreviewRecipient } from "@/lib/billing/preview-reservations";
 import { TRPCError } from "@trpc/server";
 import { alertOps } from "@/lib/alerts";
 import { PREVIEW_OUTBOUND_BLOCK_MESSAGE } from "@/lib/billing/preview";
@@ -15,6 +19,7 @@ export const OUTBOUND_EMAIL_LIMITS = {
 } as const;
 
 type OutboundEmailOperation =
+  | "form_link"
   | "inbox"
   | "staff_invite"
   | "appointment_reminder"
@@ -34,7 +39,7 @@ export type OutboundEmailSecurityContext = {
   practiceCreatedAt: Date | string | null | undefined;
   userId: string;
   userEmailVerifiedAt: Date | string | null | undefined;
-  /** Preview clinics have no card-backed trial yet; nothing leaves the app. */
+  previewDelivery?: { email: string; sourceKey?: string; formRequestKey?: string };
   practiceInPreview?: boolean;
   ip?: string | null;
   operation: OutboundEmailOperation;
@@ -89,17 +94,19 @@ export async function assertOutboundEmailAllowed(
     });
   }
 
-  if (context.practiceInPreview) {
+  const previewDelivery = context.practiceInPreview && previewAllotmentsEnabled() &&
+    context.operation !== "staff_invite" ? context.previewDelivery : undefined;
+  if (context.practiceInPreview && !previewDelivery) {
     throw new TRPCError({
       code: "FORBIDDEN",
-      message: PREVIEW_OUTBOUND_BLOCK_MESSAGE,
+      message: previewAllotmentsEnabled() ? PREVIEW_TRIAL_ONLY : PREVIEW_OUTBOUND_BLOCK_MESSAGE,
     });
   }
 
   if (!validDate(context.userEmailVerifiedAt)) {
     throw new TRPCError({
       code: "FORBIDDEN",
-      message: "Verify your email address before sending external email.",
+      message: previewDelivery ? `Verify your email address before sending. ${PREVIEW_VERIFY_ADMIN}` : "Verify your email address before sending external email.",
     });
   }
 
@@ -191,6 +198,16 @@ export async function assertOutboundEmailAllowed(
       code: "TOO_MANY_REQUESTS",
       message:
         "Email sending is temporarily limited for account safety. Try again after the limit resets or contact OpenVPM support.",
+    });
+  }
+
+  if (previewDelivery) {
+    await withTenant(db, context.practiceId, async tx => {
+      await verifyPreviewRecipient(tx, context.practiceId, previewDelivery.email);
+      if (previewDelivery.formRequestKey) {
+        await reservePreview(tx, context.practiceId, "forms", 1, previewDelivery.formRequestKey);
+      }
+      await reservePreview(tx, context.practiceId, "email", 1, previewDelivery.sourceKey);
     });
   }
 

@@ -1,3 +1,4 @@
+import { previewAllotmentsEnabled } from "@/lib/billing/preview-allotments";
 import { z } from "zod";
 import { eq, and, isNull, gte, lte, lt, inArray, or, sql } from "drizzle-orm";
 import { TRPCError } from "@trpc/server";
@@ -85,6 +86,8 @@ function assertStaffOutboundEmailAllowed(
     };
   },
   operation: "appointment_reminder" | "invoice" | "vaccination_recall",
+  email?: string,
+  sourceKey?: string,
 ) {
   return assertOutboundEmailAllowed({
     practiceId: ctx.practiceId,
@@ -94,6 +97,7 @@ function assertStaffOutboundEmailAllowed(
     practiceInPreview: ctx.user.practiceInPreview,
     ip: ctx.ip,
     operation,
+    ...(email ? { previewDelivery: { email, sourceKey } } : {}),
   });
 }
 
@@ -459,7 +463,8 @@ export const notificationsRouter = createRouter({
           });
         }
         if (!emailGatePassed) {
-          await assertStaffOutboundEmailAllowed(ctx, "appointment_reminder");
+          await assertStaffOutboundEmailAllowed(ctx, "appointment_reminder", clientEmail,
+            appointmentReminderEmailIdempotencyKey(appt, reminderClaim!.attempt));
           emailGatePassed = true;
         }
         const result = await sendFencedReminderEmail(
@@ -564,8 +569,10 @@ export const notificationsRouter = createRouter({
         }
         // Run the sender gate before claiming so a blocked send never leaves a
         // reminder row behind.
-        await assertStaffOutboundEmailAllowed(ctx, "appointment_reminder");
-        emailGatePassed = true;
+        if (!ctx.user.practiceInPreview || !previewAllotmentsEnabled()) {
+          await assertStaffOutboundEmailAllowed(ctx, "appointment_reminder");
+          emailGatePassed = true;
+        }
       }
 
       const claimOptions = {
@@ -815,7 +822,7 @@ export const notificationsRouter = createRouter({
         practice.country,
       );
 
-      await assertStaffOutboundEmailAllowed(ctx, "invoice");
+      await assertStaffOutboundEmailAllowed(ctx, "invoice", clientEmail);
       const emailResult = await sendInvoiceEmail({
         to: clientEmail,
         clientName: `${invoice.clientFirstName} ${invoice.clientLastName}`,
@@ -1010,6 +1017,7 @@ export const notificationsRouter = createRouter({
 
       let sent = 0;
       let failed = appointmentIds.length - appts.length;
+      let previewRefusal: TRPCError | undefined;
       const smsSenderPromises = new Map<
         string,
         Promise<{ locationId: string } | null>
@@ -1100,7 +1108,8 @@ export const notificationsRouter = createRouter({
           try {
             await assertStaffOutboundEmailAllowed(
               ctx,
-              "appointment_reminder",
+              "appointment_reminder", clientEmail,
+              appointmentReminderEmailIdempotencyKey(appt, reminderClaim!.attempt),
             );
             const result = await sendFencedReminderEmail(
               ctx.practiceId,
@@ -1145,6 +1154,9 @@ export const notificationsRouter = createRouter({
                 error,
               );
               return { result: "sent" };
+            }
+            if (ctx.user.practiceInPreview && previewAllotmentsEnabled() && error instanceof TRPCError && !providerCall.called) {
+              previewRefusal = error;
             }
             // Once the provider was called, an error is never proof that the
             // email did not go out.
@@ -1307,6 +1319,7 @@ export const notificationsRouter = createRouter({
         }
       }
 
+      if (previewRefusal) throw new TRPCError({ code: previewRefusal.code, message: `${sent} reminders sent. ${previewRefusal.message}` });
       return { sent, failed };
     }),
 
@@ -1422,15 +1435,23 @@ export const notificationsRouter = createRouter({
     .mutation(async ({ ctx, input }) => {
       await assertActivePractice(ctx);
       await assertNotificationsEnabled(ctx);
+      let previewRefusal: TRPCError | undefined;
       const result = await sendVaccinationRecallReminders(
         {
           ...ctx,
-          beforeEmail: () =>
-            assertStaffOutboundEmailAllowed(ctx, "vaccination_recall"),
+          beforeEmail: async (email) => {
+            try {
+              await assertStaffOutboundEmailAllowed(ctx, "vaccination_recall", email);
+            } catch (error) {
+              if (ctx.user.practiceInPreview && previewAllotmentsEnabled() && error instanceof TRPCError) previewRefusal = error;
+              throw error;
+            }
+          },
         },
         input.patientIds,
       );
       if (!result) throw practiceNotFound();
+      if (previewRefusal) throw new TRPCError({ code: previewRefusal.code, message: `${result.sent} reminders sent. ${previewRefusal.message}` });
       return result;
     }),
 });

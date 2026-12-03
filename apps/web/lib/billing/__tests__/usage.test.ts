@@ -93,6 +93,14 @@ describe("self-hosted installs", () => {
 });
 
 describe("recordUsageEvent", () => {
+  it("keeps preview AI cost evidence without charging trial or subscription allowances", async () => {
+    vi.stubEnv("HOSTED_PREVIEW_ALLOTMENTS_ENABLED", "true");
+    queueEvent(0, activePractice({ billingStatus: "none", trialEndsAt: null, stripeSubscriptionId: null, previewEndsAt: new Date(NOW.getTime() + 1000) }));
+    await recordUsageEvent(null, { practiceId: PRACTICE_ID, feature: "agent", sourceKey: "preview:1", occurredAt: NOW });
+    expect(fake.insertValues).toHaveBeenCalledWith(expect.objectContaining({ quantity: 1, billableQuantity: 0, overageQuantity: 0 }));
+    expect(mocks.recordMeterEvent).not.toHaveBeenCalled();
+  });
+
   it("counts included usage against the allowance without calling Stripe", async () => {
     queueEvent(10);
     const recorded = await recordUsageEvent(null, {
