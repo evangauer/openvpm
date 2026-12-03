@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect } from "react";
+import { StartFreeTrial } from "@/components/layout/preview-allotments";
 import Link from "next/link";
 import { CalendarPlus, CreditCard, UserPlus } from "lucide-react";
 import { FirstDayRecommendations } from "@/components/onboarding/first-day-recommendations";
@@ -50,14 +51,14 @@ export function AllSetStep({
               Your clinic is open in preview, with no card on file.
             </p>
             <p className="mt-1">
-              {`Your preview lets you add real clients and book real visits. Start your ${TRIAL_DAYS}-day free trial to email and text clients, use the AI assistant, and invite your team. No charge until the trial ends, and everything you set up stays.`}
+              {subscription.data?.previewRemaining ? "Use AI, send visit forms and client emails, and upload patient files during your preview. Your trial keeps your setup and records. No charge today." : `Your preview lets you add real clients and book real visits. Start your ${TRIAL_DAYS}-day free trial to email and text clients, use the AI assistant, and invite your team. No charge until the trial ends, and everything you set up stays.`}
             </p>
-            <Link
+            {subscription.data?.previewRemaining ? <StartFreeTrial resumeSetup /> : <Link
               href="/settings?tab=billing&from=setup"
               className="mt-2 inline-flex min-h-10 items-center text-sm font-semibold text-primary underline-offset-4 hover:underline"
             >
               Start my free trial now
-            </Link>
+            </Link>}
           </div>
         </div>
       ) : null}

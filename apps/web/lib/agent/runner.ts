@@ -1,3 +1,4 @@
+import { reservePreviewAi } from "@/lib/billing/preview-reservations";
 import {
   generateText,
   stepCountIs,
@@ -469,6 +470,7 @@ export async function runAgent(opts: {
   const allowWrites = opts.allowWrites ?? false;
   await enforceAgentRunRateLimit(opts.context);
 
+  if (aiAccess.reason === "preview") await reservePreviewAi(opts.context.practiceId);
   const toolCalls: AgentToolCall[] = [];
   // A conversation (with history) uses `messages`; a one-shot run uses `prompt`.
   const messagesInput =

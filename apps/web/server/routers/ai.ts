@@ -1,3 +1,4 @@
+import { reservePreviewAi } from "@/lib/billing/preview-reservations";
 import { z } from "zod";
 import { eq, and, isNull, lt, gte, lte, sql, desc, inArray } from "drizzle-orm";
 import { TRPCError } from "@trpc/server";
@@ -352,6 +353,7 @@ export const aiRouter = createRouter({
         throw new TRPCError({ code: "FORBIDDEN", message: availability.message! });
       }
 
+      if (aiAccess.reason === "preview") await reservePreviewAi(ctx.practiceId);
       let model: ModelUsage | null = null;
       let draft;
       try {

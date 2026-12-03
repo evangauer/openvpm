@@ -1,5 +1,6 @@
+import { allottedPreviewState } from "@/lib/billing/preview-allotments";
 import { and, eq, inArray, isNull } from "drizzle-orm";
-import { forms, practices } from "@openpims/db";
+import { forms, practices, previewReservations } from "@openpims/db";
 import type { Database } from "@openpims/db/client";
 import { billingEnforced, hasHostedFullAccess } from "@/lib/billing/plans";
 import { storedForm } from "./server";
@@ -12,6 +13,7 @@ import { storedForm } from "./server";
  * only key a visitor has.
  */
 export async function livePublicForm(db: Pick<Database, "select">, linkId: string) {
+  const [publishedLink, requestId] = linkId.split(".");
   const [row] = await db
     .select({
       form: forms,
@@ -23,6 +25,8 @@ export async function livePublicForm(db: Pick<Database, "select">, linkId: strin
         subscriptionTier: practices.subscriptionTier,
         billingStatus: practices.billingStatus,
         trialEndsAt: practices.trialEndsAt,
+        previewEndsAt: practices.previewEndsAt,
+        stripeSubscriptionId: practices.stripeSubscriptionId,
       },
     })
     .from(forms)
@@ -32,7 +36,7 @@ export async function livePublicForm(db: Pick<Database, "select">, linkId: strin
     )
     .where(
       and(
-        eq(forms.linkId, linkId),
+        eq(forms.linkId, publishedLink!),
         eq(forms.use, "link"),
         inArray(forms.status, ["published", "paused"]),
         isNull(forms.deletedAt),
@@ -42,10 +46,17 @@ export async function livePublicForm(db: Pick<Database, "select">, linkId: strin
   if (!row) return null;
   if (
     billingEnforced() &&
+    !(requestId && allottedPreviewState(row.practice) === "active") &&
     !hasHostedFullAccess(row.practice.subscriptionTier, row.practice.billingStatus, row.practice.trialEndsAt)
   )
     return null;
+  if (requestId) {
+    const [issued] = await db.select({ key: previewReservations.sourceKey }).from(previewReservations)
+      .where(and(eq(previewReservations.practiceId, row.practice.id), eq(previewReservations.resource, "forms"),
+        eq(previewReservations.sourceKey, `${row.form.id}:${requestId}`))).limit(1);
+    if (!issued) return null;
+  }
   const definition = storedForm(row.form.definition);
   if (!definition) return null;
-  return { row: row.form, practice: row.practice, definition };
+  return { row: row.form, practice: row.practice, definition, requestId };
 }

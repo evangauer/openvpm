@@ -11,6 +11,7 @@ import {
   TRIAL_DAYS,
 } from "@/lib/billing/plans";
 import { PREVIEW_HOURS, previewPercent } from "@/lib/billing/preview";
+import { previewAllotmentsEnabled } from "@/lib/billing/preview-allotments";
 import { clinicLookupEnabled } from "@/lib/build/clinic-lookup";
 import { newSubscriptionBillingAccount } from "@/lib/billing/stripe-accounts";
 
@@ -46,6 +47,7 @@ export default function StartPage() {
         cardRequired={!noCardTrialEnabled()}
         previewPercent={noCardTrialEnabled() ? 0 : previewPercent()}
         previewHours={PREVIEW_HOURS}
+        previewTools={previewAllotmentsEnabled()}
       />
     </Suspense>
   );

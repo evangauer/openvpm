@@ -288,6 +288,7 @@ export async function transcribeIntoVisit(
     perMinute: TRANSCRIBE_RATE_LIMIT,
     message: "Recording is ahead of transcription. It will catch up shortly.",
     unit: "scribe_minute",
+    previewKey: scribeVisitPreviewKey(visit.id),
   });
 
   let text: string;
@@ -355,6 +356,11 @@ export async function transcribeIntoVisit(
   return { text };
 }
 
+/** One visit's recording and note drafts share one preview AI action. */
+export function scribeVisitPreviewKey(appointmentId: string): string {
+  return `scribe:visit:${appointmentId}`;
+}
+
 /** Draft the visit's SOAP note from its transcript and chart. Saves nothing. */
 export async function draftVisitNote(
   ctx: ScribeContext,
@@ -377,6 +383,7 @@ export async function draftVisitNote(
     name: "scribe-draft",
     perMinute: DRAFT_RATE_LIMIT,
     message: "Too many drafts at once. Wait a minute and try again.",
+    previewKey: scribeVisitPreviewKey(visit.id),
   });
 
   const chart = await loadSoapChartContext(

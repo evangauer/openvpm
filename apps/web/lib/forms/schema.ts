@@ -470,4 +470,4 @@ export function publicForm(form: Form, revision: number, linkId: string): Public
 }
 
 /** `<form name>-<random>`: readable, and never guessable from another form's link. */
-export const FormLinkId = z.string().regex(/^[a-z0-9](?:[a-z0-9-]{4,62})[a-z0-9]$/);
+export const FormLinkId = z.string().regex(/^[a-z0-9](?:[a-z0-9-]{4,62})[a-z0-9](?:\.[a-f0-9]{32})?$/);

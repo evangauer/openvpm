@@ -32,6 +32,7 @@ import {
   activePracticeWhere,
   assertMayCallProvider,
   practiceNotFound,
+  scribeRecordingPreviewKey,
   recordScribeAudit,
   scribeClinicAllowed,
   scribeNotAvailable,
@@ -235,6 +236,7 @@ export const scribeRouter = createRouter({
         perMinute: TRANSCRIBE_RATE_LIMIT,
         message: "Recording is ahead of transcription. It will catch up shortly.",
         unit: "scribe_minute",
+        previewKey: scribeRecordingPreviewKey(input.recordingKey),
       });
 
       let text: string;
@@ -325,6 +327,10 @@ export const scribeRouter = createRouter({
         message: "Too many drafts at once. Wait a minute and try again.",
         // A draft from the person's own recording is part of Scribe.
         ...(fromRecording ? {} : { unit: "ai_action" as const }),
+        // ...and in a preview it shares that recording's AI action.
+        ...(fromRecording && recordingKey
+          ? { previewKey: scribeRecordingPreviewKey(recordingKey) }
+          : {}),
       });
 
       let draft;

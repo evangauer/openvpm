@@ -1,5 +1,6 @@
 "use client";
 
+import { PreviewRefusalAction } from "@/components/layout/preview-allotments";
 import dynamic from "next/dynamic";
 import { Fragment, useEffect, useMemo, useState, useRef } from "react";
 import { useParams, useRouter, useSearchParams } from "next/navigation";
@@ -1002,6 +1003,7 @@ export default function PatientDetailPage() {
                   </>
                 )}
               </div>
+              {photoUploadError && <PreviewRefusalAction message={photoUploadError} />}
               {photoUploadError && photoUploadAttemptRef.current ? (
                 <button
                   type="button"

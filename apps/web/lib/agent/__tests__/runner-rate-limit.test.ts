@@ -36,6 +36,7 @@ const mocks = vi.hoisted(() => {
     recordUsage: vi.fn(),
     assertUsageAvailable: vi.fn(async () => undefined),
     readHostedAiAccess: vi.fn(),
+    reservePreviewAi: vi.fn(),
     lockPracticeForExternalSideEffects: vi.fn(async () => true),
   };
 });
@@ -73,6 +74,8 @@ vi.mock("@/lib/billing/usage", () => ({
 vi.mock("@/lib/billing/usage-limits", () => ({
   assertUsageAvailable: mocks.assertUsageAvailable,
 }));
+
+vi.mock("@/lib/billing/preview-reservations", () => ({ reservePreviewAi: mocks.reservePreviewAi }));
 
 vi.mock("@/lib/billing/ai-access", () => ({
   readHostedAiAccess: mocks.readHostedAiAccess,
@@ -470,6 +473,13 @@ describe("runAgent rate limiting", () => {
     ).rejects.toBeInstanceOf(AgentNotConfiguredError);
 
     expect(mocks.rateLimit).not.toHaveBeenCalled();
+    expect(mocks.generateText).not.toHaveBeenCalled();
+  });
+
+  it("stops a preview run before the provider when all AI actions are reserved", async () => {
+    mocks.readHostedAiAccess.mockResolvedValueOnce({ allowed: true, reason: "preview" });
+    mocks.reservePreviewAi.mockRejectedValueOnce(new Error("Preview AI limit"));
+    await expect(runAgent({ instruction: "Summarize today", context })).rejects.toThrow("Preview AI limit");
     expect(mocks.generateText).not.toHaveBeenCalled();
   });
 

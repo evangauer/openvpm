@@ -1,3 +1,4 @@
+import { TRPCError } from "@trpc/server";
 import { NextRequest, NextResponse } from "next/server";
 import { db } from "@openpims/db/client";
 import { withSystem } from "@/lib/tenant-db";
@@ -58,6 +59,7 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ lin
       });
       return json(staged, 201);
     } catch (error) {
+      if (error instanceof TRPCError) return json({ error: "Please contact your clinic to attach this file." }, 403);
       if (error instanceof FormUploadRejected) return json({ error: error.message }, 400);
       console.error("[forms] upload failed");
       return json({ error: "We couldn't save that file. Try again in a moment." }, 503);
