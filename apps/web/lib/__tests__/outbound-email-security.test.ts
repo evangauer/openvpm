@@ -1,9 +1,17 @@
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const mocks = vi.hoisted(() => ({
   rateLimit: vi.fn(),
+  reservePreview: vi.fn(),
+  verifyPreviewRecipient: vi.fn(),
   alertOps: vi.fn(async () => undefined),
 }));
+
+vi.mock("@/lib/billing/preview-reservations", () => ({
+  reservePreview: mocks.reservePreview, verifyPreviewRecipient: mocks.verifyPreviewRecipient,
+}));
+vi.mock("@/lib/tenant-db", () => ({ withTenant: async (_db: unknown, _id: string, action: (tx: unknown) => Promise<void>) => action("transaction") }));
+afterEach(() => vi.unstubAllEnvs());
 
 vi.mock("@/lib/rate-limit", () => ({
   rateLimit: mocks.rateLimit,
@@ -67,6 +75,21 @@ describe("outbound email abuse boundary", () => {
     });
 
     expect(mocks.rateLimit).not.toHaveBeenCalled();
+  });
+
+  it("reserves verified client delivery and a form link in the same transaction", async () => {
+    vi.stubEnv("HOSTED_BILLING_ENABLED", "true");
+    vi.stubEnv("HOSTED_PREVIEW_ALLOTMENTS_ENABLED", "true");
+    const previewDelivery = { email: "client@example.invalid", formRequestKey: "form-request", sourceKey: "delivery" };
+    await assertOutboundEmailAllowed({ ...BASE, practiceInPreview: true, operation: "form_link", previewDelivery });
+    expect(mocks.verifyPreviewRecipient).toHaveBeenCalledWith("transaction", BASE.practiceId, previewDelivery.email);
+    expect(mocks.reservePreview.mock.calls).toEqual([
+      ["transaction", BASE.practiceId, "forms", 1, "form-request"], ["transaction", BASE.practiceId, "email", 1, "delivery"],
+    ]);
+    await expect(assertOutboundEmailAllowed({ ...BASE, practiceInPreview: true, operation: "staff_invite", previewDelivery })).rejects.toMatchObject({ code: "FORBIDDEN" });
+    mocks.verifyPreviewRecipient.mockRejectedValueOnce(new Error("Verify the registering administrator"));
+    await expect(assertOutboundEmailAllowed({ ...BASE, practiceInPreview: true, operation: "invoice", previewDelivery })).rejects.toThrow("registering administrator");
+    expect(mocks.reservePreview).toHaveBeenCalledTimes(2);
   });
 
   it("enforces shared hourly and daily quotas for established practices", async () => {

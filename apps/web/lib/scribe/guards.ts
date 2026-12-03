@@ -1,3 +1,4 @@
+import { reservePreviewAi } from "@/lib/billing/preview-reservations";
 import { and, eq, isNull } from "drizzle-orm";
 import { TRPCError } from "@trpc/server";
 import { auditLog, practices } from "@openpims/db";
@@ -127,6 +128,7 @@ export async function assertMayCallProvider(
       throw new TRPCError({ code: "FORBIDDEN", message: availability.message! });
     }
   }
+  if (aiAccess.reason === "preview") await reservePreviewAi(ctx.practiceId);
 }
 
 /**

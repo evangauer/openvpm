@@ -1,3 +1,4 @@
+import { allottedPreviewState, PREVIEW_ENDED, PREVIEW_TRIAL_ONLY } from "@/lib/billing/preview-allotments";
 import { initTRPC, TRPCError } from "@trpc/server";
 import type { Session } from "next-auth";
 import { getServerSession } from "next-auth";
@@ -248,8 +249,8 @@ const t = initTRPC.context<TRPCContext>().meta<{ platformAdminRead?: boolean }>(
 export const createRouter = t.router;
 
 /**
- * Cloud features a preview clinic can try in-app. Texting, AI, the public
- * API, and integrations reach outside the clinic and wait for the trial.
+ * Unmetered features a preview clinic can try in-app. AI has a separate
+ * provider gate and a shared per-practice preview allowance.
  */
 const PREVIEW_FEATURES: ReadonlySet<Feature> = new Set<Feature>([
   "advancedReporting",
@@ -543,13 +544,13 @@ export const protectedProcedure = t.procedure.use(
             if (PREVIEW_BLOCKED_MUTATION_PREFIXES.some((p) => path.startsWith(p))) {
               throw new TRPCError({
                 code: "FORBIDDEN",
-                message: PREVIEW_OUTBOUND_BLOCK_MESSAGE,
+                message: allottedPreviewState(practice) ? PREVIEW_TRIAL_ONLY : PREVIEW_OUTBOUND_BLOCK_MESSAGE,
               });
             }
           } else if (!fullAccess) {
             throw new TRPCError({
               code: "FORBIDDEN",
-              message:
+              message: allottedPreviewState(practice) === "ended" ? PREVIEW_ENDED :
                 "OpenVPM Cloud is read-only until your trial or subscription is active. You can still manage billing and export your data.",
             });
           }

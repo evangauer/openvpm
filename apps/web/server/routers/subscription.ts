@@ -1,3 +1,6 @@
+import { allottedPreviewState, previewAllotmentsEnabled } from "@/lib/billing/preview-allotments";
+import { readPreviewState, remainingPreviewAllotments } from "@/lib/billing/preview-reservations";
+import { isCheckoutReturnPath } from "@/lib/billing/checkout-return-path";
 import { z } from "zod";
 import { and, eq, isNull } from "drizzle-orm";
 import { TRPCError } from "@trpc/server";
@@ -62,6 +65,13 @@ export const subscriptionRouter = createRouter({
    */
   usageStatus: protectedProcedure.query(async ({ ctx }) => {
     if (!billingEnforced()) return null;
+    if (ctx.user.role !== "admin" && ctx.user.practiceInPreview && previewAllotmentsEnabled()) {
+      const state = await readPreviewState(ctx.db, ctx.practiceId);
+      if (state) return {
+        periodStart: null, periodEnd: null, trial: false, canManageBilling: false, notices: [],
+        preview: { ended: state === "ended", remaining: await remainingPreviewAllotments(ctx.db, ctx.practiceId) },
+      };
+    }
     const summary = await practiceUsageSummary(ctx.db, ctx.practiceId);
     if (!summary) return null;
     const [clinic] = await ctx.db
@@ -148,6 +158,7 @@ export const subscriptionRouter = createRouter({
       // Preview before card: set to the window's end while no trial exists.
       previewEndsAt:
         enforced && isPreviewPractice(practice) ? practice.previewEndsAt : null,
+      previewRemaining: allottedPreviewState(practice) ? await remainingPreviewAllotments(ctx.db, ctx.practiceId) : null,
       previewActive: enforced && hasPreviewAccess(practice),
       locationCount: counts.locationCount,
       billableSeatCount: counts.billableSeatCount,
@@ -224,9 +235,8 @@ export const subscriptionRouter = createRouter({
       z.object({
         tier: z.enum(["cloud"]).default("cloud"),
         billingCadence: z.enum(BILLING_CADENCES).default("month"),
-        // Where Stripe sends the admin back: the billing page (default) or
-        // the guided setup, which resumes where they left off.
-        returnTo: z.enum(["settings", "setup"]).default("settings"),
+        // Keep the two legacy destinations and accept allowlisted workspace paths during rollout.
+        returnTo: z.string().refine(value => value === "settings" || value === "setup" || (previewAllotmentsEnabled() && isCheckoutReturnPath(value)), "Invalid checkout return path").default("settings"),
       })
     )
     .mutation(async ({ ctx, input }) => {
@@ -295,6 +305,11 @@ export const subscriptionRouter = createRouter({
       const customerEmail =
         billingContactEmail(practice.email) ??
         billingContactEmail(ctx.session.user.email);
+      const returnUrl = (outcome: "success" | "cancelled") => {
+        if (input.returnTo === "setup") return `${base}/?setup=resume&checkout=${outcome}`;
+        if (input.returnTo === "settings") return `${base}/settings?tab=billing&checkout=${outcome}&plan=${input.billingCadence}`;
+        return `${base}${input.returnTo}`;
+      };
       const result = await createSubscriptionCheckoutSession({
         lineItems,
         practiceId: ctx.practiceId,
@@ -305,14 +320,8 @@ export const subscriptionRouter = createRouter({
         trialPeriodDays: activeTrialEnd || practice.trialEndsAt ? undefined : TRIAL_DAYS,
         billingCadence: input.billingCadence,
         source: "settings",
-        successUrl:
-          input.returnTo === "setup"
-            ? `${base}/?setup=resume&checkout=success`
-            : `${base}/settings?tab=billing&checkout=success&plan=${input.billingCadence}`,
-        cancelUrl:
-          input.returnTo === "setup"
-            ? `${base}/?setup=resume&checkout=cancelled`
-            : `${base}/settings?tab=billing&checkout=cancelled&plan=${input.billingCadence}`,
+        successUrl: returnUrl("success"),
+        cancelUrl: returnUrl("cancelled"),
       });
       const checkoutUrl = result?.url;
       if (!isSafeCheckoutRedirectUrl(checkoutUrl)) {

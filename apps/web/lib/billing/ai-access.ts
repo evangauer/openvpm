@@ -1,3 +1,4 @@
+import { allottedPreviewState, PREVIEW_ENDED } from "./preview-allotments";
 import { and, eq, isNull } from "drizzle-orm";
 import { practiceConversionMilestones, practices } from "@openpims/db";
 import type { Database } from "@openpims/db/client";
@@ -15,6 +16,7 @@ export const AI_SUBSCRIPTION_INACTIVE_MESSAGE =
 
 export type HostedAiAccessReason =
   | "allowed"
+  | "preview"
   | "billing_setup_required"
   | "subscription_inactive";
 
@@ -30,6 +32,7 @@ export interface HostedAiPracticeState {
   trialEndsAt: Date | string | null;
   stripeSubscriptionId: string | null;
   billingSetupRecorded: boolean;
+  previewEndsAt?: Date | string | null;
 }
 
 export function hostedAiAccessDecision(
@@ -42,6 +45,10 @@ export function hostedAiAccessDecision(
   if (!enforced) {
     return { allowed: true, reason: "allowed", message: null };
   }
+
+  const preview = allottedPreviewState({ ...practice, previewEndsAt: practice.previewEndsAt }, now);
+  if (preview === "active") return { allowed: true, reason: "preview", message: null };
+  if (preview === "ended") return { allowed: false, reason: "subscription_inactive", message: PREVIEW_ENDED };
 
   if (
     !hasHostedFullAccess(
@@ -90,6 +97,7 @@ export async function readHostedAiAccess(
 
   const [practice] = await db
     .select({
+      previewEndsAt: practices.previewEndsAt,
       tier: practices.subscriptionTier,
       billingStatus: practices.billingStatus,
       trialEndsAt: practices.trialEndsAt,
@@ -112,6 +120,7 @@ export async function readHostedAiAccess(
 
   return hostedAiAccessDecision(
     {
+      previewEndsAt: practice.previewEndsAt,
       tier: practice.tier,
       billingStatus: practice.billingStatus,
       trialEndsAt: practice.trialEndsAt,

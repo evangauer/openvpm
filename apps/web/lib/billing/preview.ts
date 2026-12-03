@@ -1,8 +1,7 @@
 /**
  * Preview before card: a hosted clinic shapes its workspace on sample data
- * before it is asked for payment details. The preview grants in-app setup
- * only. Anything that reaches people outside the clinic (email, texting, AI,
- * file storage, portal payments) still waits for the card-backed trial.
+ * before it is asked for payment details. Hosted allotments can extend
+ * workspace setup with limited AI, client email, visit forms and uploads.
  *
  * Client-safe: the register form uses the same arm assignment as the server
  * so its copy matches what registration will do.
@@ -62,8 +61,7 @@ export interface PreviewPracticeState {
 
 /**
  * The clinic started in a preview and has not yet started a trial or
- * subscription. True after the preview window closes, too: outbound sending
- * stays off until a card-backed trial exists.
+ * subscription. This also identifies an expired preview awaiting checkout.
  */
 export function isPreviewPractice(practice: PreviewPracticeState): boolean {
   return (

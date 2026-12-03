@@ -413,6 +413,7 @@ export const careRemindersRouter = createRouter({
             practiceInPreview: ctx.user.practiceInPreview,
             ip: ctx.ip,
             operation: "care_reminder",
+            previewDelivery: { email, sourceKey: dedupeKey },
           });
         } else {
           if (!reminder.clientPhone || !reminder.clientSmsConsent) {

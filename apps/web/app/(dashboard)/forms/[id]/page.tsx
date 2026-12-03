@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import { useParams, useRouter } from "next/navigation";
 import { ArrowLeft, Check, Copy, ExternalLink, Printer } from "lucide-react";
@@ -35,6 +35,38 @@ function CopyButton({ text, label }: { text: string; label: string }) {
       {copied ? "Copied" : label}
     </Button>
   );
+}
+
+function PreviewSharePanel({ id }: { id: string }) {
+  const [email, setEmail] = useState("");
+  const [link, setLink] = useState("");
+  const request = useRef("");
+  const utils = trpc.useUtils();
+  const issue = trpc.forms.issuePreviewLink.useMutation({
+    onError: error => toast.error(error.message),
+    onSuccess: (result, input) => {
+      setLink(formUrl(window.location.origin, result.linkId));
+      if (input.email) toast.success("Form link emailed");
+      request.current = "";
+      void utils.subscription.get.invalidate();
+    },
+  });
+  function issueLink(to?: string) {
+    request.current ||= crypto.randomUUID();
+    issue.mutate({ id, requestId: request.current, email: to });
+  }
+  return <section className="space-y-3 rounded-xl border bg-card p-4">
+    <h2 className="font-semibold">Share with one owner</h2>
+    <p className="text-sm">Each link accepts one submission. Email delivery requires a verified registering administrator and a client address on file.</p>
+    <form className="flex flex-wrap items-end gap-2" onSubmit={event => { event.preventDefault(); issueLink(email.trim()); }}>
+      <label className="grid gap-1 text-sm">Client email on file
+        <input type="email" required value={email} onChange={e => { setEmail(e.target.value); request.current = ""; }} className="rounded-md border px-3 py-2" />
+      </label>
+      <Button disabled={issue.isPending} type="submit">Email form link</Button>
+      <Button disabled={issue.isPending} type="button" variant="outline" onClick={() => issueLink()}>Create link to copy</Button>
+    </form>
+    {link && <div className="space-y-1"><p className="break-all text-sm">{link}</p><CopyButton text={link} label="Copy owner link" /></div>}
+  </section>;
 }
 
 function SharePanel({ linkId, title }: { linkId: string; title: string }) {
@@ -207,7 +239,7 @@ export default function FormBuilderPage() {
       </div>
 
       {form.data.linkId && form.data.definition.use === "link" && status === "published" ? (
-        <SharePanel linkId={form.data.linkId} title={form.data.definition.title} />
+        form.data.previewRequests ? <PreviewSharePanel id={id} /> : <SharePanel linkId={form.data.linkId} title={form.data.definition.title} />
       ) : null}
       {form.data.definition.use === "booking" && status === "published" ? (
         <p className="rounded-lg border bg-muted/40 p-3 text-sm">

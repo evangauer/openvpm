@@ -1,5 +1,6 @@
 "use client";
 
+import { PreviewPill } from "./preview-allotments";
 import Link from "next/link";
 import { useSession } from "next-auth/react";
 import { AlertTriangle, Clock, CreditCard, Loader2 } from "lucide-react";
@@ -17,13 +18,14 @@ export function TrialBadge() {
   const { data: session, status } = useSession();
   const isAdmin = status === "authenticated" && session?.user?.role === "admin";
 
-  const { data, isLoading, error } = trpc.subscription.get.useQuery(undefined, {
+  const subscription = trpc.subscription.get.useQuery(undefined, {
     enabled: isAdmin,
     staleTime: 5 * 60 * 1000,
     refetchOnWindowFocus: false,
     retry: false,
   });
 
+  const { data, isLoading, error } = subscription;
   if (!isAdmin) return null;
 
   if (isLoading) {
@@ -91,6 +93,11 @@ export function TrialBadge() {
         Billing connected · Manage billing
       </Link>
     );
+  }
+
+  if (data.previewRemaining && data.previewEndsAt) {
+    return <PreviewPill label={data.previewActive ? previewTimeLeftLabel(data.previewEndsAt) : "Preview ended"}
+      remaining={data.previewActive ? data.previewRemaining : null} refresh={() => void subscription.refetch()} />;
   }
 
   if (data.previewActive && data.previewEndsAt) {

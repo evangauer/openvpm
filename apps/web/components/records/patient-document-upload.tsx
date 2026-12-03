@@ -1,5 +1,6 @@
 "use client";
 
+import { PreviewRefusalAction } from "@/components/layout/preview-allotments";
 import { useRef, useState } from "react";
 import { useSession } from "next-auth/react";
 import { Loader2, Upload } from "lucide-react";
@@ -111,6 +112,7 @@ export function PatientDocumentUpload({ patientId }: { patientId: string }) {
         </Button>
       </div>
       {category === "lab-results" && <p className="mt-2 text-xs text-muted-foreground">The original report is saved in Documents. Results are not automatically entered into lab values.</p>}
+      {error && <PreviewRefusalAction message={error} />}
       {error && <p role="alert" className="mt-2 text-sm text-destructive">{error}</p>}
     </div>
   );

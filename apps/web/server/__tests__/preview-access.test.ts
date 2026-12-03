@@ -49,6 +49,9 @@ const probeRouter = createRouter({
   messaging: createRouter({
     orderNumber: protectedProcedure.mutation(() => "ordered"),
   }),
+  apiKeys: createRouter({ create: protectedProcedure.mutation(() => "created") }),
+  webhooks: createRouter({ create: protectedProcedure.mutation(() => "created") }),
+  billing: createRouter({ createCardPaymentCheckout: protectedProcedure.mutation(() => "checkout") }),
   inPreview: protectedProcedure.query(
     ({ ctx }) => ctx.session?.user.practiceInPreview,
   ),
@@ -122,6 +125,16 @@ describe("preview before card access", () => {
       code: "FORBIDDEN",
       message: expect.stringContaining("Start your free trial"),
     });
+  });
+
+  it("keeps phone purchases, API keys, webhooks, and card payments behind checkout with allotments enabled", async () => {
+    vi.stubEnv("HOSTED_PREVIEW_ALLOTMENTS_ENABLED", "true");
+    const caller = await callerFor(practiceState());
+    for (const blocked of [caller.messaging.orderNumber, caller.apiKeys.create, caller.webhooks.create, caller.billing.createCardPaymentCheckout]) {
+      await expect(blocked()).rejects.toMatchObject({ code: "FORBIDDEN", message: expect.stringContaining("Start your free trial") });
+    }
+    const expired = await callerFor(practiceState({ previewEndsAt: new Date(0) }));
+    await expect(expired.clients.create()).rejects.toThrow("Your preview has ended");
   });
 
   it("returns to read-only when the preview window closes", async () => {
