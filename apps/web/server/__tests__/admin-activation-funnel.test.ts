@@ -86,7 +86,7 @@ describe("admin activation funnel", () => {
           weekStart: "2026-06-15",
           jurisdictionCohort: "confirmedUs",
           signups: 4,
-          setupStarted: 3,
+          reachedWorkspace: 3,
           setupCompleted: 1,
           activated: 2,
           firstVisitCompleted: 1,
@@ -98,7 +98,7 @@ describe("admin activation funnel", () => {
           weekStart: "2026-06-22",
           jurisdictionCohort: "confirmedNonUs",
           signups: 6,
-          setupStarted: 4,
+          reachedWorkspace: 4,
           setupCompleted: 2,
           activated: 3,
           firstVisitCompleted: 2,
@@ -131,7 +131,7 @@ describe("admin activation funnel", () => {
       {
         weekStart: "2026-06-15",
         signups: 4,
-        setupStarted: 3,
+        reachedWorkspace: 3,
         setupCompleted: 1,
         activated: 2,
         firstVisitCompleted: 1,
@@ -142,7 +142,7 @@ describe("admin activation funnel", () => {
       {
         weekStart: "2026-06-22",
         signups: 6,
-        setupStarted: 4,
+        reachedWorkspace: 4,
         setupCompleted: 2,
         activated: 3,
         firstVisitCompleted: 2,
@@ -153,14 +153,14 @@ describe("admin activation funnel", () => {
     ]);
     expect(result.totals).toEqual({
       signups: 10,
-      setupStarted: 7,
+      reachedWorkspace: 7,
       setupCompleted: 3,
       activated: 5,
       firstVisitCompleted: 3,
       paymentMethodCollected: 5,
       firstPositivePayment: 3,
       currentlyActive: 3,
-      setupStartRate: 0.7,
+      reachedWorkspaceRate: 0.7,
       setupCompletionRate: 0.3,
       activationRate: 0.5,
       firstVisitCompletionRate: 0.3,
@@ -178,6 +178,9 @@ describe("admin activation funnel", () => {
       activated: 3,
       activationRate: 0.5,
     });
+    // Rows without an experiment arm are reported as unassigned.
+    expect(result.signupArms.unassigned).toMatchObject({ signups: 10 });
+    expect(result.signupArms.preview.signups).toBe(0);
     expect(result.jurisdictionCohorts.unknown.signups).toBe(0);
     expect(result.dataQuality).toMatchObject({
       confirmedUsSignups: 4,
@@ -218,7 +221,7 @@ describe("admin activation funnel", () => {
           weekStart: "2026-06-15",
           jurisdictionCohort: "confirmedUs",
           signups: 2,
-          setupStarted: 1,
+          reachedWorkspace: 1,
           setupCompleted: 1,
           activated: 1,
           firstVisitCompleted: 1,
@@ -230,7 +233,7 @@ describe("admin activation funnel", () => {
           weekStart: "2026-06-15",
           jurisdictionCohort: "unknown",
           signups: 1,
-          setupStarted: 0,
+          reachedWorkspace: 0,
           setupCompleted: 0,
           activated: 0,
           firstVisitCompleted: 0,
@@ -264,14 +267,14 @@ describe("admin activation funnel", () => {
 
     expect(result.totals).toEqual({
       signups: 0,
-      setupStarted: 0,
+      reachedWorkspace: 0,
       setupCompleted: 0,
       activated: 0,
       firstVisitCompleted: 0,
       paymentMethodCollected: 0,
       firstPositivePayment: 0,
       currentlyActive: 0,
-      setupStartRate: 0,
+      reachedWorkspaceRate: 0,
       setupCompletionRate: 0,
       activationRate: 0,
       firstVisitCompletionRate: 0,
@@ -288,7 +291,7 @@ describe("admin activation funnel", () => {
         {
           weekStart: "2026-06-29",
           signups: "2",
-          setupStarted: "1",
+          reachedWorkspace: "1",
           setupCompleted: "0",
           activated: "1",
           firstVisitCompleted: "1",
@@ -325,7 +328,10 @@ describe("admin activation funnel", () => {
     expect(source).toContain("pcm.milestone = 'activated'");
     expect(source).toContain("pcm.milestone = 'payment_method_collected'");
     expect(source).toContain("pcm.milestone = 'first_positive_payment'");
-    expect(source).toContain("onboardingIntentSelectedAt");
+    // Reaching the workspace needs access; registering alone never counts.
+    expect(source).toContain("'onboardingState' ->> 'workspaceOpenedAt'");
+    expect(source).not.toContain("'onboardingState' ->> 'journeyStepId'");
+    expect(source).toContain("'growthExperiments' -> 'previewBeforeCard' ->> 'arm'");
     expect(source).toContain(
       "paymentMethodRate: funnelRate(paymentMethodCollected, signups)",
     );

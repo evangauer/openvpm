@@ -7,6 +7,10 @@ import { withSystem } from "@/lib/tenant-db";
  *
  * - signup: a practice created inside the window (soft-deleted and explicitly
  *   analytics-excluded internal/test practices are excluded).
+ * - reached workspace: the clinic used its workspace with access (a trial,
+ *   subscription, or preview). Proven by the first-open marker, a completed
+ *   setup wizard, or activation; all three need access, so a clinic that
+ *   stopped at the card never counts. Registration alone does not.
  * - activated: exact, repairable milestone projected from the first real
  *   client and first real appointment creation timestamps.
  * - first visit completed: a real appointment has a completed visit_closeout.
@@ -27,7 +31,7 @@ export interface ActivationFunnelWeek {
   /** ISO date (YYYY-MM-DD) of the Monday the week starts on. */
   weekStart: string;
   signups: number;
-  setupStarted: number;
+  reachedWorkspace: number;
   setupCompleted: number;
   activated: number;
   firstVisitCompleted: number;
@@ -64,15 +68,15 @@ export interface FirstVisitBillingConversion {
 
 export interface ActivationFunnelTotals {
   signups: number;
-  setupStarted: number;
+  reachedWorkspace: number;
   setupCompleted: number;
   activated: number;
   firstVisitCompleted: number;
   paymentMethodCollected: number;
   firstPositivePayment: number;
   currentlyActive: number;
-  /** setupStarted / signups; 0 when there are no signups. */
-  setupStartRate: number;
+  /** reachedWorkspace / signups; 0 when there are no signups. */
+  reachedWorkspaceRate: number;
   /** setupCompleted / signups; 0 when there are no signups. */
   setupCompletionRate: number;
   /** activated / signups; 0 when there are no signups. */
@@ -92,6 +96,12 @@ export type ActivationFunnelJurisdictionCohort =
   | "confirmedNonUs"
   | "unknown";
 
+/**
+ * Arms of the preview-before-card signup experiment. `unassigned` covers
+ * signups made while no preview share was configured.
+ */
+export type ActivationFunnelSignupArm = "preview" | "control" | "unassigned";
+
 export interface ActivationFunnel {
   days: number;
   weeks: ActivationFunnelWeek[];
@@ -100,6 +110,8 @@ export interface ActivationFunnel {
     ActivationFunnelJurisdictionCohort,
     ActivationFunnelTotals
   >;
+  /** The same funnel split by preview-before-card experiment arm. */
+  signupArms: Record<ActivationFunnelSignupArm, ActivationFunnelTotals>;
   dataQuality: ActivationFunnelDataQuality;
   firstVisitBillingConversion: FirstVisitBillingConversion;
 }
@@ -112,8 +124,9 @@ export function funnelRate(part: number, whole: number): number {
 interface FunnelRow {
   weekStart: string;
   jurisdictionCohort?: string;
+  signupArm?: string;
   signups: number | string;
-  setupStarted: number | string;
+  reachedWorkspace: number | string;
   setupCompleted: number | string;
   activated: number | string;
   firstVisitCompleted: number | string;
@@ -150,7 +163,7 @@ function emptyWeek(weekStart: string): ActivationFunnelWeek {
   return {
     weekStart,
     signups: 0,
-    setupStarted: 0,
+    reachedWorkspace: 0,
     setupCompleted: 0,
     activated: 0,
     firstVisitCompleted: 0,
@@ -162,7 +175,10 @@ function emptyWeek(weekStart: string): ActivationFunnelWeek {
 
 function summarizeWeeks(weeks: ActivationFunnelWeek[]): ActivationFunnelTotals {
   const signups = weeks.reduce((sum, week) => sum + week.signups, 0);
-  const setupStarted = weeks.reduce((sum, week) => sum + week.setupStarted, 0);
+  const reachedWorkspace = weeks.reduce(
+    (sum, week) => sum + week.reachedWorkspace,
+    0,
+  );
   const setupCompleted = weeks.reduce(
     (sum, week) => sum + week.setupCompleted,
     0,
@@ -186,14 +202,14 @@ function summarizeWeeks(weeks: ActivationFunnelWeek[]): ActivationFunnelTotals {
   );
   return {
     signups,
-    setupStarted,
+    reachedWorkspace,
     setupCompleted,
     activated,
     firstVisitCompleted,
     paymentMethodCollected,
     firstPositivePayment,
     currentlyActive,
-    setupStartRate: funnelRate(setupStarted, signups),
+    reachedWorkspaceRate: funnelRate(reachedWorkspace, signups),
     setupCompletionRate: funnelRate(setupCompleted, signups),
     activationRate: funnelRate(activated, signups),
     firstVisitCompletionRate: funnelRate(firstVisitCompleted, signups),
@@ -211,6 +227,11 @@ function jurisdictionCohort(
 ): ActivationFunnelJurisdictionCohort {
   if (value === "confirmedUs" || value === "confirmedNonUs") return value;
   return "unknown";
+}
+
+function signupArm(value: string | undefined): ActivationFunnelSignupArm {
+  if (value === "preview" || value === "control") return value;
+  return "unassigned";
 }
 
 export async function computeActivationFunnel(
@@ -249,6 +270,11 @@ export async function computeActivationFunnel(
               then 'confirmedNonUs'
             else 'unknown'
           end as jurisdiction_cohort,
+          case p.settings -> 'growthExperiments' -> 'previewBeforeCard' ->> 'arm'
+            when 'preview' then 'preview'
+            when 'control' then 'control'
+            else 'unassigned'
+          end as signup_arm,
           date_trunc('week', p.created_at) as week_start
         from practices p
         where p.deleted_at is null
@@ -276,19 +302,19 @@ export async function computeActivationFunnel(
       select
         to_char(s.week_start, 'YYYY-MM-DD') as "weekStart",
         s.jurisdiction_cohort as "jurisdictionCohort",
+        s.signup_arm as "signupArm",
         count(*) filter (where mt.registered_at is not null)::int as "signups",
         count(*) filter (
           where mt.registered_at is not null
             and (
               nullif(
-                s.settings -> 'onboardingState' ->> 'onboardingIntentSelectedAt',
+                s.settings -> 'onboardingState' ->> 'workspaceOpenedAt',
                 ''
               ) is not null
-              or nullif(s.settings -> 'onboardingState' ->> 'journeyStepId', '')
-                is not null
               or nullif(s.settings ->> 'onboardingCompletedAt', '') is not null
+              or mt.activated_at is not null
             )
-        )::int as "setupStarted",
+        )::int as "reachedWorkspace",
         count(*) filter (
           where mt.registered_at is not null
             and nullif(s.settings ->> 'onboardingCompletedAt', '') is not null
@@ -328,8 +354,8 @@ export async function computeActivationFunnel(
         )::int as "currentlyActive"
       from signups s
       left join milestone_times mt on mt.practice_id = s.id
-      group by s.week_start, s.jurisdiction_cohort
-      order by s.week_start, s.jurisdiction_cohort
+      group by s.week_start, s.jurisdiction_cohort, s.signup_arm
+      order by s.week_start, s.jurisdiction_cohort, s.signup_arm
     `);
 
       const qualityResult = await tx.execute(sql`
@@ -495,8 +521,9 @@ export async function computeActivationFunnel(
   const rawWeeks = rowsFromExecute<FunnelRow>(cohortResult).map((row) => ({
     ...emptyWeek(String(row.weekStart)),
     jurisdictionCohort: jurisdictionCohort(row.jurisdictionCohort),
+    signupArm: signupArm(row.signupArm),
     signups: Number(row.signups) || 0,
-    setupStarted: Number(row.setupStarted) || 0,
+    reachedWorkspace: Number(row.reachedWorkspace) || 0,
     setupCompleted: Number(row.setupCompleted) || 0,
     activated: Number(row.activated) || 0,
     firstVisitCompleted: Number(row.firstVisitCompleted) || 0,
@@ -509,7 +536,7 @@ export async function computeActivationFunnel(
     const aggregate = weekly.get(row.weekStart) ?? emptyWeek(row.weekStart);
     for (const key of [
       "signups",
-      "setupStarted",
+      "reachedWorkspace",
       "setupCompleted",
       "activated",
       "firstVisitCompleted",
@@ -532,7 +559,9 @@ export async function computeActivationFunnel(
         cohort,
         rawWeeks
           .filter((week) => week.jurisdictionCohort === cohort)
-          .map(({ jurisdictionCohort: _cohort, ...week }) => week),
+          .map(
+            ({ jurisdictionCohort: _cohort, signupArm: _arm, ...week }) => week,
+          ),
       ] as const,
   );
   const quality = rowsFromExecute<DataQualityRow>(qualityResult)[0];
@@ -543,12 +572,25 @@ export async function computeActivationFunnel(
   const jurisdictionCohorts = Object.fromEntries(
     cohortWeeks.map(([cohort, rows]) => [cohort, summarizeWeeks(rows)]),
   ) as Record<ActivationFunnelJurisdictionCohort, ActivationFunnelTotals>;
+  const signupArms = Object.fromEntries(
+    (["preview", "control", "unassigned"] as const).map((arm) => [
+      arm,
+      summarizeWeeks(
+        rawWeeks
+          .filter((week) => week.signupArm === arm)
+          .map(
+            ({ jurisdictionCohort: _cohort, signupArm: _arm, ...week }) => week,
+          ),
+      ),
+    ]),
+  ) as Record<ActivationFunnelSignupArm, ActivationFunnelTotals>;
 
   return {
     days,
     weeks,
     totals: summarizeWeeks(weeks),
     jurisdictionCohorts,
+    signupArms,
     firstVisitBillingConversion: {
       maturedFirstVisits: Number(firstVisitBilling?.maturedFirstVisits) || 0,
       alreadyConnectedAtVisit:

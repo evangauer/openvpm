@@ -5,6 +5,8 @@ import { useRouter, useSearchParams } from "next/navigation";
 import { useSession } from "next-auth/react";
 import { AlertCircle, ArrowLeft, Check, Loader2 } from "lucide-react";
 import { trpc } from "@/lib/trpc";
+import { FUNNEL_EVENTS } from "@/lib/funnel-analytics";
+import { trackFunnelEvent } from "@/lib/track-funnel-event";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { EmptyState } from "@/components/common/empty-state";
@@ -153,6 +155,9 @@ function NewPatientForm() {
     onSuccess: (patient) => {
       toast.success("Patient created");
       if (firstClinicDay) {
+        trackFunnelEvent(FUNNEL_EVENTS.firstVisitStepCompleted, {
+          step: "patient",
+        });
         router.push(
           `/schedule?setup=first-visit&patient=${encodeURIComponent(patient.name)}`,
         );

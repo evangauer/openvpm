@@ -40,6 +40,8 @@ import {
 import { getOnboardingIntentOption } from "@/lib/onboarding/intent";
 import { trpc } from "@/lib/trpc";
 import { cn } from "@/lib/utils";
+import { FUNNEL_EVENTS } from "@/lib/funnel-analytics";
+import { trackFunnelEvent } from "@/lib/track-funnel-event";
 import type { StepProps } from "../journey-types";
 import { MigrationHelpRequest } from "../migration-help-request";
 
@@ -331,6 +333,11 @@ export function BringDataStep({ register, state, setState }: StepProps) {
   ) {
     const completedChanges = committed.imported + committed.reconciled;
     const committedAt = new Date().toISOString();
+    // Which file and source system, never what was in it.
+    trackFunnelEvent(FUNNEL_EVENTS.importCommitted, {
+      step: "data",
+      placement: `${migrationSource}:${mode}`,
+    });
     const nextKnownCompletedModes = MIGRATION_STEPS.flatMap(
       ({ mode: currentMode }) =>
         knownCompletedModes.includes(currentMode) || currentMode === mode

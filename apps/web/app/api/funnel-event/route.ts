@@ -38,6 +38,8 @@ const ALLOWED_PROP_KEYS = new Set([
   "system",
   "ms",
   "services",
+  "result",
+  "arm",
   "utm_source",
   "utm_medium",
   "utm_campaign",
@@ -77,7 +79,15 @@ const ALLOWED_ONBOARDING_STEPS = new Set([
   "data",
   "allSet",
   "first_action",
+  // Guided first clinic day after setup.
+  "client",
+  "patient",
+  "appointment",
 ]);
+/** How a visitor came back from Stripe Checkout. */
+const ALLOWED_CHECKOUT_RESULTS = new Set(["success", "cancelled"]);
+/** Arms of the preview-before-card signup experiment. */
+const ALLOWED_SIGNUP_ARMS = new Set(["preview", "control", "unassigned"]);
 const ALLOWED_BUILD_SCENES: ReadonlySet<string> = new Set(BUILD_SCENES);
 const ALLOWED_BUILD_CHAPTERS: ReadonlySet<string> = new Set(
   BUILD_STORY_CHAPTERS,
@@ -121,6 +131,11 @@ const eventSchema = z
       "build_scene_completed",
       "build_chapter_viewed",
       "build_gate_submitted",
+      "checkout_returned",
+      "workspace_opened",
+      "first_visit_step_completed",
+      "import_committed",
+      "migration_review_requested",
     ]),
     source: z
       .string()
@@ -185,6 +200,12 @@ function cleanProps(
       }
       if (key === "step") {
         return typeof value === "string" && ALLOWED_ONBOARDING_STEPS.has(value);
+      }
+      if (key === "result") {
+        return typeof value === "string" && ALLOWED_CHECKOUT_RESULTS.has(value);
+      }
+      if (key === "arm") {
+        return typeof value === "string" && ALLOWED_SIGNUP_ARMS.has(value);
       }
       if (key === "scene") {
         return typeof value === "string" && ALLOWED_BUILD_SCENES.has(value);

@@ -104,7 +104,7 @@ describe("computeJourneyFunnel", () => {
       paymentMethodRate: 0.2,
       positivePaymentRate: 1,
     });
-    expect(mocks.execute).toHaveBeenCalledTimes(3);
+    expect(mocks.execute).toHaveBeenCalledTimes(4);
     const errorSql = new PgDialect().sqlToQuery(
       mocks.execute.mock.calls[2]![0] as SQL,
     ).sql;

@@ -26,6 +26,34 @@ Current `billing_status=active` is reported separately as current state. It does
 not prove when a payment happened. A subscription id does not prove that a card
 was collected. Zero-dollar trial invoices do not prove a positive payment.
 
+### Between signup and activation
+
+Two practice-level measures explain where a new clinic stops before it is
+activated. Both appear on the platform admin page and in the weekly digest.
+
+- **Reached workspace** means an admin used the workspace with a trial, a
+  subscription, or a preview. The evidence is
+  `settings.onboardingState.workspaceOpenedAt`, written once by
+  `settings.markWorkspaceOpened`, or a completed setup wizard, or activation.
+  All three need access: the tRPC access gate refuses these mutations for a
+  read-only clinic. Registering alone never counts, so signups minus reached
+  workspace are the clinics that stopped at the card or never signed in.
+- **Signup arm** comes from `settings.growthExperiments.previewBeforeCard.arm`
+  (`preview` or `control`), assigned at registration while
+  `HOSTED_PREVIEW_PERCENT` is above 0. Signups made while it is 0 are
+  `unassigned`. The funnel is reported for each arm so the experiment can be
+  read without exporting clinic rows.
+
+Browser events add aggregate detail between these milestones. They are
+reported once per anonymous visitor, can be blocked like any browser
+telemetry, and are never a business-stage source of truth:
+`checkout_returned` (`result`: success or cancelled; `placement`: signup,
+settings, or setup), `workspace_opened` (`arm`, `model`),
+`first_visit_step_completed` (`step`: client, patient, or appointment in the
+guided first clinic day), `import_committed`, and
+`migration_review_requested`. They carry only fixed labels, never clinic,
+client, or patient data.
+
 ## Legacy quarantine
 
 Historical `funnel_events` named `registration`, `activation`, `card_added`, or

@@ -21,6 +21,8 @@ import {
 } from "lucide-react";
 import { toast } from "sonner";
 import { trpc } from "@/lib/trpc";
+import { FUNNEL_EVENTS } from "@/lib/funnel-analytics";
+import { trackFunnelEvent } from "@/lib/track-funnel-event";
 import { PrepareFieldVisitLink } from "@/components/patients/prepare-field-visit-link";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
@@ -1974,6 +1976,14 @@ function BookingForm({
 
   const createAppointment = trpc.appointments.create.useMutation({
     onSuccess: (appointment) => {
+      if (
+        new URLSearchParams(window.location.search).get("setup") ===
+        "first-visit"
+      ) {
+        trackFunnelEvent(FUNNEL_EVENTS.firstVisitStepCompleted, {
+          step: "appointment",
+        });
+      }
       toast.success("Appointment created", {
         action: {
           label: "Open visit",
