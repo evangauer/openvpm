@@ -4,6 +4,7 @@ import {
   and,
   isNull,
   gte,
+  getTableColumns,
   lte,
   lt,
   gt,
@@ -1948,14 +1949,19 @@ export const appointmentsRouter = createRouter({
 
   listTypes: protectedProcedure.query(async ({ ctx }) => {
     return ctx.db
-      .select()
+      .select(getTableColumns(appointmentTypes))
       .from(appointmentTypes)
+      .innerJoin(practices, eq(practices.id, appointmentTypes.practiceId))
       .where(
         and(
           eq(appointmentTypes.practiceId, ctx.practiceId),
-          activePracticePredicate(ctx.practiceId),
+          isNull(practices.deletedAt),
           isNull(appointmentTypes.deletedAt),
         ),
+      )
+      .orderBy(
+        desc(sql`coalesce((${practices.settings} -> 'buildFlow' -> 'preferredTypeIds') ? ${appointmentTypes.id}::text, false)`),
+        appointmentTypes.name,
       );
   }),
 

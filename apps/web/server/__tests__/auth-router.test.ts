@@ -38,7 +38,7 @@ const mocks = vi.hoisted(() => ({
     url: "https://checkout.stripe.com/signup-checkout",
   })),
   applyBuildServices: vi.fn(async () => undefined),
-  seedPractice: vi.fn(async () => undefined),
+  seedPractice: vi.fn(async () => ["type-1"]),
   seedDemoData: vi.fn(async () => ({})),
   billingEnforced: vi.fn(() => false),
   noCardTrialEnabled: vi.fn(() => false),
@@ -288,7 +288,7 @@ afterEach(() => {
   mocks.createSubscriptionCheckoutSession.mockResolvedValue({
     url: "https://checkout.stripe.com/signup-checkout",
   });
-  mocks.seedPractice.mockResolvedValue(undefined);
+  mocks.seedPractice.mockResolvedValue(["type-1"]);
   mocks.seedDemoData.mockResolvedValue({});
   vi.unstubAllEnvs();
 });
@@ -859,6 +859,12 @@ describe("auth router input validation", () => {
     // Even at a 100% preview share, the builder signup goes to Checkout.
     expect(insertValues.mock.calls[0]?.[0]).not.toHaveProperty("previewEndsAt");
     expect(mocks.createSubscriptionCheckoutSession).toHaveBeenCalled();
+    expect(mocks.seedPractice).toHaveBeenCalledWith(db, {
+      practiceId: "practice-1",
+      locationId: "location-1",
+      clinicModel: build.practiceType,
+      chosenServices: build.services,
+    });
     expect(mocks.applyBuildServices).toHaveBeenCalledWith(
       expect.anything(),
       "practice-1",
@@ -873,6 +879,7 @@ describe("auth router input validation", () => {
           practiceType: "mobile",
           currentSystem: "shepherd",
           serviceCount: 2,
+          preferredTypeIds: ["type-1"],
         }),
         growthExperiments: {
           signupFlow: { arm: "builder", assignedAt: expect.any(String) },

@@ -465,11 +465,14 @@ export const authRouter = createRouter({
           // or untracked sample rows. Seed and persist provenance inside the
           // same transaction as the practice, location, and owner.
           try {
-            await seedPractice(tx as unknown as Database, {
+            const preferredTypeIds = await seedPractice(tx as unknown as Database, {
               practiceId: createdPractice.id,
               locationId: createdLocation.id,
+              clinicModel: input.build?.practiceType ?? input.onboardingDraft?.clinicModel,
+              chosenServices: input.build?.services,
             });
             if (input.build) {
+              (practiceSettings.buildFlow as Record<string, unknown>).preferredTypeIds = preferredTypeIds;
               await applyBuildServices(
                 tx as unknown as Database,
                 createdPractice.id,
