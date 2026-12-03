@@ -52,10 +52,27 @@ export interface JourneyFunnelTotals {
   positivePaymentRate: number;
 }
 
+/**
+ * Browser events between signup and a first booked visit, counted once per
+ * anonymous visitor. Aggregate only, and blockable like any browser telemetry:
+ * the practice-level activation funnel stays the source of truth.
+ */
+export interface JourneyAfterSignup {
+  checkoutReturnedSuccess: number;
+  checkoutReturnedCancelled: number;
+  workspaceOpened: number;
+  firstVisitClients: number;
+  firstVisitPatients: number;
+  firstVisitAppointments: number;
+  importsCommitted: number;
+  migrationReviewsRequested: number;
+}
+
 export interface JourneyFunnel {
   days: number;
   weeks: JourneyFunnelWeek[];
   totals: JourneyFunnelTotals;
+  afterSignup: JourneyAfterSignup;
 }
 
 interface JourneyRow {
@@ -93,7 +110,8 @@ export async function computeJourneyFunnel(
     now.getTime() - ABANDONMENT_GRACE_DAYS * DAY_MS,
   ).toISOString();
 
-  const { weeklyResult, unattributedResult, errorsResult } = await withSystem(
+  const { weeklyResult, unattributedResult, errorsResult, afterSignupResult } =
+    await withSystem(
     db,
     async (tx) => {
       const weeklyResult = await tx.execute(sql`
@@ -298,7 +316,47 @@ export async function computeJourneyFunnel(
         and deleted_at is null
         and created_at >= ${windowStart}::timestamptz
     `);
-      return { weeklyResult, unattributedResult, errorsResult };
+      const afterSignupResult = await tx.execute(sql`
+      select
+        count(distinct anonymous_id) filter (
+          where event_name = 'checkout_returned'
+            and metadata ->> 'result' = 'success'
+        )::int as "checkoutReturnedSuccess",
+        count(distinct anonymous_id) filter (
+          where event_name = 'checkout_returned'
+            and metadata ->> 'result' = 'cancelled'
+        )::int as "checkoutReturnedCancelled",
+        count(distinct anonymous_id) filter (
+          where event_name = 'workspace_opened'
+        )::int as "workspaceOpened",
+        count(distinct anonymous_id) filter (
+          where event_name = 'first_visit_step_completed'
+            and metadata ->> 'step' = 'client'
+        )::int as "firstVisitClients",
+        count(distinct anonymous_id) filter (
+          where event_name = 'first_visit_step_completed'
+            and metadata ->> 'step' = 'patient'
+        )::int as "firstVisitPatients",
+        count(distinct anonymous_id) filter (
+          where event_name = 'first_visit_step_completed'
+            and metadata ->> 'step' = 'appointment'
+        )::int as "firstVisitAppointments",
+        count(distinct anonymous_id) filter (
+          where event_name = 'import_committed'
+        )::int as "importsCommitted",
+        count(distinct anonymous_id) filter (
+          where event_name = 'migration_review_requested'
+        )::int as "migrationReviewsRequested"
+      from funnel_events
+      where deleted_at is null
+        and created_at >= ${windowStart}::timestamptz
+        and event_name in (
+          'checkout_returned', 'workspace_opened',
+          'first_visit_step_completed', 'import_committed',
+          'migration_review_requested'
+        )
+    `);
+      return { weeklyResult, unattributedResult, errorsResult, afterSignupResult };
     },
   );
 
@@ -338,6 +396,12 @@ export async function computeJourneyFunnel(
   const repairableAttributionGaps =
     Number(unattributedRows[0]?.repairableGap) || 0;
   const errorRows = rowsFromExecute<{ count: number | string }>(errorsResult);
+  const afterSignupRow =
+    rowsFromExecute<Record<keyof JourneyAfterSignup, number | string>>(
+      afterSignupResult,
+    )[0];
+  const afterSignupCount = (key: keyof JourneyAfterSignup) =>
+    Number(afterSignupRow?.[key]) || 0;
 
   return {
     days,
@@ -379,6 +443,16 @@ export async function computeJourneyFunnel(
         firstPositivePayment,
         paymentMethodCollected,
       ),
+    },
+    afterSignup: {
+      checkoutReturnedSuccess: afterSignupCount("checkoutReturnedSuccess"),
+      checkoutReturnedCancelled: afterSignupCount("checkoutReturnedCancelled"),
+      workspaceOpened: afterSignupCount("workspaceOpened"),
+      firstVisitClients: afterSignupCount("firstVisitClients"),
+      firstVisitPatients: afterSignupCount("firstVisitPatients"),
+      firstVisitAppointments: afterSignupCount("firstVisitAppointments"),
+      importsCommitted: afterSignupCount("importsCommitted"),
+      migrationReviewsRequested: afterSignupCount("migrationReviewsRequested"),
     },
   };
 }

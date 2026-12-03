@@ -4,7 +4,7 @@ import { ImportRowIssues } from "@/components/settings/import-row-issues";
 
 import { useState, useCallback, useEffect, useRef, Suspense } from "react";
 import { useSession } from "next-auth/react";
-import { useSearchParams } from "next/navigation";
+import { useRouter, useSearchParams } from "next/navigation";
 import {
   Settings,
   Users,
@@ -72,6 +72,7 @@ import {
 import { useCurrencyFormatter } from "@/lib/locale/useCurrency";
 import { formatDateInputForTimeZone } from "@/lib/date-input";
 import { isSafeCheckoutRedirectUrl } from "@/lib/checkout-redirect";
+import { checkoutReturnFrom, withCheckoutReturn } from "@/lib/checkout-return";
 import { TRIAL_DAYS } from "@/lib/billing/plans";
 import { trialCalendarDaysLeft } from "@/lib/billing/trial-days";
 import { CloudBillingCadencePicker } from "@/components/billing/cloud-billing-cadence-picker";
@@ -1471,9 +1472,15 @@ function redirectToClientPaymentUrl(url: unknown) {
   window.location.href = url;
 }
 
+/** How long the billing page waits for Stripe to confirm a fresh Checkout. */
+const CHECKOUT_CONFIRM_WAIT_MS = 60_000;
+
 function BillingTab() {
   const utils = trpc.useUtils();
+  const router = useRouter();
   const searchParams = useSearchParams();
+  const checkoutReturn = checkoutReturnFrom(searchParams);
+  const [confirmUntil] = useState(() => Date.now() + CHECKOUT_CONFIRM_WAIT_MS);
   const [selectedCadence, setSelectedCadence] = useState<BillingCadence>(() =>
     billingCadenceFromQuery(searchParams.get("plan")),
   );
@@ -1482,7 +1489,25 @@ function BillingTab() {
     isLoading,
     error: billingError,
     refetch: refetchBilling,
-  } = trpc.subscription.get.useQuery();
+  } = trpc.subscription.get.useQuery(undefined, {
+    // Stripe confirms Checkout by webhook, usually within seconds of the
+    // return. Check again until it lands rather than showing a stale state.
+    refetchInterval: (query) =>
+      checkoutReturn?.result === "success" &&
+      query.state.data?.billingEnforced &&
+      !query.state.data.hasFullAccess &&
+      Date.now() < confirmUntil
+        ? 2_000
+        : false,
+  });
+  const signupConfirmed =
+    checkoutReturn?.result === "success" &&
+    checkoutReturn.from === "signup" &&
+    data?.hasFullAccess === true;
+  useEffect(() => {
+    // A new clinic that just started its trial belongs in its workspace.
+    if (signupConfirmed) router.replace(withCheckoutReturn("/", checkoutReturn));
+  }, [signupConfirmed, checkoutReturn, router]);
   const paymentAccount = trpc.billing.paymentAccountStatus.useQuery(undefined, {
     staleTime: 60_000,
   });
@@ -1608,7 +1633,14 @@ function BillingTab() {
 
   return (
     <div className="min-w-0 w-full max-w-full space-y-6">
-      {checkoutStatus === "cancelled" ? (
+      {checkoutStatus === "cancelled" && checkoutReturn?.from === "signup" && pendingTrial ? (
+        <div className="rounded-lg border border-primary/20 bg-primary/5 p-4 text-sm">
+          <p className="font-medium">Your clinic is saved</p>
+          <p className="mt-1 text-muted-foreground">
+            {`Checkout was canceled and nothing was charged. Start your ${TRIAL_DAYS}-day free trial below whenever you're ready, and your clinic opens with everything you set up.`}
+          </p>
+        </div>
+      ) : checkoutStatus === "cancelled" ? (
         <div className="rounded-lg border border-border bg-muted/50 p-4 text-sm">
           <p className="font-medium">Checkout was canceled</p>
           <p className="mt-1 text-muted-foreground">
@@ -1617,9 +1649,18 @@ function BillingTab() {
         </div>
       ) : null}
       {checkoutStatus === "success" ? (
-        <div className="rounded-lg border border-emerald-200 bg-emerald-50 p-4 text-sm text-emerald-900">
+        <div
+          role="status"
+          className="rounded-lg border border-emerald-200 bg-emerald-50 p-4 text-sm text-emerald-900"
+        >
           <p className="font-medium">Your billing details were received</p>
-          <p className="mt-1">OpenVPM is confirming the subscription now.</p>
+          <p className="mt-1">
+            {data.hasFullAccess
+              ? "Your subscription is confirmed."
+              : checkoutReturn?.from === "signup"
+                ? "OpenVPM is confirming your trial with Stripe. Your clinic opens as soon as it's confirmed, usually within a few seconds. If it takes longer, refresh this page."
+                : "OpenVPM is confirming the subscription now."}
+          </p>
         </div>
       ) : null}
 

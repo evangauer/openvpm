@@ -206,3 +206,56 @@ describe("settings.requestMigrationHelp", () => {
     expect(mocks.alertOps).not.toHaveBeenCalled();
   });
 });
+
+describe("settings.markWorkspaceOpened", () => {
+  it("records the first open and reports the signup arm", async () => {
+    const { db, updateSet } = createDb({
+      practiceRows: [],
+      updatedRows: [
+        {
+          settings: {
+            onboardingState: { clinicModel: "mobile" },
+            growthExperiments: { previewBeforeCard: { arm: "preview" } },
+          },
+        },
+      ],
+    });
+
+    await expect(callerWithRole(db).markWorkspaceOpened()).resolves.toEqual({
+      firstOpen: true,
+      arm: "preview",
+      model: "mobile",
+    });
+    expect(updateSet).toHaveBeenCalledTimes(1);
+  });
+
+  it("reports a later open without claiming a first open", async () => {
+    const { db } = createDb({ practiceRows: [], updatedRows: [] });
+
+    await expect(callerWithRole(db).markWorkspaceOpened()).resolves.toEqual({
+      firstOpen: false,
+    });
+  });
+
+  it("reports signups outside the experiment as unassigned", async () => {
+    const { db } = createDb({
+      practiceRows: [],
+      updatedRows: [{ settings: {} }],
+    });
+
+    await expect(callerWithRole(db).markWorkspaceOpened()).resolves.toEqual({
+      firstOpen: true,
+      arm: "unassigned",
+      model: null,
+    });
+  });
+
+  it("stays admin-only", async () => {
+    const { db, updateSet } = createDb({ practiceRows: [] });
+
+    await expect(
+      callerWithRole(db, "front_desk").markWorkspaceOpened(),
+    ).rejects.toMatchObject({ code: "FORBIDDEN" });
+    expect(updateSet).not.toHaveBeenCalled();
+  });
+});

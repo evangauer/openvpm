@@ -10,6 +10,7 @@ import { TourProvider } from "@/components/tour/tour-provider";
 import { OnboardingJourneyProvider } from "@/components/onboarding/journey-overlay";
 import { WelcomeProvider } from "@/components/welcome/welcome-provider";
 import { PendingLogoUpload } from "@/components/build/pending-logo-upload";
+import { ActivationTracker } from "@/components/onboarding/activation-tracker";
 import { BrandTheme } from "@/components/brand/brand-theme";
 import { VerifyEmailBanner } from "@/components/layout/verify-email-banner";
 import { DemoConversionBar } from "@/components/demo/demo-conversion-bar";
@@ -46,6 +47,7 @@ export default function DashboardLayout({
       <OnboardingJourneyProvider>
         <WelcomeProvider>
         <PendingLogoUpload />
+        <ActivationTracker />
         <div className="flex h-screen overflow-hidden">
           <Sidebar className="hidden lg:flex" />
           {mobileNavOpen && (

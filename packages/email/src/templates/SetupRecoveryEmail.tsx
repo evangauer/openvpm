@@ -30,7 +30,7 @@ export function SetupRecoveryEmail({
       brand={brand}
       preview={`Resume ${practiceName} at ${stepTitle}`}
       unsubscribeUrl={unsubscribeUrl}
-      recipientReason="You're receiving this because you started an OpenVPM trial."
+      recipientReason="You're receiving this because you registered an OpenVPM workspace."
     >
       <Heading>
         {attemptNumber === 1

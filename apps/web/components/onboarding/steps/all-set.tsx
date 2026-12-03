@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect } from "react";
+import Link from "next/link";
 import { CalendarPlus, CreditCard, UserPlus } from "lucide-react";
 import { FirstDayRecommendations } from "@/components/onboarding/first-day-recommendations";
 import { trpc } from "@/lib/trpc";
@@ -10,8 +11,8 @@ import type { JourneyState, StepHandle } from "../journey-types";
 /**
  * Closing step: turn setup momentum into the first real clinic action. The
  * overlay completes guided setup and routes to the action named here. A clinic
- * still in its preview sees the workspace it just shaped, then is asked for
- * the card that starts its trial.
+ * still in its preview goes to the same first real visit; starting the trial
+ * is offered alongside it rather than in its place.
  */
 export function AllSetStep({
   register,
@@ -27,21 +28,13 @@ export function AllSetStep({
   const inPreview = subscription.data?.previewActive === true;
 
   useEffect(() => {
-    register(
-      inPreview
-        ? {
-            continueLabel: "Start my free trial",
-            finishPath: "/settings?tab=billing&from=setup",
-            onContinue: async () => true,
-          }
-        : {
-            continueLabel: hasImportedData
-              ? "Book the first appointment"
-              : "Add the first real client",
-            onContinue: async () => true,
-          },
-    );
-  }, [hasImportedData, inPreview, register]);
+    register({
+      continueLabel: hasImportedData
+        ? "Book the first appointment"
+        : "Add the first real client",
+      onContinue: async () => true,
+    });
+  }, [hasImportedData, register]);
 
   const Icon = hasImportedData ? CalendarPlus : UserPlus;
 
@@ -54,11 +47,17 @@ export function AllSetStep({
           </span>
           <div className="max-w-3xl text-sm leading-6 text-slate-700">
             <p className="font-medium text-slate-900">
-              This is your clinic in OpenVPM. Ready to run it for real?
+              Your clinic is open in preview, with no card on file.
             </p>
             <p className="mt-1">
-              {`Start your ${TRIAL_DAYS}-day free trial to email and text clients, use the AI assistant, and invite your team. No charge until the trial ends, and everything you set up stays. Prefer to keep exploring? The trial button stays in the top bar.`}
+              {`Your preview lets you add real clients and book real visits. Start your ${TRIAL_DAYS}-day free trial to email and text clients, use the AI assistant, and invite your team. No charge until the trial ends, and everything you set up stays.`}
             </p>
+            <Link
+              href="/settings?tab=billing&from=setup"
+              className="mt-2 inline-flex min-h-10 items-center text-sm font-semibold text-primary underline-offset-4 hover:underline"
+            >
+              Start my free trial now
+            </Link>
           </div>
         </div>
       ) : null}

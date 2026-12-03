@@ -317,6 +317,51 @@ describe("/api/funnel-event", () => {
     }
   });
 
+  it("records the steps between signup and a first booked visit", async () => {
+    for (const [name, props] of [
+      ["checkout_returned", { result: "success", placement: "signup" }],
+      ["checkout_returned", { result: "cancelled", placement: "signup" }],
+      ["workspace_opened", { arm: "preview", model: "mobile" }],
+      ["first_visit_step_completed", { step: "client" }],
+      ["first_visit_step_completed", { step: "patient" }],
+      ["first_visit_step_completed", { step: "appointment" }],
+      ["import_committed", { step: "data", placement: "avimark:clients" }],
+      ["migration_review_requested", { placement: "other" }],
+    ] as const) {
+      mocks.insertFunnelEvent.mockClear();
+      const response = await POST(
+        request({
+          ...validEvent,
+          eventId: crypto.randomUUID(),
+          name,
+          props,
+        }),
+      );
+
+      expect(response.status).toBe(202);
+      expect(mocks.insertFunnelEvent).toHaveBeenCalledWith(
+        {},
+        expect.objectContaining({ eventName: name, metadata: props }),
+      );
+    }
+  });
+
+  it("keeps only known Checkout results and experiment arms", async () => {
+    const response = await POST(
+      request({
+        ...validEvent,
+        name: "checkout_returned",
+        props: { result: "owner@example.com", arm: "vip" },
+      }),
+    );
+
+    expect(response.status).toBe(202);
+    expect(mocks.insertFunnelEvent).toHaveBeenCalledWith(
+      {},
+      expect.objectContaining({ metadata: {} }),
+    );
+  });
+
   it("drops invented onboarding dimensions instead of storing free text", async () => {
     const response = await POST(
       request({

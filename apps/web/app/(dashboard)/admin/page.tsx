@@ -1660,11 +1660,13 @@ export default function AdminPage() {
                 </p>
               </div>
               <div>
-                <p className="text-sm text-muted-foreground">Setup started</p>
+                <p className="text-sm text-muted-foreground">
+                  Reached workspace
+                </p>
                 <p className="mt-1 font-heading text-2xl font-bold tabular-nums">
-                  {funnel.totals.setupStarted}
+                  {funnel.totals.reachedWorkspace}
                   <span className="ml-2 text-sm font-normal text-muted-foreground">
-                    {formatPct(funnel.totals.setupStartRate)}
+                    {formatPct(funnel.totals.reachedWorkspaceRate)}
                   </span>
                 </p>
               </div>
@@ -1730,7 +1732,32 @@ export default function AdminPage() {
               </div>
             </div>
             <p className="mt-3 text-xs text-muted-foreground">
-              Setup progress comes from the guided clinic setup. Activated =
+              {funnel.totals.signups - funnel.totals.reachedWorkspace} signup(s)
+              never reached their workspace (they stopped at the card or never
+              signed in) ·{" "}
+              {funnel.totals.reachedWorkspace - funnel.totals.activated} reached
+              it but have not booked a real visit yet.
+            </p>
+            <p className="mt-2 text-xs text-muted-foreground">
+              <span className="font-medium text-foreground">
+                Preview before card:
+              </span>{" "}
+              preview {funnel.signupArms.preview.signups} signup(s) →{" "}
+              {funnel.signupArms.preview.reachedWorkspace} reached workspace →{" "}
+              {funnel.signupArms.preview.activated} activated (
+              {formatPct(funnel.signupArms.preview.activationRate)}) →{" "}
+              {funnel.signupArms.preview.paymentMethodCollected} payment method
+              · card first {funnel.signupArms.control.signups} →{" "}
+              {funnel.signupArms.control.reachedWorkspace} →{" "}
+              {funnel.signupArms.control.activated} (
+              {formatPct(funnel.signupArms.control.activationRate)}) →{" "}
+              {funnel.signupArms.control.paymentMethodCollected} · not in the
+              experiment {funnel.signupArms.unassigned.signups}.
+            </p>
+            <p className="mt-3 text-xs text-muted-foreground">
+              Reached workspace = the clinic used its workspace with a trial,
+              subscription, or preview (first open, finished setup, or
+              activation); registering alone does not count. Activated =
               added a real client and booked a real visit. First visit done
               requires a completed clinical and billing closeout; its rate is
               measured from activated clinics. Payment method = a signed

@@ -3,6 +3,8 @@
 import { Check, Loader2, ShieldCheck } from "lucide-react";
 import { toast } from "sonner";
 import { trpc } from "@/lib/trpc";
+import { FUNNEL_EVENTS } from "@/lib/funnel-analytics";
+import { trackFunnelEvent } from "@/lib/track-funnel-event";
 
 /**
  * Requests a hands-on migration review without asking a clinic to email PHI or
@@ -27,6 +29,9 @@ export function MigrationHelpRequest({ source }: { source: string }) {
           : previous,
       );
       await utils.settings.getOnboardingState.invalidate();
+      trackFunnelEvent(FUNNEL_EVENTS.migrationReviewRequested, {
+        placement: result.source,
+      });
       toast.success("Migration review requested");
     },
     onError: (error) => toast.error(error.message),
