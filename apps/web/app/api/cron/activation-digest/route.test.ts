@@ -53,14 +53,14 @@ function jurisdictionTotals(
 ): ActivationFunnel["totals"] {
   return {
     signups,
-    setupStarted: 0,
+    reachedWorkspace: 0,
     setupCompleted: 0,
     activated,
     firstVisitCompleted: 0,
     paymentMethodCollected: 0,
     firstPositivePayment: 0,
     currentlyActive: 0,
-    setupStartRate: 0,
+    reachedWorkspaceRate: 0,
     setupCompletionRate: 0,
     activationRate: signups > 0 ? activated / signups : 0,
     firstVisitCompletionRate: 0,
@@ -79,14 +79,14 @@ function funnel(
     weeks: [],
     totals: {
       signups: 5,
-      setupStarted: 3,
+      reachedWorkspace: 3,
       setupCompleted: 2,
       activated: 2,
       firstVisitCompleted: 1,
       paymentMethodCollected: 2,
       firstPositivePayment: 1,
       currentlyActive: 1,
-      setupStartRate: 0.6,
+      reachedWorkspaceRate: 0.6,
       setupCompletionRate: 0.4,
       activationRate: 0.4,
       firstVisitCompletionRate: 0.5,
@@ -99,6 +99,11 @@ function funnel(
       confirmedUs: jurisdictionTotals(3, 2),
       confirmedNonUs: jurisdictionTotals(1, 0),
       unknown: jurisdictionTotals(1, 0),
+    },
+    signupArms: {
+      preview: jurisdictionTotals(2, 1),
+      control: jurisdictionTotals(2, 0),
+      unassigned: jurisdictionTotals(1, 1),
     },
     firstVisitBillingConversion: {
       maturedFirstVisits: 1,
@@ -158,6 +163,16 @@ function journey(days: number): JourneyFunnel {
       activationRate: 0.4,
       paymentMethodRate: 0.5,
       positivePaymentRate: 1,
+    },
+    afterSignup: {
+      checkoutReturnedSuccess: 2,
+      checkoutReturnedCancelled: 1,
+      workspaceOpened: 4,
+      firstVisitClients: 3,
+      firstVisitPatients: 3,
+      firstVisitAppointments: 2,
+      importsCommitted: 1,
+      migrationReviewsRequested: 1,
     },
   };
 }
@@ -272,6 +287,22 @@ describe("activation digest cron", () => {
       expect.objectContaining({
         html: expect.stringContaining("First visit done"),
       }),
+    );
+    const digestHtml =
+      (
+        mocks.sendEmail.mock.calls as unknown as Array<[{ html: string }]>
+      )[0]?.[0].html ?? "";
+    expect(digestHtml).toContain("Reached workspace");
+    expect(digestHtml).not.toContain("Setup started");
+    expect(digestHtml).toContain(
+      "<strong>Where signups stop:</strong> 2 never reached their workspace",
+    );
+    expect(digestHtml).toContain(
+      "<strong>Preview before card:</strong> preview 2 signup(s) → 0 reached workspace → 1 activated (50%)",
+    );
+    expect(digestHtml).toContain("card first 2 signup(s)");
+    expect(digestHtml).toContain(
+      "4 workspace(s) opened → first clinic day: 3 owner(s) → 3 pet(s) → 2 booking(s)",
     );
     expect(mocks.sendEmail).toHaveBeenCalledWith(
       expect.objectContaining({

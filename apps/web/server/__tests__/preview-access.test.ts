@@ -41,6 +41,7 @@ const HOUR = 60 * 60 * 1000;
 const probeRouter = createRouter({
   settings: createRouter({
     setJourneyProgress: protectedProcedure.mutation(() => "cursor-saved"),
+    markWorkspaceOpened: protectedProcedure.mutation(() => "opened"),
   }),
   clients: createRouter({
     create: protectedProcedure.mutation(() => "write-ok"),
@@ -111,6 +112,8 @@ describe("preview before card access", () => {
     const caller = await callerFor(practiceState());
     await expect(caller.clients.create()).resolves.toBe("write-ok");
     await expect(caller.inPreview()).resolves.toBe(true);
+    // Using the preview counts as reaching the workspace.
+    await expect(caller.settings.markWorkspaceOpened()).resolves.toBe("opened");
   });
 
   it("keeps provider purchases and outbound surfaces behind the trial", async () => {
@@ -140,6 +143,10 @@ describe("preview before card access", () => {
     });
     await expect(caller.inPreview()).resolves.toBe(false);
     await expect(caller.settings.setJourneyProgress()).resolves.toBe("cursor-saved");
+    // A clinic stuck at the card never counts as having reached its workspace.
+    await expect(caller.settings.markWorkspaceOpened()).rejects.toMatchObject({
+      code: "FORBIDDEN",
+    });
   });
 
   it("drops preview limits once the trial starts", async () => {

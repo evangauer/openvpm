@@ -689,8 +689,8 @@ describe("auth router input validation", () => {
         practiceId: "practice-1",
         customerEmail: "owner@example.com",
         trialPeriodDays: 14,
-        successUrl: "http://localhost:3000/login?checkout=success",
-        cancelUrl: "http://localhost:3000/login?checkout=cancelled",
+        successUrl: "http://localhost:3000/settings?tab=billing&checkout=success&from=signup",
+        cancelUrl: "http://localhost:3000/settings?tab=billing&checkout=cancelled&from=signup",
       }),
     );
   });
@@ -823,9 +823,8 @@ describe("auth router input validation", () => {
     );
   });
 
-  it("builds the workspace from Build your clinic and always gates on the card", async () => {
+  it("builds the workspace from Build your clinic and gates on the card by default", async () => {
     vi.stubEnv("STRIPE_PRICE_CLOUD_LOCATION", "price_location");
-    vi.stubEnv("HOSTED_PREVIEW_PERCENT", "100");
     mocks.billingEnforced.mockReturnValue(true);
     const { db, insertValues, updateSet } = createRegistrationDb();
     const acquisition = {
@@ -856,7 +855,7 @@ describe("auth router input validation", () => {
       onboardingRequired: false,
     });
 
-    // Even at a 100% preview share, the builder signup goes to Checkout.
+    // With no preview share configured, the builder signup goes to Checkout.
     expect(insertValues.mock.calls[0]?.[0]).not.toHaveProperty("previewEndsAt");
     expect(mocks.createSubscriptionCheckoutSession).toHaveBeenCalled();
     expect(mocks.seedPractice).toHaveBeenCalledWith(db, {
@@ -888,6 +887,48 @@ describe("auth router input validation", () => {
           clinicModel: "mobile",
           firstGoal: "import_records",
         }),
+      }),
+    });
+  });
+
+  it("opens a built workspace before the card for the builder's preview arm", async () => {
+    vi.stubEnv("STRIPE_PRICE_CLOUD_LOCATION", "price_location");
+    vi.stubEnv("HOSTED_PREVIEW_PERCENT", "100");
+    mocks.billingEnforced.mockReturnValue(true);
+    const { db, insertValues, updateSet } = createRegistrationDb();
+    const before = Date.now();
+
+    await expect(
+      callerWithDb(db).register({
+        email: "owner@example.com",
+        password: "password123",
+        practiceName: "Cedar Mobile Vet",
+        country: "US",
+        acquisition: { funnelId: "11111111-1111-4111-8111-111111111111" },
+        build: {
+          practiceType: "mobile",
+          brandColor: "#7C3AED",
+          services: [{ name: "House-Call Exam", price: 120 }],
+        },
+      }),
+    ).resolves.toMatchObject({ checkoutUrl: undefined, onboardingRequired: true });
+
+    expect(mocks.createSubscriptionCheckoutSession).not.toHaveBeenCalled();
+    const builderInsert = insertValues.mock.calls[0]?.[0] as Record<
+      string,
+      unknown
+    >;
+    const previewEndsAt = builderInsert.previewEndsAt as Date;
+    expect(previewEndsAt).toBeInstanceOf(Date);
+    expect(previewEndsAt.getTime() - before).toBeGreaterThanOrEqual(
+      72 * 60 * 60 * 1000 - 1000,
+    );
+    expect(updateSet).toHaveBeenCalledWith({
+      settings: expect.objectContaining({
+        growthExperiments: {
+          previewBeforeCard: { arm: "preview", assignedAt: expect.any(String) },
+          signupFlow: { arm: "builder", assignedAt: expect.any(String) },
+        },
       }),
     });
   });

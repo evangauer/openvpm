@@ -5,6 +5,8 @@ import { useRouter, useSearchParams } from "next/navigation";
 import { useSession } from "next-auth/react";
 import { AlertCircle, ArrowLeft, Loader2 } from "lucide-react";
 import { trpc } from "@/lib/trpc";
+import { FUNNEL_EVENTS } from "@/lib/funnel-analytics";
+import { trackFunnelEvent } from "@/lib/track-funnel-event";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Checkbox } from "@/components/ui/checkbox";
@@ -112,6 +114,9 @@ function NewClientForm({ firstClinicDay }: { firstClinicDay: boolean }) {
       await utils.clients.list.invalidate();
       toast.success("Client created");
       if (firstClinicDay) {
+        trackFunnelEvent(FUNNEL_EVENTS.firstVisitStepCompleted, {
+          step: "client",
+        });
         const ownerName = `${client.firstName} ${client.lastName}`;
         router.push(
           `/patients/new?clientId=${encodeURIComponent(client.id)}&clientName=${encodeURIComponent(ownerName)}&setup=first-visit`,
