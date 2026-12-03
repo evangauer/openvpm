@@ -2,6 +2,7 @@
 
 import { useEffect, useState } from "react";
 import Link from "next/link";
+import { PreviewAllotments } from "./preview-allotments";
 import { Gauge, X } from "lucide-react";
 import { trpc } from "@/lib/trpc";
 
@@ -43,6 +44,15 @@ export function UsageWarningBanner() {
     setDismissed(dismissKey ? readDismissed(dismissKey) : true);
   }, [dismissKey]);
 
+  if (status.data?.preview) {
+    return <details className="border-b bg-card px-4 py-2 text-sm" onToggle={event => {
+      if (event.currentTarget.open) void status.refetch();
+    }}>
+      <summary className="cursor-pointer">{status.data.preview.ended ? "Preview ended" : "Preview allowances"}</summary>
+      {!status.data.preview.ended && <PreviewAllotments remaining={status.data.preview.remaining} />}
+      <p>Ask your administrator to start the free trial. No charge today. Everything you set up stays.</p>
+    </details>;
+  }
   if (!status.data || notices.length === 0 || dismissed) return null;
   const stopped = notices.some((notice) => notice.trial && notice.level === 100);
 

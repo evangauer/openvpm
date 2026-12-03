@@ -52,6 +52,7 @@ vi.mock("@/lib/tenant-db", () => ({
 }));
 
 const { subscriptionRouter } = await import("../routers/subscription");
+const { createRouter } = await import("../trpc");
 const { TRIAL_DAYS } = await import("@/lib/billing/plans");
 
 const PRACTICE_ID = "00000000-0000-0000-0000-0000000000aa";
@@ -67,7 +68,7 @@ function callerWithDb(db: Record<string, unknown>) {
       practiceId: PRACTICE_ID,
     },
   };
-  return subscriptionRouter.createCaller({ db, session } as never);
+  return createRouter({ subscription: subscriptionRouter }).createCaller({ db, session } as never).subscription;
 }
 
 function createDb(selectResults: unknown[][]) {
@@ -286,6 +287,23 @@ describe("subscription checkout", () => {
           "https://app.example.com/settings?tab=billing&checkout=cancelled&plan=month",
       })
     );
+  });
+
+  it("returns the preview to the same staff page on completion or cancellation", async () => {
+    vi.stubEnv("HOSTED_BILLING_ENABLED", "true");
+    vi.stubEnv("HOSTED_PREVIEW_ALLOTMENTS_ENABLED", "true");
+    vi.stubEnv("STRIPE_PRICE_CLOUD_LOCATION", "price_location");
+    const caller = callerWithDb(createDb([[practice()]]));
+    const returnTo = "/schedule?view=week";
+    await caller.createCheckout({ returnTo });
+    expect(mocks.createSubscriptionCheckoutSession).toHaveBeenCalledWith(expect.objectContaining({
+      successUrl: "https://app.example.com/schedule?view=week&checkout=success&from=preview",
+      cancelUrl: "https://app.example.com/schedule?view=week&checkout=cancelled&from=preview",
+      trialPeriodDays: TRIAL_DAYS,
+    }));
+    await expect(caller.createCheckout({ returnTo: "//elsewhere.example/" })).rejects.toMatchObject({ code: "BAD_REQUEST" });
+    vi.stubEnv("HOSTED_PREVIEW_ALLOTMENTS_ENABLED", "false");
+    await expect(caller.createCheckout({ returnTo })).rejects.toMatchObject({ code: "BAD_REQUEST" });
   });
 
   it("uses the configured annual price when annual billing is selected", async () => {

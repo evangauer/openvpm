@@ -1,3 +1,10 @@
+import { createHash } from "node:crypto";
+import { assertOutboundEmailAllowed } from "@/lib/outbound-email-security";
+import { sendFormAlertEmail } from "@/lib/email";
+import { appBaseUrl } from "@/lib/app-url";
+import { allottedPreviewState, previewAllotmentsEnabled } from "@/lib/billing/preview-allotments";
+import { readPreviewState, reservePreview, reservePreviewAi } from "@/lib/billing/preview-reservations";
+import { lockPracticeForExternalSideEffects, RECOVERY_HOLD_BLOCK_MESSAGE } from "@/lib/recovery-hold";
 import { z } from "zod";
 import { and, desc, eq, inArray, isNull, sql } from "drizzle-orm";
 import { TRPCError } from "@trpc/server";
@@ -195,6 +202,7 @@ export const formsRouter = createRouter({
       linkId: row.linkId,
       revision: row.revision,
       publishedAt: row.publishedAt,
+      previewRequests: !!ctx.user.practiceInPreview && previewAllotmentsEnabled(),
       definition,
     };
   }),
@@ -279,6 +287,46 @@ export const formsRouter = createRouter({
       .where(and(eq(forms.id, row.id), eq(forms.practiceId, ctx.practiceId)));
     return { linkId };
   }),
+
+  issuePreviewLink: formBuilderProcedure
+    .input(z.object({ id: z.uuid(), requestId: z.uuidv4(), email: z.email().max(255).optional() }))
+    .mutation(async ({ ctx, input }) => {
+      if (!ctx.user.practiceInPreview || await readPreviewState(ctx.db, ctx.practiceId) !== "active") {
+        throw new TRPCError({ code: "FORBIDDEN", message: "Individual preview links require an active preview." });
+      }
+      if (!(await lockPracticeForExternalSideEffects(ctx.db, ctx.practiceId))) {
+        throw new TRPCError({ code: "FORBIDDEN", message: RECOVERY_HOLD_BLOCK_MESSAGE });
+      }
+      const form = await practiceFormRow(ctx.db, ctx.practiceId, input.id);
+      if (form.status !== "published" || form.use !== "link" || !form.linkId) throw formNotFound();
+      const email = input.email?.toLowerCase();
+      // Bind a retry to this form and recipient. The 128-bit token is also
+      // the Postgres UUID for its single allowed submission.
+      const token = createHash("sha256").update(`${form.id}:${input.requestId}:${email ?? "copy"}`).digest("hex").slice(0, 32);
+      const formRequestKey = `${form.id}:${token}`;
+      const linkId = `${form.linkId}.${token}`;
+      if (!email) {
+        await reservePreview(ctx.db, ctx.practiceId, "forms", 1, formRequestKey);
+        return { linkId };
+      }
+      // The provider retains idempotency keys for 24 hours. A later day's
+      // retry must reserve a fresh email before the provider can send again.
+      const deliveryKey = `preview-form:${formRequestKey}:${new Date().toISOString().slice(0, 10)}`;
+      await assertOutboundEmailAllowed({
+        practiceId: ctx.practiceId, practiceCreatedAt: ctx.user.practiceCreatedAt,
+        userId: ctx.user.id, userEmailVerifiedAt: ctx.user.emailVerifiedAt, ip: ctx.ip,
+        operation: "form_link", practiceInPreview: true,
+        previewDelivery: { email, formRequestKey, sourceKey: deliveryKey },
+      });
+      const sent = await sendFormAlertEmail({
+        to: email, practiceName: "OpenVPM", idempotencyKey: deliveryKey,
+        content: { subject: "Your veterinary visit form", paragraphs: ["Your veterinary clinic has asked you to complete a visit form."],
+          buttonLabel: "Open visit form", url: `${appBaseUrl()}/f/${linkId}`,
+          footnote: "Contact your clinic if you have questions about this request." },
+      });
+      if (!sent.success) throw new TRPCError({ code: "SERVICE_UNAVAILABLE", message: "The form email could not be confirmed. Retry this request." });
+      return { linkId };
+    }),
 
   pause: formBuilderProcedure.input(z.object({ id: z.string().uuid() })).mutation(async ({ ctx, input }) => {
     const row = await practiceFormRow(ctx.db, ctx.practiceId, input.id);
@@ -726,6 +774,7 @@ export const formsRouter = createRouter({
       if (!availability.allowed) throw new TRPCError({ code: "FORBIDDEN", message: availability.message! });
       const bytes = await readFormUpload(upload.storageKey);
       if (!bytes) throw new TRPCError({ code: "SERVICE_UNAVAILABLE", message: "The scan isn't available right now. Try again." });
+      if (aiAccess.reason === "preview") await reservePreviewAi(ctx.practiceId);
       let model: ModelUsage | null = null;
       let answers: FormAnswers;
       try {
@@ -904,11 +953,12 @@ export const formsRouter = createRouter({
       const digest = formSubmissionDigest({ formId: row.id, revision: row.revision, answers: input.answers });
       // Public procedures commit whatever ran before an error, so every check
       // comes before the first write.
+      const submissionRequestId = live.requestId ?? input.id;
       const sameSend = async () => {
         const [existing] = await ctx.db
           .select({ digest: formSubmissions.digest })
           .from(formSubmissions)
-          .where(and(eq(formSubmissions.practiceId, row.practiceId), eq(formSubmissions.requestId, input.id)))
+          .where(and(eq(formSubmissions.practiceId, row.practiceId), eq(formSubmissions.requestId, submissionRequestId)))
           .limit(1);
         if (!existing) return false;
         if (existing.digest !== digest)
@@ -931,7 +981,7 @@ export const formsRouter = createRouter({
           formName: definition.name,
           formRevision: row.revision,
           source: "link",
-          requestId: input.id,
+          requestId: submissionRequestId,
           digest,
           contact: formContact(sections),
           sections,
@@ -943,7 +993,7 @@ export const formsRouter = createRouter({
         await attachFormUploads(ctx.db, { practiceId: row.practiceId, submissionId, ids: uploadIds });
         // Only a newly saved send emails the clinic, after it commits; a retry
         // of the same send returned above or lands in the branch below.
-        ctx.postCommitEffect?.(async (rootDb) => queueFormAlert(rootDb, { practiceId: row.practiceId, submissionId }));
+        if (!live.requestId || !allottedPreviewState(live.practice)) ctx.postCommitEffect?.(async (rootDb) => queueFormAlert(rootDb, { practiceId: row.practiceId, submissionId }));
       }
       // A send that raced this one with the same id: its answers must match.
       else await sameSend();

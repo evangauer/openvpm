@@ -105,6 +105,7 @@ const mocks = vi.hoisted(() => {
       remaining: 29,
       resetAt: new Date("2026-08-10T12:10:00Z"),
     })),
+    reservePreview: vi.fn(async () => true),
     reserveManagedUpload: vi.fn(async () => reservation()),
     putAndVerifyManagedUpload: vi.fn(async () => ({
       status: "verified" as const,
@@ -120,6 +121,8 @@ const mocks = vi.hoisted(() => {
     lockPracticeForExternalSideEffects: vi.fn(async () => true),
   };
 });
+
+vi.mock("@/lib/billing/preview-reservations", () => ({ reservePreview: mocks.reservePreview }));
 
 vi.mock("@/lib/lab-report-intake", () => ({
   labReportIntakeEnabled: () =>
@@ -230,6 +233,19 @@ afterEach(() => {
 });
 
 describe("managed dashboard upload route", () => {
+  it.each([
+    [true, true, true, 201], [true, false, true, 403], [true, true, false, 403], [false, true, false, 201],
+  ] as const)("gates preview storage with hosted %s, flag %s, active %s", async (hosted, flag, active, status) => {
+    mocks.billingEnforced.mockReturnValue(hosted);
+    mocks.hasHostedFullAccess.mockReturnValue(false);
+    vi.stubEnv("HOSTED_PREVIEW_ALLOTMENTS_ENABLED", String(flag));
+    mocks.selectResults.push([mocks.activeAccount({ billingStatus: "none", trialEndsAt: null, previewEndsAt: new Date(Date.now() + (active ? 60000 : -60000)) })]);
+    const response = await POST(uploadRequest());
+    expect(response.status).toBe(status);
+    expect(mocks.reservePreview).toHaveBeenCalledTimes(hosted && flag && active ? 1 : 0);
+    if (status === 403) expect(mocks.putAndVerifyManagedUpload).not.toHaveBeenCalled();
+  });
+
   it("rejects oversized requests before auth or database work", async () => {
     const response = await POST(
       uploadRequest({ contentLength: UPLOAD_REQUEST_MAX_BYTES + 1 }),

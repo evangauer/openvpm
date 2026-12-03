@@ -1,3 +1,4 @@
+import { allottedPreviewState, PREVIEW_ENDED, PREVIEW_TRIAL_ONLY } from "@/lib/billing/preview-allotments";
 import { randomBytes } from "crypto";
 import bcrypt from "bcryptjs";
 import { eq, and, isNull } from "drizzle-orm";
@@ -193,6 +194,8 @@ export async function authenticateApiKey(
         tier: string | null;
         billingStatus: string | null;
         trialEndsAt: Date | string | null;
+        previewEndsAt: Date | string | null;
+        stripeSubscriptionId: string | null;
         recoveryHold: boolean;
       }
     | undefined;
@@ -203,6 +206,8 @@ export async function authenticateApiKey(
           tier: practices.subscriptionTier,
           billingStatus: practices.billingStatus,
           trialEndsAt: practices.trialEndsAt,
+          previewEndsAt: practices.previewEndsAt,
+          stripeSubscriptionId: practices.stripeSubscriptionId,
           recoveryHold: practices.recoveryHold,
         })
         .from(practices)
@@ -241,6 +246,8 @@ export async function authenticateApiKey(
   // Hosted read-only mode still allows read scopes. Write scopes and agent runs
   // require an active trial/subscription. Self-host skips this entirely.
   if (billingEnforced()) {
+    const preview = allottedPreviewState(practice);
+    if (preview) return err(preview === "ended" ? PREVIEW_ENDED : PREVIEW_TRIAL_ONLY, 403);
     if (
       writeLikeScope &&
       !hasHostedFullAccess(

@@ -134,6 +134,7 @@ function apiRequestWithoutKey() {
 
 afterEach(() => {
   vi.useRealTimers();
+  vi.unstubAllEnvs();
   vi.clearAllMocks();
   mocks.selectResults.length = 0;
   mocks.rateLimit.mockResolvedValue({
@@ -531,6 +532,17 @@ describe("authenticateApiKey", () => {
     expect(mocks.rateLimit).toHaveBeenCalledTimes(1);
     expect(mocks.db.select).toHaveBeenCalledTimes(2);
     expect(mocks.db.update).not.toHaveBeenCalled();
+  });
+
+  it.each([true, false])("blocks a pre-existing read key in an allotted preview (active %s)", async active => {
+    vi.stubEnv("HOSTED_PREVIEW_ALLOTMENTS_ENABLED", "true");
+    mocks.billingEnforced.mockReturnValue(true);
+    mocks.selectResults.push([{ id: "key_123", practiceId: "practice_123", keyHash: "stored-hash", scopes: ["clients:read"] }]);
+    mocks.selectResults.push([{ billingStatus: "none", previewEndsAt: new Date(Date.now() + (active ? 60000 : -60000)), trialEndsAt: null }]);
+    mocks.bcryptCompare.mockResolvedValueOnce(true);
+    const result = await authenticateApiKey(apiRequest(VALID_SHAPED_KEY), "clients:read");
+    expect(result.ok).toBe(false);
+    if (!result.ok) expect(result.response.status).toBe(403);
   });
 
   it("checks hosted write scopes against the verified practice row", async () => {

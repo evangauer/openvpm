@@ -1,3 +1,7 @@
+import { TRPCError } from "@trpc/server";
+import { allottedPreviewState, previewAllotmentsEnabled, PREVIEW_VERIFY_ADMIN } from "@/lib/billing/preview-allotments";
+import { previewColumns, previewRegistrar } from "@/lib/billing/preview-reservations";
+import { assertOutboundEmailAllowed } from "@/lib/outbound-email-security";
 import { NextResponse } from "next/server";
 import { eq, and, isNull, gte, lte, sql } from "drizzle-orm";
 import { db } from "@openpims/db/client";
@@ -136,6 +140,7 @@ export async function GET(request: Request) {
           startTime: appointments.startTime,
           endTime: appointments.endTime,
           practiceId: appointments.practiceId,
+          ...previewColumns,
           patientName: patients.name,
           clientId: appointments.clientId,
           clientFirstName: clients.firstName,
@@ -219,11 +224,12 @@ export async function GET(request: Request) {
             isNull(clients.deletedAt),
             eq(practices.appointmentRemindersEnabled, true),
             eq(practices.recoveryHold, false),
-            // A preview clinic has no card-backed trial yet: nothing leaves
-            // the app until it starts one.
+            // Only active allotted previews enter the sweep. Recheck the
+            // registrar, recipient and balance before an email leaves.
             sql`not (
               ${practices.previewEndsAt} is not null
               and ${practices.billingStatus} = 'none'
+              and (${!previewAllotmentsEnabled()} or ${practices.previewEndsAt} <= now())
               and ${practices.trialEndsAt} is null
               and ${practices.stripeSubscriptionId} is null
             )`,
@@ -352,6 +358,19 @@ export async function GET(request: Request) {
               currentRecipient.suppressionReason,
             ),
           };
+        }
+        if (allottedPreviewState(appt)) {
+          const registrar = await withTenant(db, appt.practiceId, tx => previewRegistrar(tx, appt.practiceId));
+          if (!registrar?.verified) return { result: "failed", reason: PREVIEW_VERIFY_ADMIN };
+          try {
+            await assertOutboundEmailAllowed({
+              practiceId: appt.practiceId, practiceCreatedAt: registrar.createdAt, userId: registrar.id,
+              userEmailVerifiedAt: registrar.verified, operation: "appointment_reminder", practiceInPreview: true,
+              previewDelivery: { email: clientEmail, sourceKey: appointmentReminderEmailIdempotencyKey(appt, claim.attempt) },
+            });
+          } catch (error) {
+            return { result: "failed", reason: error instanceof TRPCError ? error.message : "Email is temporarily unavailable." };
+          }
         }
         // Fenced by the claim, and holding the practice's shared recovery
         // lock through the provider request: restore's hold update drains an

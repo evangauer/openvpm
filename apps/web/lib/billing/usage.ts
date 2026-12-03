@@ -1,3 +1,4 @@
+import { allottedPreviewState } from "./preview-allotments";
 import { and, asc, eq, gte, isNotNull, isNull, lt, sql } from "drizzle-orm";
 import { db as rootDb, type Database } from "@openpims/db/client";
 import {
@@ -124,6 +125,8 @@ const PRACTICE_USAGE_COLUMNS = {
   tier: practices.subscriptionTier,
   billingStatus: practices.billingStatus,
   trialEndsAt: practices.trialEndsAt,
+  stripeSubscriptionId: practices.stripeSubscriptionId,
+  previewEndsAt: practices.previewEndsAt,
   billingCadence: practices.billingCadence,
   billingPeriodStart: practices.billingPeriodStart,
   billingPeriodEnd: practices.billingPeriodEnd,
@@ -135,6 +138,8 @@ const PRACTICE_USAGE_COLUMNS = {
 };
 
 export type PracticeUsageRow = PracticeUsageState & {
+  previewEndsAt: Date | null;
+  stripeSubscriptionId: string | null;
   id: string;
   recoveryHold: boolean;
   /** When the subscription first carried every overage price; null = never. */
@@ -209,7 +214,6 @@ async function insertUsageEvent(
 ): Promise<RecordedUsageEvent | null> {
   const unit = FEATURE_UNITS[input.feature];
   const quantity = wholeUnits(input.quantity, 1);
-  const billable = Math.min(wholeUnits(input.billableQuantity, quantity), quantity);
   const occurredAt = input.occurredAt ?? new Date();
   const sourceKey = input.sourceKey.trim().slice(0, 200);
   if (!sourceKey) throw new Error("Usage events need a source key.");
@@ -217,6 +221,10 @@ async function insertUsageEvent(
   const practice = await loadPracticeUsageState(tx, input.practiceId);
   if (!practice) return null;
 
+  // Keep provider cost evidence, while excluding pre-card work from the next trial or billing period.
+  const billable = allottedPreviewState(practice, occurredAt)
+    ? 0
+    : Math.min(wholeUnits(input.billableQuantity, quantity), quantity);
   await lockPracticeUnit(tx, input.practiceId, unit);
   const period = resolveUsagePeriod(practice, occurredAt);
   const allowance = unitAllowance(unit, practice, { at: occurredAt });

@@ -379,7 +379,7 @@ export async function sendVaccinationRecallReminders(
   ctx: {
     db: Database;
     practiceId: string;
-    beforeEmail: () => Promise<void>;
+    beforeEmail: (email: string) => Promise<void>;
   },
   patientIds: string[],
 ) {
@@ -449,7 +449,7 @@ export async function sendVaccinationRecallReminders(
         return { success: false as const };
       }
       try {
-        await ctx.beforeEmail();
+        await ctx.beforeEmail(clientEmail);
         return await sendVaccinationReminder({
           to: clientEmail,
           clientName: recipient.clientName,

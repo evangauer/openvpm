@@ -54,3 +54,4 @@ export * from "./offline-field-batches";
 export * from "./scribe-transcripts";
 export * from "./telemetry";
 export * from "./forms";
+export * from "./preview-allotments";

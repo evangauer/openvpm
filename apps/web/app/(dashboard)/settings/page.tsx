@@ -1,5 +1,6 @@
 "use client";
 
+import { PreviewAllotments, PreviewRefusalAction, StartFreeTrial } from "@/components/layout/preview-allotments";
 import { ImportRowIssues } from "@/components/settings/import-row-issues";
 
 import { useState, useCallback, useEffect, useRef, Suspense } from "react";
@@ -895,6 +896,7 @@ function PracticeInfoTab() {
                   </p>
                   {logoUploadError ? (
                     <div className="mt-2 flex items-center gap-2 text-xs text-destructive">
+                      {logoUploadError && <PreviewRefusalAction message={logoUploadError} />}
                       <span>{logoUploadError}</span>
                       {logoUploadAttemptRef.current ? (
                         <button
@@ -1693,7 +1695,9 @@ function BillingTab() {
                   : "Your Cloud subscription"}
               </h3>
               <p className="mt-2 max-w-xl text-sm leading-6 text-muted-foreground">
-                {pendingTrial && data.previewActive
+                {pendingTrial && data.previewActive && data.previewRemaining
+                  ? "Your preview includes the allowances below. Start your free trial to keep working. No charge today. Everything you set up stays."
+                  : pendingTrial && data.previewActive
                   ? `Your setup is saved. Add your card securely in Stripe Checkout to start your ${TRIAL_DAYS}-day trial and unlock email, texting, and AI. No charge today.`
                   : previewEnded
                   ? `Your preview has ended and everything you set up is saved. Add your card securely in Stripe Checkout to start your ${TRIAL_DAYS}-day trial and pick up where you left off. No charge today.`
@@ -1708,6 +1712,7 @@ function BillingTab() {
         </div>
 
         <div className="p-6 sm:p-8">
+          {data.previewActive && data.previewRemaining && <div className="mb-5"><PreviewAllotments remaining={data.previewRemaining} /></div>}
           {showReadOnlyNotice && !data.previewActive ? (
             <div className="mb-5 flex gap-3 rounded-md border border-amber-200 bg-amber-50 p-3 text-sm text-amber-900">
               <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />
@@ -1754,7 +1759,7 @@ function BillingTab() {
                       : "Stripe securely collects and stores your payment method."}
                   </p>
                 </div>
-                <Button
+                {data.previewRemaining ? <StartFreeTrial cadence={selectedCadence} disabled={!availableCadences.includes(selectedCadence)} /> : <Button
                   className="w-full gap-2 sm:w-auto"
                   disabled={
                     checkout.isPending ||
@@ -1773,7 +1778,7 @@ function BillingTab() {
                     <CreditCard className="size-4" />
                   )}
                   Continue to secure checkout
-                </Button>
+                </Button>}
               </div>
             </>
           ) : (

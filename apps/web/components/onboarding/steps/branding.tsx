@@ -1,5 +1,6 @@
 "use client";
 
+import { PreviewRefusalAction } from "@/components/layout/preview-allotments";
 import { useEffect, useRef, useState } from "react";
 import { AlertTriangle, ImageIcon, Loader2, Upload } from "lucide-react";
 import { trpc } from "@/lib/trpc";
@@ -211,6 +212,7 @@ export function BrandingStep({
             </p>
             {uploadError ? (
               <div className="mt-2 flex items-center gap-2 text-xs text-red-600">
+                {uploadError && <PreviewRefusalAction message={uploadError} />}
                 <span>{uploadError}</span>
                 {uploadAttemptRef.current ? (
                   <button

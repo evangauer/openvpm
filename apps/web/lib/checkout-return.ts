@@ -8,7 +8,7 @@ export const CHECKOUT_RESULTS = ["success", "cancelled"] as const;
 export type CheckoutResult = (typeof CHECKOUT_RESULTS)[number];
 
 /** Which Checkout the clinic came back from. */
-export const CHECKOUT_SOURCES = ["signup", "settings", "setup"] as const;
+export const CHECKOUT_SOURCES = ["signup", "settings", "setup", "preview"] as const;
 export type CheckoutSource = (typeof CHECKOUT_SOURCES)[number];
 
 export interface CheckoutReturn {

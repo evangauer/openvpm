@@ -117,6 +117,7 @@ export const agentRouter = createRouter({
           },
         });
       } catch (e) {
+        if (e instanceof TRPCError) throw e;
         if (e instanceof AgentBillingAccessError || e instanceof UsageCapReachedError) {
           throw new TRPCError({ code: "FORBIDDEN", message: e.message });
         }
