@@ -9,6 +9,15 @@ import {
 const NOW = new Date("2026-08-11T16:00:00Z");
 const TRIAL_END = new Date("2026-08-20T16:00:00Z");
 
+const trial = {
+  billingStatus: "trialing",
+  trialEndsAt: TRIAL_END,
+  previewEndsAt: null,
+  stripeSubscriptionId: null,
+  recipientVerified: true,
+  activated: false,
+} as const;
+
 describe("setup recovery policy", () => {
   it("derives the saved stage and authoritative last progress", () => {
     const state = setupRecoveryState(
@@ -24,7 +33,6 @@ describe("setup recovery policy", () => {
     );
 
     expect(state).toEqual({
-      completed: false,
       selfHost: false,
       helpRequested: false,
       stage: "data",
@@ -49,9 +57,7 @@ describe("setup recovery policy", () => {
     expect(
       setupRecoveryAttempt({
         now: NOW,
-        billingStatus: "trialing",
-        trialEndsAt: TRIAL_END,
-        activated: false,
+        ...trial,
         state,
         existingEmailCount: 0,
         lastEmailAt: null,
@@ -63,9 +69,7 @@ describe("setup recovery policy", () => {
     const state = setupRecoveryState({}, "2026-08-01T12:00:00Z");
     const input = {
       now: NOW,
-      billingStatus: "trialing",
-      trialEndsAt: TRIAL_END,
-      activated: false,
+      ...trial,
       state,
       existingEmailCount: 1,
     } as const;
@@ -85,7 +89,6 @@ describe("setup recovery policy", () => {
   });
 
   it.each([
-    ["completed", { onboardingCompletedAt: "2026-08-10T12:00:00Z" }],
     ["self host", { onboardingState: { onboardingIntent: "self_host" } }],
     [
       "help requested",
@@ -95,9 +98,7 @@ describe("setup recovery policy", () => {
     expect(
       setupRecoveryAttempt({
         now: NOW,
-        billingStatus: "trialing",
-        trialEndsAt: TRIAL_END,
-        activated: false,
+        ...trial,
         state: setupRecoveryState(settings, "2026-08-01T12:00:00Z"),
         existingEmailCount: 0,
         lastEmailAt: null,
@@ -109,8 +110,7 @@ describe("setup recovery policy", () => {
     const state = setupRecoveryState({}, "2026-08-01T12:00:00Z");
     const base = {
       now: NOW,
-      billingStatus: "trialing",
-      activated: false,
+      ...trial,
       state,
       lastEmailAt: "2026-08-07T12:00:00Z",
     };
@@ -128,6 +128,43 @@ describe("setup recovery policy", () => {
         existingEmailCount: 0,
       }),
     ).toBeNull();
+  });
+
+  it("uses wizard completion as progress toward the first real visit", () => {
+    const state = setupRecoveryState({
+      onboardingCompletedAt: "2026-08-11T15:00:00Z",
+      onboardingState: { journeyStepId: "data", journeyLastProgressAt: "2026-08-01T12:00:00Z" },
+    }, "2026-08-01T12:00:00Z");
+    expect(state.stage).toBe("first_day");
+    const input = { ...trial, state, now: NOW, existingEmailCount: 0, lastEmailAt: null };
+    expect(setupRecoveryAttempt(input)).toBeNull();
+    const nextDay = { ...input, now: new Date("2026-08-12T15:00:00Z") };
+    expect(setupRecoveryAttempt(nextDay)).toBe(1);
+    expect(setupRecoveryAttempt({ ...nextDay, activated: true })).toBeNull();
+  });
+
+  it("only includes open previews without a trial or subscription", () => {
+    const input = {
+      ...trial,
+      billingStatus: "none",
+      previewEndsAt: new Date(NOW.getTime() + 1),
+      trialEndsAt: null,
+      state: setupRecoveryState({}, "2026-08-01T12:00:00Z"),
+      now: NOW,
+      existingEmailCount: 0,
+      lastEmailAt: null,
+    };
+    expect(setupRecoveryAttempt(input)).toBe(1);
+    for (const change of [
+      { previewEndsAt: NOW },
+      { previewEndsAt: null },
+      { trialEndsAt: TRIAL_END },
+      { stripeSubscriptionId: "sub_example" },
+      { billingStatus: "active" },
+      { billingStatus: "trialing", trialEndsAt: "2026-08-13T16:00:00Z" },
+    ]) {
+      expect(setupRecoveryAttempt({ ...input, ...change })).toBeNull();
+    }
   });
 
   it("uses a bounded campaign-versioned dedupe key", () => {

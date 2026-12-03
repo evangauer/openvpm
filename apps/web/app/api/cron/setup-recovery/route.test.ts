@@ -68,6 +68,9 @@ function candidate(overrides: Record<string, unknown> = {}) {
     },
     adminEmail: "verified-owner@example.com",
     activated: false,
+    previewEndsAt: null,
+    stripeSubscriptionId: null,
+    recipientVerified: true,
     existingEmailCount: 0,
     lastEmailAt: null,
     ...overrides,
@@ -203,8 +206,38 @@ describe("setup recovery cron", () => {
     );
   });
 
-  it("queries only verified admins and excludes unsafe cohorts", () => {
+  it("invites an unverified preview admin to book after the wizard, once", async () => {
+    const preview = candidate({
+      billingStatus: "none",
+      trialEndsAt: null,
+      previewEndsAt: "2026-08-11T16:01:00Z",
+      recipientVerified: false,
+      settings: { onboardingCompletedAt: "2026-08-07T12:00:00Z" },
+    });
+    mocks.execute.mockResolvedValueOnce([
+      preview,
+      { ...preview, existingEmailCount: 1, lastEmailAt: "2026-08-07T12:00:00Z" },
+    ]);
+    const response = await GET(new Request("https://openvpm.test/api/cron/setup-recovery"));
+    await expect(response.json()).resolves.toMatchObject({ sent: 1, skipped: 1 });
+    expect(mocks.sendSetupRecoveryEmail).toHaveBeenCalledWith(expect.objectContaining({
+      nextAction: expect.stringContaining("one real client"),
+      resumeUrl: "/clients/new?setup=first-visit",
+      attemptNumber: 1,
+    }));
+    const recheck = mocks.sendOptionalPlatformEmail.mock.calls[0]![0].stillEligible!;
+    await expect(recheck({ execute: async () => [preview] })).resolves.toBe(true);
+    await expect(recheck({ execute: async () => [{ ...preview, adminEmail: "another@example.com" }] })).resolves.toBe(false);
+    vi.advanceTimersByTime(60_000);
+    await expect(recheck({ execute: async () => [preview] })).resolves.toBe(false);
+  });
+
+  it("queries the registering admin and filters ineligible practices before the batch limit", () => {
     expect(ROUTE_SOURCE).toContain("u.email_verified_at is not null");
+    expect(ROUTE_SOURCE).toContain("email_history.email_count = 0 or admin.verified");
+    expect(ROUTE_SOURCE).toContain("activation.milestone = 'activated'");
+    expect(ROUTE_SOURCE).toContain("activation.practice_id is null");
+    expect(ROUTE_SOURCE).toContain("p.preview_ends_at > now()");
     expect(ROUTE_SOURCE).toContain("p.recovery_hold = false");
     expect(ROUTE_SOURCE).toContain("p.settings ->> 'analyticsExcluded'");
     expect(ROUTE_SOURCE).toContain(
