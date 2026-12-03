@@ -2105,6 +2105,7 @@ function BookingForm({
           <h3 className="text-sm font-semibold">New Appointment</h3>
           <button
             type="button"
+            aria-label="Close new appointment"
             onClick={onClose}
             className="rounded-md p-1 hover:bg-muted transition-colors"
           >
@@ -2153,16 +2154,17 @@ function BookingForm({
 
           {/* Patient search */}
           <div>
-            <label className="text-xs font-medium text-muted-foreground">Patient</label>
+            <label htmlFor="new-appointment-patient" className="text-xs font-medium text-muted-foreground">Patient</label>
             {selectedPatient ? (
               <div className="mt-1 flex items-center gap-2 rounded-md border border-input bg-muted/50 px-3 py-2 text-sm">
-                <span className="flex-1">
+                <output id="new-appointment-patient" className="flex-1">
                   {selectedPatient.name}
                   {selectedPatient.species && (
                     <span className="text-muted-foreground"> ({selectedPatient.species})</span>
                   )}
-                </span>
+                </output>
                 <button
+                  aria-label={`Clear selected patient ${selectedPatient.name}`}
                   type="button"
                   onClick={() => {
                     setSelectedPatient(null);
@@ -2176,6 +2178,7 @@ function BookingForm({
             ) : (
               <div className="relative mt-1">
                 <Input
+                  id="new-appointment-patient"
                   placeholder="Search patients or owners..."
                   value={patientSearch}
                   maxLength={APPOINTMENT_PATIENT_SEARCH_MAX_LENGTH}
@@ -2241,8 +2244,9 @@ function BookingForm({
 
           {/* Appointment Type */}
           <div>
-            <label className="text-xs font-medium text-muted-foreground">Appointment Type</label>
+            <label htmlFor="new-appointment-type" className="text-xs font-medium text-muted-foreground">Appointment Type</label>
             <select
+              id="new-appointment-type"
               value={typeId}
               onChange={(e) => setTypeId(e.target.value)}
               disabled={appointmentTypesUnavailable}
@@ -2273,8 +2277,9 @@ function BookingForm({
 
           {/* Doctor */}
           <div>
-            <label className="text-xs font-medium text-muted-foreground">Doctor</label>
+            <label htmlFor="new-appointment-doctor" className="text-xs font-medium text-muted-foreground">Doctor</label>
             <select
+              id="new-appointment-doctor"
               value={doctorId}
               onChange={(e) => setDoctorId(e.target.value)}
               disabled={doctorsUnavailable}
@@ -2302,39 +2307,43 @@ function BookingForm({
           </div>
 
           {/* Room */}
-          <div>
-            <label className="text-xs font-medium text-muted-foreground">Room</label>
-            <select
-              value={roomId}
-              onChange={(e) => setRoomId(e.target.value)}
-              disabled={roomsUnavailable}
-              className="mt-1 h-9 w-full appearance-none rounded-md border border-input bg-background px-3 text-sm focus:outline-none focus:ring-2 focus:ring-ring"
-            >
-              <option value="">
-                {roomsUnavailable ? "Rooms unavailable" : "Select room..."}
-              </option>
-              {roomsList?.map((r) => (
-                <option key={r.id} value={r.id}>
-                  {r.name}
+          {locationId && (roomsUnavailable || Boolean(roomsList?.length)) && (
+            <div>
+              <label htmlFor="new-appointment-room" className="text-xs font-medium text-muted-foreground">Room</label>
+              <select
+                id="new-appointment-room"
+                value={roomId}
+                onChange={(e) => setRoomId(e.target.value)}
+                disabled={roomsUnavailable}
+                className="mt-1 h-9 w-full appearance-none rounded-md border border-input bg-background px-3 text-sm focus:outline-none focus:ring-2 focus:ring-ring"
+              >
+                <option value="">
+                  {roomsUnavailable ? "Rooms unavailable" : "Select room..."}
                 </option>
-              ))}
-            </select>
-            {roomsQuery.error || roomsMissing ? (
-              <p className="mt-1 text-xs text-destructive">
-                {roomsQuery.error?.message ??
-                  "Unable to load rooms. Please retry."}
-              </p>
-            ) : roomsQuery.isLoading ? (
-              <p className="mt-1 text-xs text-muted-foreground">
-                Loading rooms...
-              </p>
-            ) : null}
-          </div>
+                {roomsList?.map((r) => (
+                  <option key={r.id} value={r.id}>
+                    {r.name}
+                  </option>
+                ))}
+              </select>
+              {roomsQuery.error || roomsMissing ? (
+                <p className="mt-1 text-xs text-destructive">
+                  {roomsQuery.error?.message ??
+                    "Unable to load rooms. Please retry."}
+                </p>
+              ) : roomsQuery.isLoading ? (
+                <p className="mt-1 text-xs text-muted-foreground">
+                  Loading rooms...
+                </p>
+              ) : null}
+            </div>
+          )}
 
           {/* Date */}
           <div>
-            <label className="text-xs font-medium text-muted-foreground">Date</label>
+            <label htmlFor="new-appointment-date" className="text-xs font-medium text-muted-foreground">Date</label>
             <Input
+              id="new-appointment-date"
               type="date"
               value={date}
               aria-invalid={!hasValidDate}
@@ -2345,8 +2354,9 @@ function BookingForm({
 
           {/* Start Time */}
           <div>
-            <label className="text-xs font-medium text-muted-foreground">Start Time</label>
+            <label htmlFor="new-appointment-start" className="text-xs font-medium text-muted-foreground">Start Time</label>
             <select
+              id="new-appointment-start"
               value={startTime}
               onChange={(e) => setStartTime(e.target.value)}
               className="mt-1 h-9 w-full appearance-none rounded-md border border-input bg-background px-3 text-sm focus:outline-none focus:ring-2 focus:ring-ring"
@@ -2361,8 +2371,9 @@ function BookingForm({
 
           {/* Duration */}
           <div>
-            <label className="text-xs font-medium text-muted-foreground">Duration (minutes)</label>
+            <label htmlFor="new-appointment-duration" className="text-xs font-medium text-muted-foreground">Duration (minutes)</label>
             <Input
+              id="new-appointment-duration"
               type="number"
               min={APPOINTMENT_DURATION_MIN_MINUTES}
               max={APPOINTMENT_DURATION_MAX_MINUTES}
@@ -2376,8 +2387,9 @@ function BookingForm({
 
           {/* Recurrence */}
           <div className="rounded-md border border-border bg-muted/30 p-3">
-            <label className="flex items-center gap-2 text-sm font-medium">
+            <label htmlFor="new-appointment-repeat" className="flex items-center gap-2 text-sm font-medium">
               <Checkbox
+                id="new-appointment-repeat"
                 checked={isRecurring}
                 onChange={(e) => setIsRecurring(e.target.checked)}
               />
@@ -2387,10 +2399,11 @@ function BookingForm({
             {isRecurring && (
               <div className="mt-3 grid gap-3 sm:grid-cols-3">
                 <div>
-                  <label className="text-xs font-medium text-muted-foreground">
+                  <label htmlFor="new-appointment-frequency" className="text-xs font-medium text-muted-foreground">
                     Frequency
                   </label>
                   <select
+                    id="new-appointment-frequency"
                     value={recurrenceFrequency}
                     onChange={(e) =>
                       setRecurrenceFrequency(e.target.value as RecurrenceFrequency)
@@ -2403,10 +2416,11 @@ function BookingForm({
                   </select>
                 </div>
                 <div>
-                  <label className="text-xs font-medium text-muted-foreground">
+                  <label htmlFor="new-appointment-interval" className="text-xs font-medium text-muted-foreground">
                     Every
                   </label>
                   <Input
+                    id="new-appointment-interval"
                     type="number"
                     min={APPOINTMENT_RECURRENCE_INTERVAL_MIN}
                     max={APPOINTMENT_RECURRENCE_INTERVAL_MAX}
@@ -2418,10 +2432,11 @@ function BookingForm({
                   />
                 </div>
                 <div>
-                  <label className="text-xs font-medium text-muted-foreground">
+                  <label htmlFor="new-appointment-occurrences" className="text-xs font-medium text-muted-foreground">
                     Occurrences
                   </label>
                   <Input
+                    id="new-appointment-occurrences"
                     type="number"
                     min={APPOINTMENT_RECURRENCE_OCCURRENCES_MIN}
                     max={APPOINTMENT_RECURRENCE_OCCURRENCES_MAX}
@@ -2445,8 +2460,9 @@ function BookingForm({
 
           {/* Notes */}
           <div>
-            <label className="text-xs font-medium text-muted-foreground">Notes</label>
+            <label htmlFor="new-appointment-notes" className="text-xs font-medium text-muted-foreground">Notes</label>
             <textarea
+              id="new-appointment-notes"
               value={notes}
               maxLength={APPOINTMENT_NOTES_MAX_LENGTH}
               aria-invalid={!hasValidNotes}
