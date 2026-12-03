@@ -1349,5 +1349,278 @@
         36
       ]
     }
+  },
+  "forms": {
+    "file": "forms.jpg",
+    "width": 1280,
+    "height": 800,
+    "targets": {
+      "nav-forms": [
+        8,
+        482,
+        223,
+        36
+      ],
+      "tabs": [
+        264,
+        160,
+        992,
+        30
+      ],
+      "new-form": [
+        1135,
+        80,
+        121,
+        40
+      ],
+      "paper-form": [
+        952,
+        80,
+        175,
+        40
+      ],
+      "actions": [
+        952,
+        80,
+        304,
+        40
+      ],
+      "filters": [
+        264,
+        214,
+        992,
+        36
+      ],
+      "inbox": [
+        264,
+        266,
+        992,
+        70
+      ]
+    }
+  },
+  "forms-new": {
+    "file": "forms-new.jpg",
+    "width": 1280,
+    "height": 800,
+    "targets": {
+      "templates": [
+        264,
+        160,
+        992,
+        286
+      ],
+      "new-client": [
+        281,
+        229,
+        311,
+        94
+      ]
+    }
+  },
+  "form-share": {
+    "file": "form-share.jpg",
+    "width": 1280,
+    "height": 800,
+    "targets": {
+      "title": [
+        264,
+        108,
+        270,
+        32
+      ],
+      "actions": [
+        1005,
+        80,
+        251,
+        40
+      ],
+      "pause": [
+        1005,
+        80,
+        75,
+        40
+      ],
+      "print": [
+        1088,
+        80,
+        85,
+        40
+      ],
+      "share": [
+        264,
+        164,
+        992,
+        324
+      ],
+      "qr": [
+        281,
+        221,
+        154,
+        250
+      ],
+      "link": [
+        451,
+        241,
+        788,
+        36
+      ],
+      "embed": [
+        451,
+        349,
+        788,
+        82
+      ]
+    }
+  },
+  "form-builder": {
+    "file": "form-builder.jpg",
+    "width": 1280,
+    "height": 800,
+    "targets": {
+      "sections": [
+        264,
+        80,
+        552,
+        1359
+      ],
+      "question": [
+        281,
+        619,
+        518,
+        383
+      ],
+      "preview": [
+        840,
+        96,
+        416,
+        768
+      ]
+    }
+  },
+  "form-look": {
+    "file": "form-look.jpg",
+    "width": 1280,
+    "height": 800,
+    "targets": {
+      "look": [
+        264,
+        184,
+        552,
+        592
+      ]
+    }
+  },
+  "form-submission": {
+    "file": "form-submission.jpg",
+    "width": 1280,
+    "height": 800,
+    "targets": {
+      "answers": [
+        264,
+        212,
+        616,
+        174
+      ],
+      "file": [
+        904,
+        80,
+        352,
+        369
+      ],
+      "client": [
+        921,
+        137,
+        318,
+        126
+      ],
+      "pets": [
+        921,
+        279,
+        318,
+        97
+      ],
+      "file-button": [
+        921,
+        392,
+        318,
+        40
+      ],
+      "dismiss": [
+        921,
+        482,
+        167,
+        36
+      ]
+    }
+  },
+  "forms-paper": {
+    "file": "forms-paper.jpg",
+    "width": 1280,
+    "height": 800,
+    "targets": {
+      "panel": [
+        264,
+        160,
+        992,
+        216
+      ],
+      "which": [
+        281,
+        237,
+        473,
+        66
+      ],
+      "photo": [
+        766,
+        237,
+        473,
+        66
+      ],
+      "read": [
+        281,
+        319,
+        93,
+        40
+      ]
+    }
+  },
+  "form-paper-check": {
+    "file": "form-paper-check.jpg",
+    "width": 1280,
+    "height": 800,
+    "targets": {
+      "scan": [
+        264,
+        188,
+        484,
+        626
+      ],
+      "answers": [
+        772,
+        188,
+        484,
+        2259
+      ]
+    }
+  },
+  "settings-booking-intake": {
+    "file": "settings-booking-intake.jpg",
+    "width": 1280,
+    "height": 800,
+    "targets": {
+      "intake": [
+        520,
+        80,
+        736,
+        686
+      ],
+      "source": [
+        537,
+        177,
+        702,
+        104
+      ]
+    }
   }
 }

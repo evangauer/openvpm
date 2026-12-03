@@ -21,8 +21,10 @@ drill pass.
   labs plus their immutable completion/review/follow-up history, procedures,
   prescriptions, problem lists, cases, treatment plans,
   controlled-substance log), clients and patients, scheduling, billing
-  (invoices, items, payments, adjustments, claims), inventory, staff, and the
-  audit log. The canonical section list is `PRACTICE_EXPORT_SECTIONS` in
+  (invoices, items, payments, adjustments, claims), inventory, staff, visit
+  forms (form definitions, owners' submitted answers whether filed, waiting
+  or dismissed, and the manifests of their attachments), and the audit log.
+  The canonical section list is `PRACTICE_EXPORT_SECTIONS` in
   `apps/web/lib/backup/export.ts`.
 - **Recovery identity:** format v6 includes a sanitized top-level `practice`
   snapshot for a reviewed database-owner bootstrap. It preserves the original
@@ -54,6 +56,14 @@ drill pass.
   database recovery can reuse surviving objects or independently retained
   copies. A fresh-practice restore with file manifests is rejected because its
   source-practice keys would be unusable.
+- **Visit-form attachments are manifests too.** The `formUploads` section
+  holds each owner attachment or paper scan's storage key
+  (`{practiceId}/form-uploads/{id}`), byte size and SHA-256, not its bytes.
+  Once a submission is filed its attachments are also `files` rows and follow
+  the attachment recovery path above. Attachments on submissions that are not
+  filed yet exist only in primary object storage. Files an owner attached but
+  never sent are not clinic data and are left out. A backup with `formUploads`
+  rows, like one with `files` rows, restores only into its original practice.
 - **Independent evidence:** when the controlled replica rollout includes the
   practice, the cron also writes a checksum-addressed JSON object beneath
   `database-backups/v2/{practiceId}/{YYYY-MM-DD}/` and a checksum-addressed
@@ -139,10 +149,11 @@ a complete recovery source for that incident.
    you have one from before the incident.)
 
 3. **Choose the empty target practice:**
-   - If the backup contains any `files` rows, use only its original practice.
+   - If the backup contains any `files` or `formUploads` rows, use only its
+     original practice.
      Stop if that practice identity no longer exists; do not register a
      replacement practice and do not rewrite storage keys by hand.
-   - If the backup contains no `files` rows, you may register a fresh practice
+   - If the backup contains neither, you may register a fresh practice
      and log in as its admin. [~4s]
 
 4. **Empty the target.** New practices are seeded with sample pets so the

@@ -271,4 +271,154 @@ export const administration: Guide[] = [
     ],
     next: "set-up-client-card-payments",
   },
+  {
+    slug: "build-and-share-a-visit-form",
+    title: "Build and share a visit form",
+    summary: "Turn a ready-made form into your own, publish it, and send owners the link.",
+    category: "administration",
+    area: "forms",
+    audience: "Admins",
+    minutes: 8,
+    keywords: ["form builder", "intake form", "questionnaire", "new client form", "registration form", "paperwork", "online form", "embed", "website", "qr code", "link", "publish", "pause", "refill request", "boarding", "surgery"],
+    steps: [
+      {
+        id: "start",
+        title: "Start from a ready-made form",
+        body: [
+          "Go to [[Forms]] and choose [[New form]]. Pick the form closest to what you need ((1)): new client and pet, prescription refill request, boarding and grooming, surgery and anesthesia, or previsit intake.",
+          "It opens in the builder as a draft. Nothing is shared until you publish it.",
+        ],
+        tip: "**Previsit intake** is a booking form. It's asked on your online booking page instead of shared by link. See [Ask intake questions with online booking](/guides/ask-intake-questions-with-online-booking).",
+        shot: {
+          id: "forms-new",
+          focus: "templates",
+          pad: 12,
+          callouts: ["new-client"],
+          alt: "The ready-made forms to start from, with New client and pet highlighted",
+        },
+      },
+      {
+        id: "questions",
+        title: "Edit the questions and sections",
+        body: [
+          "Click a question ((1)) to change its wording, answer type, and help text, and whether it's required. Use the arrows to move it and the bin to remove it. [[Add question]] and [[Add section]] add more.",
+          "A question can be a short answer, paragraph, yes or no, one choice, several choices, date, number, weight, phone, email, address, or a photo or PDF upload. Under [[Ask]], you can show it only after an earlier yes or no, or choice, answer.",
+          "The preview ((2)) is the owner's page itself. Try it out, then choose [[Clear answers]].",
+        ],
+        important:
+          "The **About you** and **Your pets** sections fill in the client and patient when a submission is filed. Their name questions can't be removed, and questions like species, phone, and email keep their answer type.",
+        shot: {
+          id: "form-builder",
+          callouts: ["question", "preview"],
+          alt: "The form builder with the Approximate weight question open, beside a preview of what owners see",
+        },
+      },
+      {
+        id: "look",
+        title: "Choose the look and finish",
+        body: [
+          "In **Look and finish** ((1)), use your clinic logo from [[Settings]], a logo just for this form, or none. Set the clinic name, color, phone, and email owners see, the note above the [[Send]] button, and the thank-you message.",
+        ],
+        shot: {
+          id: "form-look",
+          focus: "look",
+          pad: 12,
+          callouts: ["look"],
+          alt: "The Look and finish section with logo, clinic name, color, contact details, and thank-you message",
+        },
+      },
+      {
+        id: "publish",
+        title: "Publish it",
+        body: [
+          "Choose [[Save]] to keep a draft, or [[Publish]] when it's ready. A published form gets a link that never changes.",
+          "To change a live form, edit it and choose [[Save and update live form]]. Owners get the new version straight away.",
+        ],
+      },
+      {
+        id: "share",
+        title: "Share the link, QR code, or embed code",
+        body: [
+          "**Share** ((1)) appears once the form is live. Choose [[Copy link]] to send it in a text or email. Print or show the QR code ((2)) at the front desk.",
+          "To put the form on your clinic's website, choose [[Copy embed code]] ((3)) and paste it into a page there. Owners fill it in without leaving your site.",
+          "[[Print]] ((4)) opens a paper copy for owners who'd rather write. When it comes back, [read it in](/guides/read-in-a-paper-form).",
+        ],
+        shot: {
+          id: "form-share",
+          focus: ["actions", "share"],
+          pad: 12,
+          callouts: ["share", "qr", "embed", "print"],
+          alt: "A live form with its Share panel: QR code, link, and embed code, and the Pause and Print buttons",
+        },
+      },
+      {
+        id: "pause",
+        title: "Pause it when you need to",
+        body: [
+          "Choose [[Pause]] to stop taking answers. The link keeps working but tells owners the form is closed. Choose [[Reopen]] to start again.",
+          "[[Delete]] stops the link for good. Submissions you already have stay in the inbox.",
+        ],
+      },
+    ],
+    faq: [
+      ["Who can build forms?", "Admins. Vets, techs, and the front desk see the Forms inbox, file what comes in, and add paper forms."],
+      ["Do owners need an account?", "No. They open the link, answer, and choose [[Send]]."],
+      ["What can owners attach?", "Photos or PDFs (JPG, PNG, WebP, or PDF), up to 4 MB each and 10 per form. Files on a form that's never sent are deleted after two days."],
+    ],
+    next: "review-and-file-a-form",
+  },
+  {
+    slug: "ask-intake-questions-with-online-booking",
+    title: "Ask intake questions with online booking",
+    summary: "Ask about symptoms, medications, and more when owners request a visit online.",
+    category: "administration",
+    area: "settings",
+    audience: "Admins",
+    minutes: 4,
+    before: "Your online booking page is set up in [[Settings]] → [[Online Booking]].",
+    keywords: ["online booking", "intake", "pre-visit", "previsit", "questionnaire", "booking form", "symptoms", "medications", "history", "appointment request", "book online", "forms"],
+    steps: [
+      {
+        id: "open",
+        title: "Open Pre-visit intake",
+        body: [
+          "Go to [[Settings]] → [[Online Booking]] and find **Pre-visit intake**. Choose [[Standard questions]] or [[A booking form from Forms]] ((1)).",
+        ],
+        shot: {
+          id: "settings-booking-intake",
+          focus: "intake",
+          pad: 12,
+          callouts: ["source"],
+          alt: "Pre-visit intake in the Online Booking settings, with Standard questions chosen and the list of questions to ask",
+        },
+      },
+      {
+        id: "standard",
+        title: "Tick the standard questions",
+        body: [
+          "With [[Standard questions]], tick the ones to ask: service or farm address, current signs or symptoms, when it started or changed, medications or supplements, allergies or past reactions, relevant medical history, diet, and handling or access notes.",
+          "Owners can skip any of them. Leave every box unticked to leave the section off the booking page.",
+        ],
+      },
+      {
+        id: "form",
+        title: "Or ask your own questions",
+        body: [
+          "In [[Forms]], choose [[New form]] and start from **Previsit intake**. It's a booking form: the owner and pet come from the booking itself, so it only asks about the visit. Change the questions, then choose [[Publish]]. See [Build and share a visit form](/guides/build-and-share-a-visit-form).",
+          "Back in **Pre-visit intake**, choose [[A booking form from Forms]] and pick it under [[Booking form]]. Then save your booking page.",
+        ],
+        tip: "A booking form your booking page asks can't be paused or deleted. Switch the page to other questions first.",
+      },
+      {
+        id: "answers",
+        title: "Know where the answers go",
+        body: [
+          "Answers are saved with the appointment request and written into the appointment's note, so the team sees them on the schedule.",
+          "They're also kept as a filed form: in the **Forms** card on the client's page, and under [[Filed]] in the [[Forms]] inbox.",
+        ],
+        important: "Answers are owner-reported. They never overwrite the client's or patient's saved details.",
+      },
+    ],
+    next: "manage-appointment-requests",
+  },
 ];

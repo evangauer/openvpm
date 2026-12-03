@@ -436,6 +436,133 @@ function signedConsentBackup() {
   });
 }
 
+describe("visit forms backup", () => {
+  const practiceId = "source-practice";
+  function formsBackup() {
+    return withCanonicalCounts({
+      formatVersion: PRACTICE_EXPORT_FORMAT_VERSION,
+      practiceId,
+      exportedAt: "2026-12-02T12:00:00.000Z",
+      practice: { id: practiceId, name: "Synthetic Forms Clinic" },
+      ...emptyBackup(),
+      users: [{ id: "user-1", practiceId }],
+      clients: [{ id: "client-1", practiceId }],
+      forms: [
+        {
+          id: "form-1",
+          practiceId,
+          name: "New client and pet",
+          status: "published",
+          linkId: "new-client-and-pet",
+          revision: 2,
+          createdBy: "user-1",
+        },
+      ],
+      formSubmissions: [
+        {
+          id: "submission-1",
+          practiceId,
+          formId: "form-1",
+          status: "filed",
+          clientId: "client-1",
+          appointmentId: null,
+          filedBy: "user-1",
+        },
+      ],
+      formUploads: [
+        {
+          id: "upload-1",
+          practiceId,
+          formId: "form-1",
+          submissionId: "submission-1",
+          fileId: null,
+          createdBy: null,
+          storageKey: `${practiceId}/form-uploads/upload-1`,
+          bytes: 12,
+          sha256: "b".repeat(64),
+        },
+      ],
+    });
+  }
+
+  it("is a canonical, restorable section of every current backup", () => {
+    expect(PRACTICE_EXPORT_SECTIONS).toEqual(
+      expect.arrayContaining(["forms", "formSubmissions", "formUploads"]),
+    );
+    expect(validatePracticeExportRestore(formsBackup())).toEqual({
+      valid: true,
+      errors: [],
+    });
+    expect(summarizePracticeExport(formsBackup())).toMatchObject({
+      missingSections: [],
+      counts: { forms: 1, formSubmissions: 1, formUploads: 1 },
+    });
+  });
+
+  it("accepts v9 backups made before visit forms, but not a count without rows", () => {
+    const backup = formsBackup() as Record<string, any>;
+    for (const section of ["forms", "formSubmissions", "formUploads"]) {
+      delete backup[section];
+      delete backup.counts[section];
+    }
+    expect(validatePracticeExportRestore(backup)).toEqual({ valid: true, errors: [] });
+    expect(summarizePracticeExport(backup).missingSections).toEqual([]);
+    backup.counts.formSubmissions = 1;
+    expect(validatePracticeExportRestore(backup).errors).toContain(
+      "backup count for formSubmissions does not match its rows.",
+    );
+  });
+
+  it("checks references, practice scope and upload manifests", () => {
+    const backup = formsBackup();
+    backup.formSubmissions[0]!.clientId = "missing-client";
+    backup.formUploads[0]!.formId = "missing-form";
+    backup.forms[0]!.practiceId = "other-practice";
+    backup.formUploads[0]!.storageKey = "other-practice/form-uploads/upload-1";
+    backup.formUploads[0]!.sha256 = "not-a-digest";
+    backup.formUploads[0]!.bytes = 0;
+
+    expect(validatePracticeExportRestore(backup).errors).toEqual([
+      'formSubmissions[submission-1].clientId references missing clients row "missing-client".',
+      'formUploads[upload-1].formId references missing forms row "missing-form".',
+      "forms[form-1].practiceId must match the backup practiceId.",
+      "formUploads[upload-1].storageKey must use the backup practice namespace.",
+      "formUploads[upload-1].bytes must be a positive integer.",
+      "formUploads[upload-1].sha256 must be a lowercase SHA-256 digest.",
+    ]);
+  });
+
+  it("restores form uploads only to their original practice, like attachments", () => {
+    expect(validatePracticeFileRestoreTarget(formsBackup(), practiceId)).toEqual({
+      valid: true,
+      errors: [],
+    });
+    expect(
+      validatePracticeFileRestoreTarget(formsBackup(), "target-practice"),
+    ).toMatchObject({
+      valid: false,
+      errors: [expect.stringContaining("attachment manifests")],
+    });
+    const withoutUploads = { ...formsBackup(), formUploads: [] };
+    expect(
+      validatePracticeFileRestoreTarget(withoutUploads, "target-practice"),
+    ).toEqual({ valid: true, errors: [] });
+  });
+
+  it("keeps unsent uploads out and retains what submissions reference", () => {
+    const source = readFileSync("lib/backup/export.ts", "utf8");
+    expect(source).toContain("activeRows(db, formSubmissions, practiceId)");
+    expect(source).toContain("exportedSubmissionIds.has(upload.submissionId)");
+    expect(source).toContain(
+      "...formSubmissionRows.map((submission) => submission.clientId)",
+    );
+    expect(source).toContain(
+      "...formSubmissionRows.map((submission) => submission.appointmentId)",
+    );
+    expect(source).toContain("form.deletedAt == null || referencedFormIds.has(form.id)");
+  });
+});
+
 describe("sealed signed-consent backup v9", () => {
   it("accepts v9 backups created before offline field records existed", () => {
     const backup = signedConsentBackup() as Record<string, any>;

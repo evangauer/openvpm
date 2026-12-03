@@ -43,6 +43,9 @@ import {
   externalPrescriptionFills,
   externalPrescriptions,
   files,
+  formSubmissions,
+  formUploads,
+  forms,
   invoiceAdjustments,
   invoiceItems,
   invoices,
@@ -263,6 +266,9 @@ export const PRACTICE_EXPORT_SECTIONS = [
   "historicalDocuments",
   "controlledSubstanceLog",
   "communications",
+  "forms",
+  "formSubmissions",
+  "formUploads",
 ] as const;
 
 export type PracticeExportSection = (typeof PRACTICE_EXPORT_SECTIONS)[number];
@@ -321,7 +327,31 @@ const PRACTICE_EXPORT_OPTIONAL_RESTORE_SECTIONS = [
   // compatible only for older backups that have no dependent consent refs.
   "consentForms",
   "signedConsentEvidence",
+  // Backward compatibility for backups created before visit forms.
+  "forms",
+  "formSubmissions",
+  "formUploads",
 ] as const satisfies readonly PracticeExportSection[];
+
+/** Sections added within format v9. A v9 backup made before one existed has
+ * neither its rows nor its count; a count without rows is still an error. */
+const PRACTICE_EXPORT_ADDITIVE_V9_SECTIONS = [
+  "offlineFieldBatches",
+  "forms",
+  "formSubmissions",
+  "formUploads",
+] as const satisfies readonly PracticeExportSection[];
+
+function predatesAdditiveV9Section(
+  record: Record<string, unknown>,
+  section: PracticeExportSection,
+): boolean {
+  return (
+    PRACTICE_EXPORT_ADDITIVE_V9_SECTIONS.includes(section as never) &&
+    record[section] === undefined &&
+    (!isRecord(record.counts) || record.counts[section] === undefined)
+  );
+}
 
 export type PracticeExport = {
   formatVersion: number;
@@ -703,6 +733,15 @@ const RESTORE_REFERENCE_RULES: RestoreReferenceRule[] = [
   optionalRef("communications", "clientId", "clients"),
   optionalRef("communications", "assignedTo", "users"),
   optionalRef("auditLog", "userId", "users"),
+  optionalRef("forms", "createdBy", "users"),
+  optionalRef("formSubmissions", "formId", "forms"),
+  optionalRef("formSubmissions", "clientId", "clients"),
+  optionalRef("formSubmissions", "appointmentId", "appointments"),
+  optionalRef("formSubmissions", "filedBy", "users"),
+  requiredRef("formUploads", "formId", "forms"),
+  optionalRef("formUploads", "submissionId", "formSubmissions"),
+  optionalRef("formUploads", "fileId", "files"),
+  optionalRef("formUploads", "createdBy", "users"),
 ];
 
 function withPracticeId(rows: Row[], practiceId: string): Row[] {
@@ -730,7 +769,8 @@ export function summarizePracticeExport(data: unknown): {
     if (Array.isArray(record[section])) return false;
     const isBackwardCompatibleAbsence =
       !Object.prototype.hasOwnProperty.call(record, section) &&
-      record.formatVersion !== PRACTICE_EXPORT_FORMAT_VERSION &&
+      (record.formatVersion !== PRACTICE_EXPORT_FORMAT_VERSION ||
+        predatesAdditiveV9Section(record, section)) &&
       PRACTICE_EXPORT_OPTIONAL_RESTORE_SECTIONS.includes(section as never);
     return !isBackwardCompatibleAbsence;
   });
@@ -771,7 +811,10 @@ export function validatePracticeFileRestoreTarget(
 ): { valid: boolean; errors: string[] } {
   const record = isRecord(data) ? data : {};
   const sourcePracticeId = record.practiceId;
-  const fileCount = rowsFor(data, "files").length;
+  // Form uploads are attachment manifests too: their storage keys must stay
+  // in the source practice's namespace.
+  const fileCount =
+    rowsFor(data, "files").length + rowsFor(data, "formUploads").length;
   const errors: string[] = [];
 
   if (
@@ -1043,9 +1086,6 @@ export function validatePracticeExportRestore(data: unknown): {
   };
 
   const exportRecord = isRecord(data) ? data : {};
-  // Additive v9 section: pre-field backups have neither rows nor a count.
-  const predatesOfflineField = exportRecord.offlineFieldBatches === undefined &&
-    (!isRecord(exportRecord.counts) || exportRecord.counts.offlineFieldBatches === undefined);
   if (
     typeof exportRecord.formatVersion === "number" &&
     exportRecord.formatVersion > PRACTICE_EXPORT_FORMAT_VERSION
@@ -1087,7 +1127,8 @@ export function validatePracticeExportRestore(data: unknown): {
       const countKeys = Object.keys(exportRecord.counts);
       const missingCountKeys = PRACTICE_EXPORT_SECTIONS.filter(
         (section) =>
-          !Object.prototype.hasOwnProperty.call(exportRecord.counts, section) && !(section === "offlineFieldBatches" && predatesOfflineField),
+          !Object.prototype.hasOwnProperty.call(exportRecord.counts, section) &&
+          !predatesAdditiveV9Section(exportRecord, section),
       );
       const unknownCountKeys = countKeys.filter(
         (key) => !PRACTICE_EXPORT_SECTIONS.includes(key as never),
@@ -1103,7 +1144,7 @@ export function validatePracticeExportRestore(data: unknown): {
         );
       }
       for (const section of PRACTICE_EXPORT_SECTIONS) {
-        if (section === "offlineFieldBatches" && predatesOfflineField) continue;
+        if (predatesAdditiveV9Section(exportRecord, section)) continue;
         const count = exportRecord.counts[section];
         if (!Number.isSafeInteger(count) || (count as number) < 0) {
           pushError(
@@ -1627,6 +1668,34 @@ export function validatePracticeExportRestore(data: unknown): {
       pushError(
         `${label}.appointmentId must reference the same practice and patient.`,
       );
+    }
+  });
+
+  for (const section of ["forms", "formSubmissions", "formUploads"] as const) {
+    rowsFor(data, section).forEach((row, index) => {
+      if (
+        typeof backupPracticeId !== "string" ||
+        row.practiceId !== backupPracticeId
+      ) {
+        pushError(
+          `${section}[${rowLabel(row, index)}].practiceId must match the backup practiceId.`,
+        );
+      }
+    });
+  }
+  rowsFor(data, "formUploads").forEach((row, index) => {
+    const label = `formUploads[${rowLabel(row, index)}]`;
+    if (
+      typeof backupPracticeId !== "string" ||
+      row.storageKey !== `${backupPracticeId}/form-uploads/${row.id}`
+    ) {
+      pushError(`${label}.storageKey must use the backup practice namespace.`);
+    }
+    if (!Number.isInteger(row.bytes) || Number(row.bytes) <= 0) {
+      pushError(`${label}.bytes must be a positive integer.`);
+    }
+    if (typeof row.sha256 !== "string" || !/^[0-9a-f]{64}$/.test(row.sha256)) {
+      pushError(`${label}.sha256 must be a lowercase SHA-256 digest.`);
     }
   });
 
@@ -3138,6 +3207,9 @@ export async function exportPracticeData(
     allCommunicationRows,
     allConsentFormRows,
     signedConsentEvidenceRows,
+    allFormRows,
+    formSubmissionRows,
+    activeFormUploadRows,
   ] = await Promise.all([
     allPracticeRows(db, locations, practiceId),
     activeRows(db, locationMessaging, practiceId),
@@ -3212,7 +3284,19 @@ export async function exportPracticeData(
     allPracticeRows(db, communications, practiceId),
     allPracticeRows(db, consentForms, practiceId),
     sealedSignedConsentEvidenceRows(db, practiceId),
+    allPracticeRows(db, forms, practiceId),
+    activeRows(db, formSubmissions, practiceId),
+    activeRows(db, formUploads, practiceId),
   ]);
+
+  // An upload no submission claimed was never sent by the owner; it is
+  // deleted after two days and is not clinic data.
+  const exportedSubmissionIds = new Set(formSubmissionRows.map((row) => row.id));
+  const formUploadRows = activeFormUploadRows.filter(
+    (upload) =>
+      typeof upload.submissionId === "string" &&
+      exportedSubmissionIds.has(upload.submissionId),
+  );
 
   const referencedHistoricalFileIds = [
     ...labReportReceiptRows.map((report) => report.fileId as string),
@@ -3221,6 +3305,9 @@ export async function exportPracticeData(
       (response) => response.signedFileId as string,
     ),
     ...signedConsentEvidenceRows.map((consent) => consent.fileId as string),
+    ...formUploadRows
+      .map((upload) => upload.fileId)
+      .filter((id): id is string => typeof id === "string"),
   ];
   const fileRows = await activeFileRows(
     db,
@@ -3296,6 +3383,7 @@ export async function exportPracticeData(
       ...fileRows.map((file) => file.appointmentId),
       ...visitTreatmentPlanRows.map((plan) => plan.appointmentId),
       ...signedConsentEvidenceRows.map((consent) => consent.appointmentId),
+      ...formSubmissionRows.map((submission) => submission.appointmentId),
     ].filter((id): id is string => typeof id === "string"),
   );
   const appointmentRows = allAppointmentRows.filter(
@@ -3363,6 +3451,7 @@ export async function exportPracticeData(
       ...legacyFinancialDocumentRows.map((document) => document.clientId),
       ...legacyFinancialPaymentRows.map((payment) => payment.clientId),
       ...visitTreatmentPlanRows.map((plan) => plan.clientId),
+      ...formSubmissionRows.map((submission) => submission.clientId),
     ].filter((id): id is string => typeof id === "string"),
   );
   const clientRows = allClientRows.filter(
@@ -3530,6 +3619,16 @@ export async function exportPracticeData(
   const consentFormRows = allConsentFormRows.filter(
     (form) => form.deletedAt == null || referencedConsentFormIds.has(form.id),
   );
+  // A removed form stays with the submissions and uploads made from it.
+  const referencedFormIds = new Set(
+    [
+      ...formSubmissionRows.map((submission) => submission.formId),
+      ...formUploadRows.map((upload) => upload.formId),
+    ].filter((id): id is string => typeof id === "string"),
+  );
+  const formRows = allFormRows.filter(
+    (form) => form.deletedAt == null || referencedFormIds.has(form.id),
+  );
 
   const sections: Record<PracticeExportSection, unknown[]> = {
     locations: locationRows,
@@ -3627,6 +3726,9 @@ export async function exportPracticeData(
     historicalDocuments: historicalDocumentRows,
     controlledSubstanceLog: controlledSubstanceRows,
     communications: communicationRows,
+    forms: formRows,
+    formSubmissions: formSubmissionRows,
+    formUploads: formUploadRows,
   };
 
   const exported = {
@@ -4304,6 +4406,11 @@ async function restorePracticeDataRows(
   await restorePracticeRows("historicalDocuments", historicalDocuments);
   await restorePracticeRows("controlledSubstanceLog", controlledSubstanceLog);
   await restorePracticeRows("communications", communications);
+  // Forms, then the submissions made from them (clients, appointments and
+  // staff are restored above), then their uploads (submissions and files).
+  await restorePracticeRows("forms", forms);
+  await restorePracticeRows("formSubmissions", formSubmissions);
+  await restorePracticeRows("formUploads", formUploads);
   // Provider callback evidence is exported for clinic audit/portability, but
   // it is environment-bound global system state. Ordinary clinic restore must
   // never recreate provider identities or operator history; same-install
