@@ -1,3 +1,4 @@
+import { enqueueWellnessCollection } from "./collections";
 import { and, desc, eq, inArray, isNull, lte, type SQL } from "drizzle-orm";
 import { TRPCError } from "@trpc/server";
 import type { Database } from "@openpims/db/client";
@@ -64,10 +65,19 @@ export async function generateDueWellnessInvoices(opts: {
 
   return opts.db.transaction(async (tx) => {
     const [practice] = await tx
-      .select({ taxRatePercent: practices.taxRatePercent })
+      .select({
+        taxRatePercent: practices.taxRatePercent,
+        currency: practices.currency,
+        timezone: practices.timezone,
+      })
       .from(practices)
-      .where(and(eq(practices.id, opts.practiceId), isNull(practices.deletedAt)))
-      .limit(1);
+      .where(and(
+        eq(practices.id, opts.practiceId),
+        isNull(practices.deletedAt),
+        eq(practices.recoveryHold, false),
+      ))
+      .limit(1)
+      .for("share", { of: practices });
     if (!practice) {
       return { generated: 0, invoices: [] };
     }
@@ -126,7 +136,9 @@ export async function generateDueWellnessInvoices(opts: {
         )
       )
       .where(and(...conditions))
-      .orderBy(wellnessEnrollments.nextBillingDate, desc(wellnessEnrollments.createdAt));
+      .orderBy(wellnessEnrollments.nextBillingDate, desc(wellnessEnrollments.createdAt))
+      .limit(100)
+      .for("update", { of: wellnessEnrollments, skipLocked: true });
 
     const generated: GeneratedWellnessInvoice[] = [];
     for (const row of dueRows) {
@@ -192,6 +204,18 @@ export async function generateDueWellnessInvoices(opts: {
           message: "Wellness enrollment billing state changed; retry the run.",
         });
       }
+
+      await enqueueWellnessCollection(tx as unknown as Database, {
+        practiceId: opts.practiceId,
+        enrollmentId: row.enrollmentId,
+        clientId: row.clientId,
+        invoiceId: invoice!.id,
+        amountCents: totals.totalCents,
+        currency: practice.currency,
+        interval: row.billingInterval,
+        billingDate: row.nextBillingDate,
+        timezone: practice.timezone,
+      });
 
       generated.push({
         enrollmentId: row.enrollmentId,

@@ -17,7 +17,7 @@ import {
 
 export const STRIPE_TAX_ENABLED_ENV = "STRIPE_TAX_ENABLED";
 export const INVOICE_CHECKOUT_CAPTURE_MODE = "manual_v1";
-export const STRIPE_API_VERSION = "2026-07-29.dahlia";
+export const STRIPE_API_VERSION = "2026-11-18.endive";
 export const INVOICE_CHECKOUT_INTEGRATION_IDENTIFIER =
   "openvpm_invoice_jqkzrmnp";
 export const SUBSCRIPTION_CHECKOUT_INTEGRATION_IDENTIFIER =
@@ -326,6 +326,15 @@ export async function refundStripeCheckoutPayment(data: {
   /** Stable local refund identity, e.g. refund:payment:<payment UUID>. */
   idempotencyKey?: string;
 }): Promise<{ refundId: string } | null> {
+  const wellnessIntent = data.externalId?.match(/^stripe:connect:(acct_[A-Za-z0-9]+):intent:(pi_[A-Za-z0-9]+)$/);
+  if (wellnessIntent) {
+    if (!stripe || !data.idempotencyKey) throw new Error("Stripe refund configuration or durable identity missing.");
+    const intent = await stripe.paymentIntents.retrieve(wellnessIntent[2]!, {}, { stripeAccount: wellnessIntent[1] });
+    const refund = await stripe.refunds.create({ payment_intent: wellnessIntent[2], amount: data.amountCents, ...(intent.application_fee_amount ? { refund_application_fee: true } : {}) }, {
+      stripeAccount: wellnessIntent[1], idempotencyKey: stripeIdempotencyKey("refund", data.idempotencyKey),
+    });
+    return { refundId: refund.id };
+  }
   const parsed = parseStripeCheckoutExternalId(data.externalId);
   if (!parsed) return null;
   if (!stripe) {

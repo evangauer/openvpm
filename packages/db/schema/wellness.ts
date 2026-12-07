@@ -9,6 +9,7 @@ import {
   date,
   timestamp,
   index,
+  uniqueIndex,
 } from "drizzle-orm/pg-core";
 import { relations } from "drizzle-orm";
 import { baseColumns } from "./common";
@@ -70,6 +71,7 @@ export const wellnessEnrollments = pgTable(
     cancelledAt: timestamp("cancelled_at", { withTimezone: true }),
   },
   (table) => ({
+    identityUq: uniqueIndex("wellness_enrollment_identity_uq").on(table.practiceId, table.id, table.clientId),
     practiceIdx: index("wellness_enrollments_practice_idx").on(
       table.practiceId,
       table.status

@@ -55,3 +55,4 @@ export * from "./scribe-transcripts";
 export * from "./telemetry";
 export * from "./forms";
 export * from "./preview-allotments";
+export * from "./wellness-payments";

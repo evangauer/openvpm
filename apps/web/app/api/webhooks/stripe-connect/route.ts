@@ -1,3 +1,6 @@
+import { reconcileWellnessSetup } from "@/lib/wellness/authorizations";
+import { reconcileWellnessCollection } from "@/lib/wellness/collections";
+import { assertNoWellnessCollection } from "@/lib/wellness/collection-guard";
 import { NextRequest, NextResponse } from "next/server";
 import { TRPCError } from "@trpc/server";
 import { and, eq, isNull, sum } from "drizzle-orm";
@@ -84,6 +87,16 @@ export async function POST(req: NextRequest) {
         { error: "Webhook verification failed or Stripe not configured" },
         { status: 400 },
       );
+    }
+
+    const wellnessObject = event.data.object as { metadata?: Record<string, string> };
+    if (event.account && wellnessObject.metadata?.source === "wellness_setup" && event.type === "checkout.session.completed") {
+      await withSystem(db, tx => reconcileWellnessSetup(tx, event.account!, wellnessObject.metadata!.authorizationId!));
+      return NextResponse.json({ received: true });
+    }
+    if (event.account && wellnessObject.metadata?.source === "wellness_collection" && event.type.startsWith("payment_intent.")) {
+      await withSystem(db, tx => reconcileWellnessCollection(tx, wellnessObject.metadata!.collectionId!, event.account));
+      return NextResponse.json({ received: true });
     }
 
     if (event.type === "checkout.session.completed") {
@@ -398,6 +411,7 @@ export async function POST(req: NextRequest) {
               `Manual Stripe Connect Checkout is missing its PaymentIntent: ${checkoutSessionId}`
             );
           }
+          await assertNoWellnessCollection(tx, invoice.id);
           const captured = await captureStripeCheckoutAuthorization({
             paymentIntentId,
             amountCents: Math.min(amountCents, balanceCents),

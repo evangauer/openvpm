@@ -1,3 +1,4 @@
+vi.mock("@/lib/wellness/collection-guard", () => ({ assertNoWellnessCollection: vi.fn() }));
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { readFileSync } from "node:fs";
 
