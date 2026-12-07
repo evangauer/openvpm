@@ -243,8 +243,8 @@ importers:
         specifier: ^2.0.7
         version: 2.0.7(react-dom@19.2.8(react@19.2.8))(react@19.2.8)
       stripe:
-        specifier: ^22.5.0
-        version: 22.5.0(@types/node@20.19.37)
+        specifier: ^23.2.0
+        version: 23.2.0(@types/node@20.19.37)
       superjson:
         specifier: ^2.2.0
         version: 2.2.6
@@ -3635,11 +3635,11 @@ packages:
     resolution: {integrity: sha512-BrpvfNAE3dcvq7ll3xVumzjKjZQ5tI1sEUIKr3Uoks0XUl45St3FlatVqef9prk4jRDzhW6WZg+3bk93y6pLjA==}
     engines: {node: '>=6'}
 
-  stripe@22.5.0:
-    resolution: {integrity: sha512-QVwMwriC0bbySx6R4dpsvJ0W//GojC1kwWVS6rPSoVqDUIZX4Hy3TaUrd2AZeXEAaKbfWIjQjvo3vKAReHZ0vQ==}
-    engines: {node: '>=18'}
+  stripe@23.2.0:
+    resolution: {integrity: sha512-0W0J4yA9qFO2rnF61v8Y62OiO2SmAR+Cv04VJaFUMpCxiq8lG5bxEYbeSMSpMDR9ofFZGd+Z/iUIgSFbOolmUw==}
+    engines: {node: '>=20'}
     peerDependencies:
-      '@types/node': '>=18'
+      '@types/node': '>=20'
     peerDependenciesMeta:
       '@types/node':
         optional: true
@@ -6912,7 +6912,7 @@ snapshots:
 
   strip-final-newline@2.0.0: {}
 
-  stripe@22.5.0(@types/node@20.19.37):
+  stripe@23.2.0(@types/node@20.19.37):
     optionalDependencies:
       '@types/node': 20.19.37
 

@@ -334,7 +334,7 @@ describe("buildInvoiceCheckoutSessionParams", () => {
     ]);
     // Let Stripe dynamically show every eligible method for this currency and
     // manual-capture flow (including wallets) instead of forcing card-only.
-    expect(params.payment_method_types).toBeUndefined();
+    expect(params).not.toHaveProperty("payment_method_types");
   });
 
   it("omits customer email when a client has no email on file", () => {
@@ -929,5 +929,16 @@ describe("parseStripeCheckoutExternalId", () => {
     expect(parseStripeCheckoutExternalId(undefined)).toBeNull();
     expect(parseStripeCheckoutExternalId("refund:payment:abc")).toBeNull();
     expect(parseStripeCheckoutExternalId("stripe:refund:re_1")).toBeNull();
+  });
+});
+
+describe("wellness PaymentIntent refunds", () => {
+  it("refunds through the original connected account with the durable refund key", async () => {
+    const { stripeModule, paymentIntentRetrieve, refundCreate, checkoutRetrieve } = await importStripeWithMock();
+    paymentIntentRetrieve.mockResolvedValue({ application_fee_amount: 50 });
+    refundCreate.mockResolvedValue({ id: "re_wellness" });
+    await expect(stripeModule.refundStripeCheckoutPayment({ externalId: "stripe:connect:acct_demo:intent:pi_demo", amountCents: 10800, idempotencyKey: "refund:payment:synthetic" })).resolves.toEqual({ refundId: "re_wellness" });
+    expect(checkoutRetrieve).not.toHaveBeenCalled();
+    expect(refundCreate).toHaveBeenCalledWith({ payment_intent: "pi_demo", amount: 10800, refund_application_fee: true }, expect.objectContaining({ stripeAccount: "acct_demo", idempotencyKey: expect.any(String) }));
   });
 });
