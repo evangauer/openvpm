@@ -1,5 +1,7 @@
 "use client";
 
+import { ownerFollowUp } from "@/lib/encounters/owner-follow-up";
+import { ActionConfirmationDialog } from "@/components/common/action-confirmation-dialog";
 import { browserUuid } from "@/lib/browser-uuid";
 
 import { ReconciliationReasonActions } from "@/components/records/reconciliation-reason-actions";
@@ -1001,6 +1003,7 @@ export default function EncounterWorkspacePage() {
                 APPOINTMENT_STATUS_LABELS[appointment.status],
               closeoutStatus: closeoutQuery.data?.closeout?.status,
             })}
+            hasEstimate={visitInvoices.some((item) => item.isEstimate && item.status !== "void")}
             activeInvoice={
               activeInvoices[0]
                 ? {
@@ -1240,6 +1243,12 @@ function VisitCloseout({
   const isOnline = useOnlineStatus();
   const [compactExpanded, setCompactExpanded] = useState(!compact);
   const data = closeoutQuery.data;
+  const [ownerReview, setOwnerReview] = useState<{
+    id: string;
+    revision: number;
+    booking: string | undefined;
+  } | null>(null);
+  const [preparingCopy, setPreparingCopy] = useState(false);
   const closeout = data?.closeout ?? null;
   const activeInvoice = data?.invoices[0] ?? null;
   const hydratedRevision = useRef<string | null>(null);
@@ -1723,20 +1732,29 @@ function VisitCloseout({
     .filter(Boolean)
     .join(" ");
 
+  const ownerBooking = data?.closeout ? ownerFollowUp(
+    data.closeout,
+    data.currentFollowUpBooking,
+    value => formatAppointmentTime(value, data.practice.timezone),
+    formatClinicDate,
+  ) : undefined;
+
   async function downloadDischarge() {
-    if (!data || !signedClinical) return;
+    if (!data || !signedClinical || !closeout || !ownerReview || preparingCopy) return;
+    setPreparingCopy(true);
     try {
+      const latest = await utils.encounters.getCloseout.fetch({appointmentId}, {staleTime: 0});
+      const current = latest.closeout;
+      if (!current || current.id !== ownerReview.id || ownerBooking !== ownerReview.booking ||
+        current.revision !== ownerReview.revision || closeout.revision !== ownerReview.revision ||
+        current.id !== closeout.id || current.status !== closeout.status ||
+        ownerFollowUp(current, latest.currentFollowUpBooking,
+          value => formatAppointmentTime(value, latest.practice.timezone), formatClinicDate) !== ownerBooking) {
+        toast.error("This handoff changed. Review the current visit before downloading.");
+        return;
+      }
       const { generateDischargeInstructions } = await import("@/lib/pdf");
-      const followUpDate = closeout?.followUpScheduledAt
-        ? new Date(closeout.followUpScheduledAt).toLocaleDateString("en-US", {
-            year: "numeric",
-            month: "long",
-            day: "numeric",
-            timeZone: data.practice.timezone ?? undefined,
-          })
-        : closeout?.followUpDisposition === "needed" && closeout.followUpDueDate
-          ? `Needed by ${formatClinicDate(closeout.followUpDueDate)}`
-          : undefined;
+      const followUpDate = ownerBooking;
       const instructions = closeout?.dischargeInstructions
         ? splitOwnerInstructions(closeout.dischargeInstructions)
         : closeout?.noInstructionsReason
@@ -1772,6 +1790,9 @@ function VisitCloseout({
       toast.success("Discharge instructions downloaded");
     } catch {
       toast.error("Discharge instructions could not be generated");
+    } finally {
+      setPreparingCopy(false);
+      setOwnerReview(null);
     }
   }
 
@@ -2109,7 +2130,26 @@ function VisitCloseout({
                   {closeout?.followUpDisposition?.replace("_", " ")}
                 </p>
               </div>
-              <Button variant="outline" size="sm" onClick={downloadDischarge}>
+              <ActionConfirmationDialog
+                open={Boolean(ownerReview && ownerReview.id === closeout?.id)}
+                title="Review the owner copy"
+                description="Check the patient, signed instructions and current follow-up before handing this copy to the owner. Downloading does not send it."
+                confirmLabel="Download discharge"
+                isPending={preparingCopy}
+                onCancel={() => setOwnerReview(null)}
+                onConfirm={() => void downloadDischarge()}
+              >
+                <div className="max-h-[45vh] space-y-3 overflow-y-auto whitespace-pre-wrap break-words text-sm">
+                  <p className="font-medium">{appointment.patientName} · {clientName} · Revision {closeout?.revision}</p>
+                  <p>{closeout?.diagnosisSummary}</p>
+                  <p>{closeout?.dischargeInstructions || closeout?.noInstructionsReason}</p>
+                  {closeout?.medicationSnapshot.map(m => <p key={m.prescriptionId}>{[m.medicationName,m.dosage,m.frequency,m.instructions].filter(Boolean).join(" · ")}</p>)}
+                  <p>{closeout?.warningSigns}</p>
+                  <p className="font-medium">{ownerBooking || "No follow-up scheduled"}</p>
+                  <p>{closeout?.followUpNotes}</p>
+                </div>
+              </ActionConfirmationDialog>
+              <Button variant="outline" size="sm" onClick={() => closeout && setOwnerReview({id:closeout.id,revision:closeout.revision,booking:ownerBooking})}>
                 <Download className="mr-2 h-4 w-4" />
                 Download discharge
               </Button>
@@ -2131,7 +2171,7 @@ function VisitCloseout({
               </div>
               <div>
                 <dt className="text-xs font-medium uppercase tracking-wide text-muted-foreground">
-                  Follow-up
+                  Follow-up at signing
                 </dt>
                 <dd className="mt-1">
                   {closeout?.followUpDisposition === "scheduled" &&
@@ -2350,8 +2390,14 @@ function VisitCloseout({
           </div>
         ) : null}
 
-        {signedClinical && closeout?.followUpDisposition === "needed" ? (
+        {signedClinical &&
+        closeout &&
+        (closeout.followUpDisposition === "needed" ||
+          data.followUpRecovery ||
+          // Keep a recovered booked follow-up's saved outcome visible.
+          closeout.followUpResolvedAt) ? (
           <FollowUpResolutionPanel
+            recovery={data.followUpRecovery}
             dueDate={closeout.followUpDueDate}
             assigneeName={closeout.followUpAssigneeName}
             resolution={closeout.followUpResolution}
@@ -3002,6 +3048,7 @@ function ClinicalCloseoutForm(props: ClinicalCloseoutFormProps) {
 }
 
 function FollowUpResolutionPanel({
+  recovery,
   dueDate,
   assigneeName,
   resolution,
@@ -3021,6 +3068,11 @@ function FollowUpResolutionPanel({
   isPending,
   onResolve,
 }: {
+  recovery: {
+    reason: "cancelled" | "no_show";
+    appointmentId: string;
+    appointmentAt: Date | string;
+  } | null;
   dueDate: string | null;
   assigneeName: string | null;
   resolution: "scheduled" | "completed" | "not_needed" | null;
@@ -3049,17 +3101,39 @@ function FollowUpResolutionPanel({
       : notes.trim()),
   );
 
+  const owner = assigneeName ?? "clinic team";
   return (
-    <div className="space-y-4 rounded-md border border-amber-500/40 bg-amber-500/10 p-4">
+    <div
+      className="space-y-4 rounded-md border border-amber-500/40 bg-amber-500/10 p-4"
+      data-testid="follow-up-resolution-panel"
+    >
       <div>
-        <h3 className="font-medium">Follow-up obligation</h3>
-        <p className="text-sm text-muted-foreground">
-          Due {dueDate ? formatClinicDate(dueDate) : "date unavailable"} ·
-          Assigned to {assigneeName ?? "clinic team"}. This queue state is
-          audited separately from the signed discharge.
-        </p>
+        <h3 className="font-medium">
+          {recovery ? "Follow-up needs rebooking" : "Follow-up obligation"}
+        </h3>
+        {recovery ? (
+          <p className="text-sm text-muted-foreground">
+            {recovery.reason === "no_show" ? "Missed" : "Cancelled"}{" "}
+            appointment {formatAppointmentTime(recovery.appointmentAt, timeZone)}
+            {dueDate ? ` · Originally due ${formatClinicDate(dueDate)}` : ""} ·
+            Assigned to {owner}. The signed discharge is unchanged; this
+            recovery is audited separately.
+          </p>
+        ) : (
+          <p className="text-sm text-muted-foreground">
+            {dueDate ? `Due ${formatClinicDate(dueDate)} · ` : ""}
+            Assigned to {owner}. This queue state is audited separately from
+            the signed discharge.
+          </p>
+        )}
       </div>
-      {resolvedAt && resolution ? (
+      {recovery && resolvedAt && resolution === "scheduled" ? (
+        <p className="text-sm text-muted-foreground">
+          Previously rebooked by {resolverName ?? "clinic staff"} on{" "}
+          {formatAppointmentTime(resolvedAt, timeZone)}.
+        </p>
+      ) : null}
+      {!recovery && resolvedAt && resolution ? (
         <div className="rounded-md border border-emerald-500/40 bg-emerald-500/10 p-3 text-sm">
           <p className="font-medium">
             Resolved as {resolution.replace("_", " ")}
@@ -3475,12 +3549,13 @@ function EncounterInvoices({
                       </Badge>
                     </div>
                     <p className="mt-1 text-sm text-muted-foreground">
-                      Total {fmt(invoice.total)} · Balance {fmt(balance)}
+                      {invoice.isEstimate ? "Proposed total" : "Total"} {fmt(invoice.total)}
+                      {!invoice.isEstimate && <> · Balance {fmt(balance)}</>}
                     </p>
                   </div>
                   <Button size="sm" variant="outline" asChild>
-                    <Link href={`/billing?expand=${invoice.id}`}>
-                      Open invoice
+                    <Link href={`/billing?expand=${invoice.id}&visit=${appointmentId}${invoice.isEstimate ? "&estimate=1" : ""}`}>
+                      {invoice.isEstimate ? "Review estimate" : "Open invoice"}
                     </Link>
                   </Button>
                 </div>
@@ -3768,6 +3843,7 @@ function ChargeCapture({
   patientId,
   lock,
   activeInvoice,
+  hasEstimate,
   invoiceStateReady,
   invoiceStateLoading,
   linkedPrescriptions,
@@ -3776,6 +3852,7 @@ function ChargeCapture({
   clientId: string | null;
   patientId: string | null;
   lock: ChargeCaptureLock | null;
+  hasEstimate: boolean;
   activeInvoice: { id: string; status: string } | null;
   invoiceStateReady: boolean;
   invoiceStateLoading: boolean;
@@ -4021,8 +4098,8 @@ function ChargeCapture({
     (!activeInvoice || activeInvoiceIsDraft);
 
   const createInvoice = trpc.billing.createInvoice.useMutation({
-    onSuccess: () => {
-      toast.success("Visit charges saved as a draft invoice");
+    onSuccess: (_, input) => {
+      toast.success(input.isEstimate ? "Estimate saved for review in Invoice state" : "Visit charges saved as a draft invoice");
       setItems([]);
       lastSavedItemsFingerprintRef.current = chargeItemsFingerprint([]);
       setSelectedCatalogId("");
@@ -4098,7 +4175,10 @@ function ChargeCapture({
     setQuantity(1);
   }
 
-  function saveCharges() {
+  const canEstimate = !activeInvoice && !hasEstimate &&
+    !items.some((item) => item.sourcePrescriptionId || item.sourceDispenseChargeId);
+  function saveCharges(isEstimate = false) {
+    if (isSaving || (isEstimate && !canEstimate)) return;
     if (!clientId || !patientId || !canSubmit) return;
     const lineItems = items.map(
       ({
@@ -4133,7 +4213,7 @@ function ChargeCapture({
       clientId,
       patientId,
       items: lineItems,
-      isEstimate: false,
+      isEstimate,
     });
   }
 
@@ -4466,7 +4546,19 @@ function ChargeCapture({
               </div>
             ) : null}
 
-            <Button disabled={!canSubmit || isSaving} onClick={saveCharges}>
+            {canEstimate ? (
+              <div className="space-y-2">
+                <Button variant="outline" disabled={!canSubmit || isSaving} onClick={() => saveCharges(true)}>
+                  Save visit estimate
+                </Button>
+                <p className="text-xs text-muted-foreground">
+                  Review with the owner before converting in Billing. Saving an estimate leaves stock and the balance unchanged.
+                </p>
+              </div>
+            ) : hasEstimate && !activeInvoice ? (
+              <p className="text-sm font-medium">This visit has an estimate. Review it in Invoice state before creating separate charges.</p>
+            ) : null}
+            <Button disabled={!canSubmit || isSaving} onClick={() => saveCharges()}>
               {isSaving ? (
                 <Loader2 className="mr-2 h-4 w-4 animate-spin" />
               ) : (
