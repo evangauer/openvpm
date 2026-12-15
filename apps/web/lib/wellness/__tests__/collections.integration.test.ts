@@ -1,7 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
-import { and, eq, sql } from "drizzle-orm";
-import type Stripe from "stripe";
+import { and, eq, inArray, sql } from "drizzle-orm";
 const provider = vi.hoisted(() => ({
   intents: new Map<string, any>(),
   createKeys: new Map<string, string>(),
@@ -9,9 +8,15 @@ const provider = vi.hoisted(() => ({
   captureLost: false,
   confirmStatus: "requires_capture",
   calls: 0,
+  captures: 0,
+  webhook: vi.fn(),
+  refund: vi.fn(async () => ({ refundId: "re_synthetic" })),
   setupWrongCustomer: false,
 }));
+vi.mock("@/lib/webhook-dispatcher", () => ({ dispatchWebhookEvent: vi.fn() }));
 vi.mock("@/lib/stripe", () => ({
+  refundStripeCheckoutPayment: provider.refund,
+  constructConnectWebhookEvent: provider.webhook,
   stripe: {
     customers: { create: vi.fn(async () => ({ id: "cus_setup" })) },
     checkout: {
@@ -64,11 +69,20 @@ vi.mock("@/lib/stripe", () => ({
         provider.calls++;
         const p = provider.intents.get(id);
         p.status = provider.confirmStatus;
+        p.amount_capturable = p.status === "requires_capture" ? p.amount : 0;
+        if (p.status === "requires_payment_method") {
+          p.payment_method = null;
+          p.last_payment_error = { code: "card_declined" };
+          throw Object.assign(new Error("Declined"), {
+            type: "StripeCardError",
+          });
+        }
         return { ...p };
       }),
       capture: vi.fn(async (id) => {
         provider.calls++;
         const p = provider.intents.get(id);
+        provider.captures++;
         p.status = "succeeded";
         p.amount_received = p.amount;
         if (provider.captureLost) {
@@ -89,6 +103,7 @@ vi.mock("@/lib/stripe", () => ({
 import { db } from "@openpims/db/client";
 import {
   practices,
+  users,
   clients,
   wellnessEnrollments,
   wellnessPlans,
@@ -132,6 +147,8 @@ describe.skipIf(!enabled)(
       provider.captureLost = false;
       provider.confirmStatus = "requires_capture";
       provider.calls = 0;
+      provider.captures = 0;
+      provider.refund.mockClear();
       provider.setupWrongCustomer = false;
     });
     async function fixture(automatic = true) {
@@ -218,6 +235,402 @@ describe.skipIf(!enabled)(
         .set({ startedAt: new Date() })
         .where(eq(wellnessCollections.id, id));
     }
+    it("recovers 1,000 opted-in enrollments across bounded competing workers", async () => {
+      const f = await fixture();
+      const extra = await db
+        .insert(wellnessEnrollments)
+        .values(
+          Array.from({ length: 999 }, () => ({
+            practiceId: f.practice.id,
+            clientId: f.client.id,
+            planId: f.enrollment.planId,
+            startDate: "2026-12-01",
+            nextBillingDate: "2026-12-01",
+          })),
+        )
+        .returning({ id: wellnessEnrollments.id });
+      await db.insert(wellnessPaymentAuthorizations).values(
+        extra.map(({ id }) => ({
+          practiceId: f.practice.id,
+          clientId: f.client.id,
+          enrollmentId: id,
+          accountId: f.accountId,
+          customerId: "cus_test",
+          paymentMethodId: "pm_test",
+          state: "active" as const,
+          consent: "synthetic consent",
+          consentedAt: new Date("2026-12-01T01:00:00Z"),
+          consentAmountCents: 10800,
+          currency: "usd",
+          interval: "monthly",
+        })),
+      );
+      for (let i = 0; i < 10; i++)
+        expect((await generated(f)).generated).toBe(100);
+      expect((await generated(f)).generated).toBe(0);
+      expect(provider.calls).toBe(0);
+      provider.createLost = true;
+      provider.captureLost = true;
+      let errors = 0;
+      async function drain() {
+        for (let i = 0; i < 60; i++) {
+          const batches = await Promise.all([
+            runWellnessCollections(db),
+            runWellnessCollections(db),
+          ]);
+          for (const batch of batches) {
+            expect(batch.processed).toBeLessThanOrEqual(20);
+            errors += batch.errors;
+          }
+          if (batches.every((b) => b.processed === 0)) return;
+        }
+        throw new Error("Collection backlog did not drain");
+      }
+      await drain();
+      expect(errors).toBe(2);
+      // Expire both interrupted leases without sleeping or replacing their keys.
+      await db
+        .update(wellnessCollections)
+        .set({ nextAttemptAt: new Date(0) })
+        .where(
+          and(
+            eq(wellnessCollections.practiceId, f.practice.id),
+            inArray(wellnessCollections.state, ["queued", "pending"]),
+          ),
+        );
+      await drain();
+      expect(errors).toBe(2);
+      const ledger = await db
+        .select({
+          invoice: invoices.id,
+          status: invoices.status,
+          paid: invoices.paidAmount,
+          amount: payments.amount,
+          externalId: payments.externalId,
+          state: wellnessCollections.state,
+        })
+        .from(invoices)
+        .leftJoin(payments, eq(payments.invoiceId, invoices.id))
+        .leftJoin(
+          wellnessCollections,
+          eq(wellnessCollections.invoiceId, invoices.id),
+        )
+        .where(eq(invoices.practiceId, f.practice.id));
+      expect(ledger).toHaveLength(1000);
+      expect(new Set(ledger.map((r) => r.invoice)).size).toBe(1000);
+      expect(new Set(ledger.map((r) => r.externalId)).size).toBe(1000);
+      expect(
+        ledger.every(
+          (r) =>
+            r.status === "paid" &&
+            r.paid === "108.00" &&
+            r.amount === "108.00" &&
+            r.state === "succeeded",
+        ),
+      ).toBe(true);
+      expect(provider.createKeys.size).toBe(1000);
+      expect(provider.captures).toBe(1000);
+      const calls = provider.calls;
+      expect((await runWellnessCollections(db)).processed).toBe(0);
+      expect(provider.calls).toBe(calls);
+    }, 180_000);
+    it("starts the retry clock only when an early invoice becomes due", async () => {
+      const f = await fixture();
+      await db
+        .update(wellnessEnrollments)
+        .set({ nextBillingDate: "2099-01-01" })
+        .where(eq(wellnessEnrollments.id, f.enrollment.id));
+      await generateDueWellnessInvoices({
+        db,
+        practiceId: f.practice.id,
+        asOf: "2099-01-01",
+      });
+      expect((await runWellnessCollections(db)).processed).toBe(1);
+      expect(await workFor(f)).toMatchObject({
+        state: "queued",
+        startedAt: null,
+      });
+      expect(provider.calls).toBe(0);
+      vi.useFakeTimers({ toFake: ["Date"] });
+      try {
+        vi.setSystemTime(new Date("2099-01-01T12:00:00Z"));
+        await runWellnessCollections(db);
+        await runWellnessCollections(db);
+        expect((await workFor(f)).state).toBe("succeeded");
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+    it("blocks staff checkout, then refunds once without recharging the reopened invoice", async () => {
+      const f = await fixture();
+      await generated(f);
+      const work = await workFor(f);
+      const [admin] = await db
+        .insert(users)
+        .values({
+          practiceId: f.practice.id,
+          email: `staff-${randomUUID()}@example.invalid`,
+          name: "Synthetic Staff",
+          passwordHash: "synthetic-not-a-login",
+          role: "admin",
+        })
+        .returning();
+      const { billingRouter } = await import("@/server/routers/billing");
+      const billing = billingRouter.createCaller({
+        db,
+        session: {
+          expires: "2099-01-01",
+          user: {
+            id: admin!.id,
+            practiceId: f.practice.id,
+            name: admin!.name,
+            email: admin!.email,
+            role: admin!.role,
+          },
+        },
+      });
+      await expect(
+        billing.createCardPaymentCheckout({ invoiceId: work.invoiceId }),
+      ).rejects.toMatchObject({
+        code: "CONFLICT",
+        message: expect.stringContaining("reserved"),
+      });
+      await claim(work.id);
+      await step(work.id);
+      await step(work.id);
+      const [payment] = await db
+        .select()
+        .from(payments)
+        .where(eq(payments.invoiceId, work.invoiceId));
+      const input = { paymentId: payment!.id, reason: "Synthetic refund" };
+      await billing.refundPayment(input);
+      await expect(billing.refundPayment(input)).rejects.toThrow(
+        "already been refunded",
+      );
+      expect(provider.refund).toHaveBeenCalledTimes(1);
+      expect(provider.refund).toHaveBeenCalledWith({
+        externalId: `stripe:connect:${f.accountId}:intent:${(await workFor(f)).paymentIntentId}`,
+        amountCents: 10800,
+        idempotencyKey: `refund:payment:${payment!.id}`,
+      });
+      await step(work.id);
+      expect(provider.captures).toBe(1);
+      expect((await workFor(f)).state).toBe("succeeded");
+      const [invoice] = await db
+        .select()
+        .from(invoices)
+        .where(eq(invoices.id, work.invoiceId));
+      expect(invoice).toMatchObject({ status: "sent", paidAmount: "0.00" });
+      const rows = await db
+        .select()
+        .from(payments)
+        .where(eq(payments.invoiceId, work.invoiceId));
+      expect(rows.map((r) => r.amount).sort()).toEqual(["-108.00", "108.00"]);
+    });
+    it.each(["payment_method", "application_fee_amount", "id"] as const)(
+      "holds a mismatch in %s through subsequent webhook deliveries",
+      async (field) => {
+        const f = await fixture();
+        await generated(f);
+        const work = await workFor(f);
+        await claim(work.id);
+        await step(work.id);
+        const intent = provider.intents.get(
+          (await workFor(f)).paymentIntentId!,
+        );
+        const original = intent[field];
+        intent[field] = field === "application_fee_amount" ? 999 : "unexpected";
+        await step(work.id);
+        expect((await workFor(f)).state).toBe("review_required");
+        intent[field] = original;
+        const calls = provider.calls;
+        await withSystem(db, (tx) =>
+          reconcileWellnessCollection(tx, work.id, {
+            accountId: f.accountId,
+            paymentIntentId: intent.id,
+          }),
+        );
+        expect(provider.calls).toBe(calls);
+        expect(provider.captures).toBe(0);
+        expect((await workFor(f)).state).toBe("review_required");
+      },
+    );
+    it("cancels when authorization no longer matches the queued card", async () => {
+      const f = await fixture();
+      await generated(f);
+      const work = await workFor(f);
+      await claim(work.id);
+      await step(work.id);
+      await db
+        .update(wellnessPaymentAuthorizations)
+        .set({ paymentMethodId: "pm_replaced" })
+        .where(eq(wellnessPaymentAuthorizations.id, work.authorizationId));
+      await step(work.id);
+      expect((await workFor(f)).state).toBe("cancelled");
+      expect(provider.captures).toBe(0);
+    });
+    it("holds a declined card even if a late event presents a confirmable intent", async () => {
+      const f = await fixture();
+      await generated(f);
+      const work = await workFor(f);
+      await claim(work.id);
+      await step(work.id);
+      provider.confirmStatus = "requires_payment_method";
+      await step(work.id);
+      expect((await workFor(f)).state).toBe("failed");
+      const intent = provider.intents.get((await workFor(f)).paymentIntentId!);
+      intent.payment_method = work.paymentMethodId;
+      intent.status = "requires_confirmation";
+      provider.confirmStatus = "requires_capture";
+      await step(work.id);
+      expect(provider.captures).toBe(0);
+      expect((await workFor(f)).state).toBe("review_required");
+    });
+    it("leaves opted-in enrollments manual while the feature is off", async () => {
+      const f = await fixture();
+      vi.stubEnv("WELLNESS_AUTOPAY_ENABLED", "false");
+      try {
+        expect((await generated(f)).generated).toBe(1);
+        expect(await workFor(f)).toBeUndefined();
+        expect(provider.calls).toBe(0);
+      } finally {
+        vi.unstubAllEnvs();
+      }
+    });
+    it("only reconciles a verified event for the stored account and intent", async () => {
+      const { POST } = await import("@/app/api/webhooks/stripe-connect/route");
+      const f = await fixture();
+      await generated(f);
+      const work = await workFor(f);
+      await claim(work.id);
+      async function deliver(
+        account: string,
+        id: string,
+        collectionId = work.id,
+      ) {
+        provider.webhook.mockResolvedValueOnce({
+          type: "payment_intent.succeeded",
+          account,
+          data: {
+            object: {
+              id,
+              status: "succeeded",
+              metadata: { source: "wellness_collection", collectionId },
+            },
+          },
+        });
+        const res = await POST(
+          new Request("https://example.invalid/api/webhooks/stripe-connect", {
+            method: "POST",
+            headers: { "stripe-signature": "synthetic" },
+            body: "{}",
+          }) as never,
+        );
+        expect(res.status).toBe(200);
+      }
+      await deliver(f.accountId, "pi_unrelated");
+      expect(provider.calls).toBe(0);
+      await step(work.id);
+      const intent = (await workFor(f)).paymentIntentId!;
+      const calls = provider.calls;
+      await deliver(f.accountId, "pi_unrelated");
+      await deliver("acct_other", intent);
+      await deliver(f.accountId, intent, "invalid");
+      expect(provider.calls).toBe(calls);
+      provider.confirmStatus = "requires_action";
+      await deliver(f.accountId, intent);
+      expect((await workFor(f)).state).toBe("authentication_required");
+      expect(provider.captures).toBe(0);
+    });
+    it("collects each monthly period once and leaves the next invoice manual after opt-out", async () => {
+      const f = await fixture();
+      vi.useFakeTimers({ toFake: ["Date"] });
+      try {
+        vi.setSystemTime(new Date("2027-02-02T12:00:00Z"));
+        for (const asOf of ["2026-12-01", "2027-01-01"]) {
+          const generate = () =>
+            generateDueWellnessInvoices({
+              db,
+              practiceId: f.practice.id,
+              asOf,
+            });
+          const result = await generate();
+          expect(result.generated).toBe(1);
+          expect((await generate()).generated).toBe(0);
+          const [work] = await db
+            .select()
+            .from(wellnessCollections)
+            .where(
+              eq(wellnessCollections.invoiceId, result.invoices[0]!.invoiceId),
+            );
+          await claim(work!.id);
+          await step(work!.id);
+          await step(work!.id);
+          await step(work!.id);
+        }
+        await withSystem(db, (tx) =>
+          revokeWellnessSetup(tx, f.practice.id, f.enrollment.id, f.client.id),
+        );
+        const result = await generateDueWellnessInvoices({
+          db,
+          practiceId: f.practice.id,
+          asOf: "2027-02-01",
+        });
+        expect(result.generated).toBe(1);
+        const periods = await db
+          .select({ status: invoices.status, state: wellnessCollections.state })
+          .from(invoices)
+          .leftJoin(
+            wellnessCollections,
+            eq(wellnessCollections.invoiceId, invoices.id),
+          )
+          .where(eq(invoices.practiceId, f.practice.id))
+          .orderBy(invoices.dueDate);
+        expect(periods).toEqual([
+          { status: "paid", state: "succeeded" },
+          { status: "paid", state: "succeeded" },
+          { status: "sent", state: null },
+        ]);
+        expect(provider.captures).toBe(2);
+        expect(provider.createKeys.size).toBe(2);
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+    it("holds a partial authorization before capture", async () => {
+      const f = await fixture();
+      await generated(f);
+      const work = await workFor(f);
+      await claim(work.id);
+      await step(work.id);
+      const intent = provider.intents.get((await workFor(f)).paymentIntentId!);
+      intent.status = "requires_capture";
+      intent.amount_capturable = work.amountCents - 1;
+      await step(work.id);
+      expect(provider.captures).toBe(0);
+      expect((await workFor(f)).state).toBe("review_required");
+    });
+    it("reconciles a lost capture after opt-out without another charge", async () => {
+      const f = await fixture();
+      await generated(f);
+      const work = await workFor(f);
+      await claim(work.id);
+      await step(work.id);
+      provider.captureLost = true;
+      await expect(step(work.id)).rejects.toThrow("Lost capture");
+      await withSystem(db, (tx) =>
+        revokeWellnessSetup(tx, f.practice.id, f.enrollment.id, f.client.id),
+      );
+      await step(work.id);
+      expect((await workFor(f)).state).toBe("succeeded");
+      expect(provider.captures).toBe(1);
+      expect(
+        await db
+          .select()
+          .from(payments)
+          .where(eq(payments.invoiceId, work.invoiceId)),
+      ).toHaveLength(1);
+    });
     it("requires exact consent and verifies hosted setup ownership before activation", async () => {
       const f = await fixture(false);
       const terms = await enrollmentTerms(
@@ -243,6 +656,14 @@ describe.skipIf(!enabled)(
         .from(wellnessPaymentAuthorizations)
         .where(eq(wellnessPaymentAuthorizations.enrollmentId, f.enrollment.id));
       expect(auth!.state).toBe("pending");
+      await withSystem(db, (tx) =>
+        reconcileWellnessSetup(tx, f.accountId, auth!.id, "cs_unrelated"),
+      );
+      const [pending] = await db
+        .select()
+        .from(wellnessPaymentAuthorizations)
+        .where(eq(wellnessPaymentAuthorizations.id, auth!.id));
+      expect(pending!.state).toBe("pending");
       provider.setupWrongCustomer = true;
       await withSystem(db, (tx) =>
         reconcileWellnessSetup(tx, f.accountId, auth!.id),
@@ -342,7 +763,10 @@ describe.skipIf(!enabled)(
       const work = await workFor(f);
       await claim(work.id);
       await withSystem(db, (tx) =>
-        reconcileWellnessCollection(tx, work.id, "acct_other"),
+        reconcileWellnessCollection(tx, work.id, {
+          accountId: "acct_other",
+          paymentIntentId: "pi_other",
+        }),
       );
       await db
         .update(practices)
@@ -436,23 +860,6 @@ describe.skipIf(!enabled)(
         ).toHaveLength(0);
       });
     });
-    it("does not charge future invoices generated early by staff", async () => {
-      const f = await fixture();
-      await db
-        .update(wellnessEnrollments)
-        .set({ nextBillingDate: "2099-01-01" })
-        .where(eq(wellnessEnrollments.id, f.enrollment.id));
-      await generateDueWellnessInvoices({
-        db,
-        practiceId: f.practice.id,
-        asOf: "2099-01-01",
-      });
-      const work = await workFor(f);
-      await claim(work.id);
-      await step(work.id);
-      expect(provider.calls).toBe(0);
-      expect((await workFor(f)).state).toBe("queued");
-    });
     it("does not collect overdue periods from before consent", async () => {
       const f = await fixture();
       await db
@@ -497,6 +904,6 @@ describe.skipIf(!enabled)(
       expect(count).toBe(1000);
       expect((await generated(f)).generated).toBe(0);
       expect(provider.calls).toBe(0);
-    });
+    }, 60_000);
   },
 );

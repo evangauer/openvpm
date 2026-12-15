@@ -2,6 +2,7 @@ import { reconcileWellnessSetup } from "@/lib/wellness/authorizations";
 import { reconcileWellnessCollection } from "@/lib/wellness/collections";
 import { assertNoWellnessCollection } from "@/lib/wellness/collection-guard";
 import { NextRequest, NextResponse } from "next/server";
+import { z } from "zod";
 import { TRPCError } from "@trpc/server";
 import { and, eq, isNull, sum } from "drizzle-orm";
 import { db } from "@openpims/db/client";
@@ -89,13 +90,26 @@ export async function POST(req: NextRequest) {
       );
     }
 
-    const wellnessObject = event.data.object as { metadata?: Record<string, string> };
-    if (event.account && wellnessObject.metadata?.source === "wellness_setup" && event.type === "checkout.session.completed") {
-      await withSystem(db, tx => reconcileWellnessSetup(tx, event.account!, wellnessObject.metadata!.authorizationId!));
+    const accountId = event.account;
+    const { id: objectId, metadata } = event.data.object as {
+      id?: string;
+      metadata?: Record<string, string>;
+    };
+    if (metadata?.source === "wellness_setup" && event.type === "checkout.session.completed") {
+      const id = z.string().uuid().safeParse(metadata.authorizationId);
+      if (accountId && objectId && id.success) {
+        await withSystem(db, tx => reconcileWellnessSetup(tx, accountId, id.data, objectId));
+      }
       return NextResponse.json({ received: true });
     }
-    if (event.account && wellnessObject.metadata?.source === "wellness_collection" && event.type.startsWith("payment_intent.")) {
-      await withSystem(db, tx => reconcileWellnessCollection(tx, wellnessObject.metadata!.collectionId!, event.account));
+    if (metadata?.source === "wellness_collection" && event.type.startsWith("payment_intent.")) {
+      const id = z.string().uuid().safeParse(metadata.collectionId);
+      if (accountId && objectId && id.success) {
+        await withSystem(db, tx => reconcileWellnessCollection(tx, id.data, {
+          accountId,
+          paymentIntentId: objectId,
+        }));
+      }
       return NextResponse.json({ received: true });
     }
 

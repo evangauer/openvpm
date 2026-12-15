@@ -536,6 +536,15 @@ describe("portal checkout route", () => {
     expect(mocks.getChargeableStripeConnectAccountId).not.toHaveBeenCalled();
   });
 
+  it("blocks competing checkout before creating a card authorization", async () => {
+    mocks.selectResults.push([client()], [{ ...invoice(), reserved: true }]);
+    const response = await POST(
+      portalRequest({ token: "portal-token", invoiceId: INVOICE_ID }),
+    );
+    expect(response.status).toBe(409);
+    expect(mocks.createCheckoutSession).not.toHaveBeenCalled();
+  });
+
   it("does not create portal checkout while the clinic is held", async () => {
     mocks.selectResults.push(
       [client()],

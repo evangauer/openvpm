@@ -232,6 +232,7 @@ export async function reconcileWellnessSetup(
   db: Database,
   accountId: string,
   authorizationId: string,
+  eventSessionId?: string,
 ) {
   if (!stripe) throw new Error("Stripe unavailable");
   const [auth] = await db
@@ -239,6 +240,7 @@ export async function reconcileWellnessSetup(
     .from(auths)
     .where(and(eq(auths.id, authorizationId), eq(auths.accountId, accountId)));
   if (!auth || auth.state !== "pending" || !auth.sessionId) return;
+  if (eventSessionId !== undefined && auth.sessionId !== eventSessionId) return;
   await db
     .select()
     .from(enrollments)
@@ -267,6 +269,7 @@ export async function reconcileWellnessSetup(
   );
   const setup = session.setup_intent;
   if (
+    session.id !== auth.sessionId ||
     session.status !== "complete" ||
     session.customer !== auth.customerId ||
     !setup ||

@@ -28,7 +28,9 @@ recover a missed setup webhook.
 
 Invoice generation and its unique collection reservation commit together. Each
 run locks at most 100 due enrollments with SKIP LOCKED. A separate worker claims
-at most 20 collections per invocation. It commits a start timestamp before
+at most 20 collections per invocation. For invoices issued early, the 23-hour
+retry window starts when the worker claims the invoice on or after its due
+date in the clinic’s timezone. It commits a start timestamp before
 provider work, then creates an **unconfirmed** PaymentIntent and commits its ID
 before confirmation. Provider calls have 10-second timeouts and the batch has a
 200-second soft deadline. Pending claims become eligible again after a crash.
@@ -37,9 +39,15 @@ older than 23 hours become `review_required`; Stripe's 24-hour idempotency
 retention is not a permanent duplicate-payment guard.
 
 Database triggers serialize invoice, line, adjustment and payment mutations
-against the reservation. Existing invoice Checkout webhooks check the same guard
-before capture. Provider success and the normal `payments` row/invoice balance
-commit together. The existing staff refund flow recognizes the connected
+against the reservation. Staff and portal Checkout reject reserved invoices before
+creating a session. Invoice Checkout webhooks check again before capture.
+Wellness webhooks must match the stored Connect account and Session or
+PaymentIntent ID. A worker checks the authorized customer, card, fee, currency
+and amount before capture. A mismatch with Stripe places the invoice on hold
+for review. Further events cannot release that hold. The payment record,
+invoice balance and collection status commit together.
+
+The existing staff refund flow recognizes the connected
 PaymentIntent and refunds its application fee when one was collected. Collection
 uses the existing Connect application-fee policy, snapshotted when queued.
 
@@ -114,8 +122,11 @@ pnpm verify:oss-release
 
 The PostgreSQL integration suite simulates Stripe and covers concurrent invoice
 runs, durable reservations, lost create/capture responses, duplicate processing,
-expired idempotency, opt-out, authentication-required recovery, held/deleted
-practices, and 1,000-enrollment scheduling. It does **not** establish live Stripe
+expired idempotency, successive monthly invoices, opt-out, declines,
+authentication-required recovery, refunds, and held/deleted practices.
+Separate 1,000-enrollment cases exercise manual scheduling and automatic
+collection. The latter runs two workers with lost create and capture responses
+and checks for one payment per invoice. It does **not** establish live Stripe
 acceptance. Before activation, exercise hosted setup, successful off-session
 capture, decline/3DS, webhook retry and reordering, portal reauthentication,
 account disconnection, refunds/fee refunds, and crash recovery against a

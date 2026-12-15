@@ -99,7 +99,7 @@ export async function enqueueWellnessCollection(
 export async function reconcileWellnessCollection(
   db: Database,
   id: string,
-  accountId?: string,
+  event?: { accountId: string; paymentIntentId: string },
 ) {
   if (!stripe) throw new Error("Stripe unavailable");
   const [identity] = await db
@@ -108,7 +108,12 @@ export async function reconcileWellnessCollection(
     .where(
       and(
         eq(collections.id, id),
-        ...(accountId ? [eq(collections.accountId, accountId)] : []),
+        ...(event
+          ? [
+              eq(collections.accountId, event.accountId),
+              eq(collections.paymentIntentId, event.paymentIntentId),
+            ]
+          : []),
       ),
     );
   if (!identity) return;
@@ -151,7 +156,14 @@ export async function reconcileWellnessCollection(
       ),
     )
     .for("update");
-  if (!work || ["succeeded", "cancelled"].includes(work.state)) return;
+  if (
+    !work ||
+    (event &&
+      (work.paymentIntentId !== event.paymentIntentId ||
+        work.accountId !== event.accountId)) ||
+    ["succeeded", "cancelled", "review_required"].includes(work.state)
+  )
+    return;
   const update = async (values: Partial<typeof collections.$inferInsert>) => {
     await db
       .update(collections)
@@ -215,10 +227,18 @@ export async function reconcileWellnessCollection(
     client &&
     plan &&
     auth?.state === "active" &&
+    auth.accountId === work.accountId &&
+    auth.customerId === work.customerId &&
+    auth.paymentMethodId === work.paymentMethodId &&
+    auth.consentAmountCents === work.amountCents &&
+    auth.currency === work.currency &&
+    auth.interval === plan.billingInterval &&
+    practice.currency === work.currency &&
     isChargeableStripeConnectAccount(account ?? null) &&
     invoice &&
     !invoice.deletedAt &&
     !invoice.isEstimate &&
+    invoiceBalanceCents(invoice) === work.amountCents &&
     ["sent", "overdue"].includes(invoice.status) &&
     work.state !== "cancel_requested";
   if (
@@ -234,12 +254,13 @@ export async function reconcileWellnessCollection(
     timeout: 10000,
     maxNetworkRetries: 0,
   };
-  if (!work.startedAt) return; // Only the separately committed worker claim may start a request.
   if (!work.paymentIntentId) {
     if (!valid) {
       await update({ state: "cancelled" });
       return;
     }
+    // Only a separately committed claim for a due invoice may start a request.
+    if (!work.startedAt) return;
     if (!canReplayCreate(work.startedAt)) {
       await update({ state: "review_required" });
       return;
@@ -286,6 +307,15 @@ export async function reconcileWellnessCollection(
       { ...options, idempotencyKey: `wellness:cancel:${work.id}` },
     );
   }
+  // A later event cannot authorize a new attempt after a decline or 3DS.
+  if (
+    valid &&
+    ["failed", "authentication_required"].includes(work.state) &&
+    collectionStatus(intent) === "pending"
+  ) {
+    await update({ state: "review_required" });
+    return;
+  }
   if (valid && intent.status === "requires_confirmation") {
     try {
       intent = await stripe.paymentIntents.confirm(
@@ -301,7 +331,15 @@ export async function reconcileWellnessCollection(
       intent = await stripe.paymentIntents.retrieve(intent.id, {}, options);
     }
   }
+  if (!matchesCollectionIntent(work, intent)) {
+    await update({ state: "review_required" });
+    return;
+  }
   if (valid && intent.status === "requires_capture") {
+    if (intent.amount_capturable !== work.amountCents) {
+      await update({ state: "review_required" });
+      return;
+    }
     intent = await stripe.paymentIntents.capture(
       intent.id,
       {},
@@ -309,7 +347,12 @@ export async function reconcileWellnessCollection(
     );
   }
   if (intent.status === "succeeded") {
-    if (!invoice || invoice.deletedAt) {
+    if (
+      !invoice ||
+      invoice.deletedAt ||
+      !matchesCollectionIntent(work, intent) ||
+      intent.amount_received !== work.amountCents
+    ) {
       await update({ state: "review_required" });
       return;
     }
@@ -318,6 +361,16 @@ export async function reconcileWellnessCollection(
       .select()
       .from(payments)
       .where(eq(payments.externalId, externalId));
+    if (
+      existing &&
+      (existing.invoiceId !== invoice.id ||
+        existing.deletedAt ||
+        existing.method !== "online" ||
+        moneyToCents(existing.amount) !== work.amountCents)
+    ) {
+      await update({ state: "review_required" });
+      return;
+    }
     if (!existing) {
       const adjustments = await db
         .select()
@@ -332,10 +385,7 @@ export async function reconcileWellnessCollection(
         (n, r) => n + moneyToCents(r.amount),
         0,
       );
-      if (
-        intent.amount_received !== work.amountCents ||
-        intent.amount_received > invoiceBalanceCents(invoice, adjusted)
-      ) {
+      if (intent.amount_received > invoiceBalanceCents(invoice, adjusted)) {
         await update({ state: "review_required" });
         return;
       }
@@ -372,12 +422,23 @@ export async function reconcileWellnessCollection(
 export function matchesCollectionIntent(
   work: Pick<
     typeof collections.$inferSelect,
-    "id" | "amountCents" | "currency" | "customerId"
+    | "id"
+    | "amountCents"
+    | "currency"
+    | "customerId"
+    | "paymentIntentId"
+    | "paymentMethodId"
+    | "applicationFeeCents"
   >,
   intent: Stripe.PaymentIntent,
 ) {
   return (
+    intent.id === work.paymentIntentId &&
     intent.metadata.collectionId === work.id &&
+    (intent.application_fee_amount ?? 0) === work.applicationFeeCents &&
+    (intent.payment_method === work.paymentMethodId ||
+      (intent.payment_method === null &&
+        ["requires_payment_method", "canceled"].includes(intent.status))) &&
     intent.metadata.source === "wellness_collection" &&
     intent.amount === work.amountCents &&
     intent.currency === work.currency &&
@@ -390,8 +451,19 @@ export function matchesCollectionIntent(
 export async function runWellnessCollections(db: Database) {
   const batch = await withSystem(db, async (tx) => {
     const rows = await tx
-      .select({ id: collections.id })
+      .select({
+        id: collections.id,
+        dueDate: invoices.dueDate,
+        timezone: practices.timezone,
+      })
       .from(collections)
+      .innerJoin(
+        invoices,
+        and(
+          eq(invoices.id, collections.invoiceId),
+          eq(invoices.practiceId, collections.practiceId),
+        ),
+      )
       .innerJoin(
         practices,
         and(
@@ -415,14 +487,23 @@ export async function runWellnessCollections(db: Database) {
       .orderBy(collections.nextAttemptAt)
       .limit(COLLECTION_BATCH_SIZE)
       .for("update", { of: collections, skipLocked: true });
-    for (const row of rows)
+    const claimedAt = new Date();
+    for (const row of rows) {
+      // Do not age the create key while an early invoice waits for its local
+      // due date. Never clear a previous claim with an unknown provider result.
+      const future =
+        row.dueDate &&
+        row.dueDate > formatDateInputForTimeZone(claimedAt, row.timezone);
       await tx
         .update(collections)
         .set({
-          startedAt: sql`coalesce(${collections.startedAt}, now())`,
+          startedAt: future
+            ? undefined
+            : sql`coalesce(${collections.startedAt}, ${claimedAt.toISOString()}::timestamptz)`,
           nextAttemptAt: new Date(Date.now() + 60_000),
         })
         .where(eq(collections.id, row.id));
+    }
     return rows;
   });
   let errors = 0;
