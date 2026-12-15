@@ -1,7 +1,7 @@
 import { NextResponse } from "next/server";
 import { isNull } from "drizzle-orm";
 import { db } from "@openpims/db/client";
-import { practices } from "@openpims/db";
+import { backupRuns, practices } from "@openpims/db";
 import { exportPracticeData, backupKey } from "@/lib/backup/export";
 import {
   readPrimaryObject,
@@ -9,6 +9,7 @@ import {
   normalizeS3VersionId,
   replicaStorageIncludesPractice,
   replicaStorageReadiness,
+  replicaStorageRequired,
   replicaStorageRolloutEnabled,
   uploadManagedFile,
   uploadReplicaFile,
@@ -92,6 +93,29 @@ export async function GET(request: Request) {
   let maxExportBytes = 0;
   let replicaOk = 0;
   let replicaFailed = 0;
+  let phase: "enumeration" | "export" | "evidence" | "reporting" = "enumeration";
+  const replicaEnabled = replicaStorageRolloutEnabled();
+  const replicaRequired = replicaStorageRequired();
+  const persistEvidence = async (status: "ok" | "degraded" | "failed") => {
+    await withSystem(db, (tx) =>
+      tx.insert(backupRuns).values({
+        startedAt,
+        completedAt: new Date(),
+        runDateUtc,
+        status,
+        practices: ok + failed,
+        primaryVerified: ok,
+        primaryFailed: failed,
+        oversized,
+        nearLimit,
+        maxExportBytes,
+        replicaEnabled,
+        replicaRequired,
+        replicaVerified: replicaOk,
+        replicaFailed,
+      }),
+    );
+  };
 
   try {
     // Cross-tenant sweep → system context (RLS bypass).
@@ -102,6 +126,7 @@ export async function GET(request: Request) {
         .where(isNull(practices.deletedAt)),
     );
 
+    phase = "export";
     for (const p of allPractices) {
       try {
         // Export each practice in its own tenant context (RLS-scoped).
@@ -156,7 +181,6 @@ export async function GET(request: Request) {
         }
 
         const replicaReadiness = replicaStorageReadiness();
-        const replicaEnabled = replicaStorageRolloutEnabled();
         if (
           replicaEnabled &&
           replicaReadiness.ready &&
@@ -194,34 +218,34 @@ export async function GET(request: Request) {
             replicaOk++;
           } catch {
             replicaFailed++;
-            void alertOps(
-              "Independent practice backup failed",
-              `practice ${p.id}: replica write or verification failed`,
-            );
           }
         } else if (replicaEnabled && !replicaReadiness.ready) {
           replicaFailed++;
         }
         ok++;
-      } catch (err) {
+      } catch {
         failed++;
-        void alertOps(
-          "Practice backup failed",
-          `practice ${p.id}: ${err instanceof Error ? err.message : String(err)}`,
-        );
       }
     }
 
-    if (failed > 0 || replicaFailed > 0) {
-      void alertOps(
+    // Persist only aggregate evidence after read-back verification, before the
+    // external heartbeat. No clinical rows, object keys or provider errors.
+    const status = failed > 0 || replicaFailed > 0 ? "degraded" : "ok";
+    phase = "evidence";
+    await persistEvidence(status);
+    phase = "reporting";
+
+    // One bounded, aggregate alert even during a full storage outage.
+    if (status === "degraded") {
+      await alertOps(
         "Scheduled backup had failures",
-        `${failed} primary and ${replicaFailed} independent backup copies failed for UTC run ${runDateUtc}.`,
+        `${failed} primary and ${replicaFailed} independent backup copies failed for UTC run ${runDateUtc}. ${oversized} exceeded the restore safety limit.`,
       );
     }
 
     await reportCronHeartbeat({
       job: "backup",
-      status: failed > 0 || replicaFailed > 0 ? "degraded" : "ok",
+      status,
       detail: `${ok} primary backups succeeded, ${replicaOk} independent copies verified, ${failed + replicaFailed} failed`,
       metrics: {
         practices: allPractices.length,
@@ -249,15 +273,20 @@ export async function GET(request: Request) {
       replicaOk,
       replicaFailed,
     });
-  } catch (error) {
-    const message = error instanceof Error ? error.message : String(error);
-    void alertOps("Backup cron job crashed", message);
-    console.error("Cron backup job failed:", error);
-    await reportCronHeartbeat({
-      job: "backup",
-      status: "failed",
-      detail: message,
-    });
+  } catch {
+    // A failed sweep is distinct from a completed run whose insert failed.
+    // Never overwrite a committed result if a later callback fails.
+    if (phase === "enumeration") {
+      try {
+        await persistEvidence("failed");
+      } catch {
+        phase = "evidence";
+      }
+    }
+    const detail = `Scheduled backup failed during ${phase} for UTC run ${runDateUtc}.`;
+    console.error(detail);
+    await alertOps("Backup cron job crashed", detail);
+    await reportCronHeartbeat({ job: "backup", status: "failed", detail });
     return NextResponse.json(
       { error: "Internal server error" },
       { status: 500 },

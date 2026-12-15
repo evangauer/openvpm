@@ -11,9 +11,11 @@ type PracticeExportFixture = {
 
 const mocks = vi.hoisted(() => {
   const db = {};
+  const insertValues = vi.fn(async (_row: unknown) => undefined);
 
   return {
     db,
+    insertValues,
     alertOps: vi.fn(async () => undefined),
     backupKey: vi.fn(
       (practiceId: string, dateYmd: string) =>
@@ -77,10 +79,12 @@ const mocks = vi.hoisted(() => {
       ready: false,
       detail: "Independent object replica is not configured",
     })),
+    replicaStorageRequired: vi.fn(() => false),
     replicaStorageRolloutEnabled: vi.fn(() => false),
     replicaStorageIncludesPractice: vi.fn(() => true),
     withSystem: vi.fn(async (_db: unknown, fn: (tx: unknown) => unknown) =>
       fn({
+        insert: vi.fn(() => ({ values: insertValues })),
         select: vi.fn(() => ({
           from: vi.fn(() => ({
             where: vi.fn(async () => [
@@ -133,6 +137,7 @@ vi.mock("@/lib/s3", () => ({
   readReplicaObject: mocks.readReplicaObject,
   replicaStorageIncludesPractice: mocks.replicaStorageIncludesPractice,
   replicaStorageReadiness: mocks.replicaStorageReadiness,
+  replicaStorageRequired: mocks.replicaStorageRequired,
   replicaStorageRolloutEnabled: mocks.replicaStorageRolloutEnabled,
 }));
 
@@ -214,7 +219,7 @@ describe("backup cron", () => {
       replicaFailed: 0,
     });
 
-    expect(mocks.withSystem).toHaveBeenCalledTimes(1);
+    expect(mocks.withSystem).toHaveBeenCalledTimes(2);
     expect(mocks.withTenantReadOnlySnapshot).toHaveBeenCalledTimes(2);
     expect(mocks.exportPracticeData).toHaveBeenNthCalledWith(
       1,
@@ -326,6 +331,7 @@ describe("backup cron", () => {
   });
 
   it("copies each database backup to the independent target and verifies its bytes", async () => {
+    mocks.replicaStorageRequired.mockReturnValueOnce(true);
     mocks.replicaStorageRolloutEnabled.mockReturnValue(true);
     mocks.replicaStorageReadiness.mockReturnValue({
       intended: true,
@@ -350,6 +356,15 @@ describe("backup cron", () => {
       replicaOk: 2,
       replicaFailed: 0,
     });
+    expect(mocks.insertValues).toHaveBeenCalledWith(
+      expect.objectContaining({
+        status: "ok",
+        replicaEnabled: true,
+        replicaRequired: true,
+        replicaVerified: 2,
+        replicaFailed: 0,
+      }),
+    );
     expect(mocks.uploadReplicaFile).toHaveBeenNthCalledWith(
       1,
       `database-backups/v2/practice-1/2026-06-28/${"a".repeat(64)}.json`,
@@ -509,8 +524,8 @@ describe("backup cron", () => {
       "a".repeat(64),
     );
     expect(mocks.alertOps).toHaveBeenCalledWith(
-      "Practice backup failed",
-      expect.stringContaining("restore safety limit"),
+      "Scheduled backup had failures",
+      expect.stringContaining("1 exceeded the restore safety limit"),
     );
     expect(mocks.reportCronHeartbeat).toHaveBeenCalledWith(
       expect.objectContaining({
@@ -606,9 +621,19 @@ describe("backup cron", () => {
       replicaOk: 0,
       replicaFailed: 2,
     });
+    expect(mocks.insertValues).toHaveBeenCalledWith(
+      expect.objectContaining({
+        status: "degraded",
+        primaryVerified: 2,
+        replicaVerified: 0,
+        replicaFailed: 2,
+      }),
+    );
     expect(mocks.alertOps).toHaveBeenCalledWith(
-      "Independent practice backup failed",
-      "practice practice-1: replica write or verification failed",
+      "Scheduled backup had failures",
+      expect.stringContaining(
+        "0 primary and 2 independent backup copies failed",
+      ),
     );
     expect(mocks.reportCronHeartbeat).toHaveBeenCalledWith(
       expect.objectContaining({ job: "backup", status: "degraded" }),
@@ -650,13 +675,20 @@ describe("backup cron", () => {
       replicaFailed: 0,
     });
 
-    expect(mocks.alertOps).toHaveBeenCalledWith(
-      "Practice backup failed",
-      "practice practice-2: object storage unavailable",
+    expect(mocks.insertValues).toHaveBeenCalledWith(
+      expect.objectContaining({
+        status: "degraded",
+        primaryVerified: 1,
+        primaryFailed: 1,
+      }),
+    );
+    expect(mocks.alertOps).toHaveBeenCalledTimes(1);
+    expect(JSON.stringify(mocks.alertOps.mock.calls)).not.toMatch(
+      /practice-2|storage unavailable/,
     );
     expect(mocks.alertOps).toHaveBeenCalledWith(
       "Scheduled backup had failures",
-      "1 primary and 0 independent backup copies failed for UTC run 2026-06-28.",
+      "1 primary and 0 independent backup copies failed for UTC run 2026-06-28. 0 exceeded the restore safety limit.",
     );
     expect(mocks.reportCronHeartbeat).toHaveBeenCalledWith({
       job: "backup",
@@ -695,15 +727,116 @@ describe("backup cron", () => {
       });
       expect(mocks.alertOps).toHaveBeenCalledWith(
         "Backup cron job crashed",
-        "database unavailable",
+        "Scheduled backup failed during enumeration for UTC run 2026-06-28.",
       );
       expect(mocks.reportCronHeartbeat).toHaveBeenCalledWith({
         job: "backup",
         status: "failed",
-        detail: "database unavailable",
+        detail:
+          "Scheduled backup failed during enumeration for UTC run 2026-06-28.",
       });
     } finally {
       consoleError.mockRestore();
     }
+  });
+});
+
+describe("durable aggregate backup evidence", () => {
+  const request = () => new Request("https://openvpm.test/api/cron/backup");
+
+  it("records verified totals without identifiers or raw errors before callbacks", async () => {
+    await GET(request());
+    expect(mocks.insertValues).toHaveBeenCalledWith({
+      startedAt: expect.any(Date),
+      completedAt: expect.any(Date),
+      runDateUtc: "2026-06-28",
+      status: "ok",
+      practices: 2,
+      primaryVerified: 2,
+      primaryFailed: 0,
+      oversized: 0,
+      nearLimit: 0,
+      maxExportBytes: expect.any(Number),
+      replicaEnabled: false,
+      replicaRequired: false,
+      replicaVerified: 0,
+      replicaFailed: 0,
+    });
+    expect(mocks.insertValues.mock.invocationCallOrder[0]).toBeLessThan(
+      mocks.reportCronHeartbeat.mock.invocationCallOrder[0]!,
+    );
+  });
+
+  it("retains partial export failure evidence without marking failed bytes verified", async () => {
+    mocks.exportPracticeData.mockRejectedValueOnce(
+      new Error("synthetic invalid signed manifest"),
+    );
+    await GET(request());
+    expect(mocks.insertValues).toHaveBeenCalledWith(
+      expect.objectContaining({
+        status: "degraded",
+        practices: 2,
+        primaryVerified: 1,
+        primaryFailed: 1,
+      }),
+    );
+    expect(JSON.stringify(mocks.insertValues.mock.calls)).not.toContain(
+      "signed manifest",
+    );
+  });
+
+  it("keeps a committed result when the heartbeat fails afterward", async () => {
+    mocks.reportCronHeartbeat.mockRejectedValueOnce(
+      new Error("synthetic callback failure"),
+    );
+    expect((await GET(request())).status).toBe(500);
+    expect(mocks.insertValues).toHaveBeenCalledTimes(1);
+    expect(mocks.insertValues).toHaveBeenCalledWith(
+      expect.objectContaining({
+        status: "ok",
+        primaryVerified: 2,
+      }),
+    );
+    expect(mocks.reportCronHeartbeat).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        status: "failed",
+        detail: expect.stringContaining("during reporting"),
+      }),
+    );
+  });
+
+  it("records an enumeration crash as failed without claiming any backups", async () => {
+    mocks.withSystem.mockRejectedValueOnce(
+      new Error("synthetic database failure"),
+    );
+    const response = await GET(request());
+    expect(response.status).toBe(500);
+    expect(mocks.insertValues).toHaveBeenCalledWith(
+      expect.objectContaining({
+        status: "failed",
+        practices: 0,
+        primaryVerified: 0,
+        primaryFailed: 0,
+      }),
+    );
+  });
+
+  it("fails visibly if completed backup evidence cannot be retained", async () => {
+    mocks.insertValues.mockRejectedValueOnce(
+      new Error("synthetic insert failure"),
+    );
+    const response = await GET(request());
+    expect(response.status).toBe(500);
+    expect(mocks.insertValues).toHaveBeenCalledTimes(1);
+    expect(mocks.alertOps).toHaveBeenCalledWith(
+      "Backup cron job crashed",
+      expect.stringContaining("during evidence"),
+    );
+    expect(JSON.stringify(mocks.reportCronHeartbeat.mock.calls)).not.toContain(
+      "synthetic insert failure",
+    );
+    expect(mocks.reportCronHeartbeat).toHaveBeenCalledWith(
+      expect.objectContaining({ status: "failed" }),
+    );
   });
 });
