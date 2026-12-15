@@ -198,7 +198,7 @@ export async function GET(request: Request) {
             practiceName: candidate.practiceName,
             stepTitle: copy.stepTitle,
             nextAction: copy.nextAction,
-            resumeUrl: state.stage === "first_day" ? "/clients/new?setup=first-visit" : undefined,
+            resumeUrl: state.stage === "first_day" ? "/first-visit" : undefined,
             attemptNumber: attempt,
           }),
       });

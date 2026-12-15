@@ -82,7 +82,7 @@ describe("dashboard onboarding UI states", () => {
       activationSource.indexOf('key: "texting"'),
     );
     expect(activationSource).toContain('label: "Add one real client and pet"');
-    expect(activationSource).toContain('href: "/clients/new"');
+    expect(activationSource.match(/href: "\/first-visit"/g)).toHaveLength(2);
     expect(activationSource).toContain(
       'label: "Book that pet\'s first appointment"',
     );
@@ -174,13 +174,13 @@ describe("dashboard onboarding UI states", () => {
       '{ id: "data", title: "Bring your history with confidence." }',
     );
     expect(journeyProviderSource).toContain(
-      "router.push(\n      finishPath ??\n        (state.hasImportedData",
+      'router.push(finishPath ?? "/first-visit")',
     );
     // A preview clinic's last step routes to the card that starts its trial.
     expect(journeyProviderSource).toContain(
       "await finish(handleRef.current?.finishPath);",
     );
-    expect(journeyProviderSource).toContain('"/clients/new?setup=first-visit"');
+    expect(journeyProviderSource).not.toContain('"/clients/new?setup=first-visit"');
     expect(journeyProviderSource).not.toContain("<SetUpTextingStep");
     expect(journeyProviderSource).not.toContain("<AddACardStep");
     expect(journeyProviderSource).toContain(

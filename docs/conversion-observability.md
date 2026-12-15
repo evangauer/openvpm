@@ -91,6 +91,24 @@ re-cohorted. Abandonment ages from the exact stage event: first touch before a
 demo, demo submission before registration, and each canonical milestone after
 registration.
 
+The registration form and builder are separate signup routes. A builder scene
+view also qualifies as first touch. The registration form records profile and
+account views. The builder records scene views and gate attempts. The shared
+`signup_submitted` event carries a coarse `placement` of `register` or
+`builder`. Count visitors with either a shared submission or a builder gate
+attempt once in the combined total. A visitor may try both routes. Leave older
+untagged submissions unattributed unless a builder gate event independently
+establishes a builder attempt. The combined submission rate uses all visitors.
+The success rate among submitting visitors requires a linked registration.
+The practice report separately counts completed first visits from closeout.
+
+The wizard, setup checklist and first-day recovery link resume through
+`/first-visit`. An authenticated clinic check excludes sample records, reuses
+an unambiguous owner or active pet and checks for an existing booking. Staff
+choose among imported or ambiguous pets and confirm the visit by saving it.
+Onboarding analytics contain only the completed step, without record IDs or
+names.
+
 Clinic setup reporting is similarly durable. Setup starts at the first saved
 `onboardingIntentSelectedAt` (with the legacy step cursor or completion marker
 as fallbacks), and that first timestamp never changes when a clinic revisits its

@@ -2,7 +2,7 @@
 
 import { Suspense, useState, useRef, useEffect, useId, useMemo } from "react";
 import { useSession } from "next-auth/react";
-import { useSearchParams } from "next/navigation";
+import { useRouter, useSearchParams } from "next/navigation";
 import Link from "next/link";
 import {
   ChevronLeft,
@@ -20,6 +20,7 @@ import {
   MapPin,
 } from "lucide-react";
 import { toast } from "sonner";
+import { isUuid } from "@/lib/compat/shared/validation";
 import { trpc } from "@/lib/trpc";
 import { FUNNEL_EVENTS } from "@/lib/funnel-analytics";
 import { trackFunnelEvent } from "@/lib/track-funnel-event";
@@ -1861,33 +1862,37 @@ function useDebounce(value: string, delay: number): string {
   return debounced;
 }
 
+type BookingPatient = {
+  id: string;
+  name: string;
+  species: string | null;
+  clientFirstName: string | null;
+  clientLastName: string | null;
+};
+
 function BookingForm({
   onClose,
   defaultDate,
   defaultTime,
   defaultLocationId,
-  defaultPatientSearch,
+  initialPatient,
+  firstVisit,
   timeZone,
 }: {
   onClose: () => void;
   defaultDate: Date;
   defaultTime?: string;
   defaultLocationId?: string;
-  defaultPatientSearch?: string;
+  initialPatient?: BookingPatient | null;
+  firstVisit: boolean;
   timeZone?: string | null;
 }) {
   const modalRef = useRef<HTMLDivElement>(null);
   const utils = trpc.useUtils();
 
   // Form state
-  const [patientSearch, setPatientSearch] = useState(defaultPatientSearch ?? "");
-  const [selectedPatient, setSelectedPatient] = useState<{
-    id: string;
-    name: string;
-    species: string | null;
-    clientFirstName: string | null;
-    clientLastName: string | null;
-  } | null>(null);
+  const [patientSearch, setPatientSearch] = useState("");
+  const [selectedPatient, setSelectedPatient] = useState<BookingPatient | null>(initialPatient ?? null);
   const [showPatientDropdown, setShowPatientDropdown] = useState(false);
   const [typeId, setTypeId] = useState("");
   const [doctorId, setDoctorId] = useState("");
@@ -2020,6 +2025,7 @@ function BookingForm({
     hasValidDuration &&
     hasValidNotes &&
     hasRecurringPatient &&
+    (!firstVisit || Boolean(selectedPatient?.id)) &&
     (!isRecurring ||
       (hasValidRecurrenceInterval && hasValidRecurrenceOccurrences)) &&
     !createAppointment.isPending &&
@@ -2165,6 +2171,14 @@ function BookingForm({
           {/* Patient search */}
           <div>
             <label htmlFor="new-appointment-patient" className="text-xs font-medium text-muted-foreground">Patient</label>
+            {firstVisit && !selectedPatient && (
+              <p className="mb-2 text-xs text-muted-foreground">
+                Choose a patient and confirm the owner before saving.{" "}
+                <Link className="underline" href="/patients/new?setup=first-visit">Add a pet</Link>
+                {" · "}
+                <Link className="underline" href="/clients/new?setup=first-visit">Add an owner</Link>
+              </p>
+            )}
             {selectedPatient ? (
               <div className="mt-1 flex items-center gap-2 rounded-md border border-input bg-muted/50 px-3 py-2 text-sm">
                 <output id="new-appointment-patient" className="flex-1">
@@ -2545,12 +2559,18 @@ function SchedulePageContent() {
   const [bookingDefaultTime, setBookingDefaultTime] = useState<string | undefined>(undefined);
   const setupBookingOpened = useRef(false);
   const firstClinicDay = searchParams.get("setup") === "first-visit";
-  const requestedPatientSearch = searchParams.get("patient")?.trim() ?? "";
-  const setupPatientSearch = isAppointmentPatientSearchInputValid(
-    requestedPatientSearch
-  )
-    ? requestedPatientSearch
-    : "";
+  const router = useRouter();
+  const patientId = searchParams.get("patientId") ?? "";
+  const clientId = searchParams.get("clientId") ?? "";
+  const pair = isUuid(patientId) && isUuid(clientId) ? { patientId, clientId } : undefined;
+  const progress = trpc.settings.firstVisit.useQuery(
+    { pair },
+    { enabled: firstClinicDay, refetchOnMount: "always", retry: false },
+  );
+  const alreadyBooked = progress.data?.kind === "booked";
+  const verifiedPatient = pair && !progress.isError && progress.data?.kind === "schedule"
+    ? progress.data.patient
+    : null;
 
   const weekDays = useMemo(() => buildWeekDays(currentDate), [currentDate]);
   const monthDays = useMemo(() => buildMonthGrid(currentDate), [currentDate]);
@@ -2747,6 +2767,8 @@ function SchedulePageContent() {
   useEffect(() => {
     if (
       !firstClinicDay ||
+      progress.isFetching ||
+      alreadyBooked ||
       setupBookingOpened.current ||
       !canUseScheduleInteractions
     ) {
@@ -2756,7 +2778,7 @@ function SchedulePageContent() {
     setBookingDefaultDate(startOfCalendarDay(new Date()));
     setBookingDefaultTime(undefined);
     setShowBookingForm(true);
-  }, [canUseScheduleInteractions, firstClinicDay]);
+  }, [canUseScheduleInteractions, firstClinicDay, progress.isFetching, alreadyBooked]);
 
   const goToday = () => setCurrentDate(startOfCalendarDay(new Date()));
   const goPrev = () =>
@@ -2811,7 +2833,7 @@ function SchedulePageContent() {
 
   return (
     <div>
-      {firstClinicDay ? (
+      {firstClinicDay && !alreadyBooked ? (
         <div className="mb-4 rounded-xl border border-emerald-200 bg-emerald-50 p-4">
           <p className="text-xs font-semibold uppercase tracking-wide text-emerald-800">
             First clinic day · Step 3 of 3
@@ -3098,7 +3120,10 @@ function SchedulePageContent() {
         showBookingForm &&
         verifiedCalendarSettings && (
           <BookingForm
-            onClose={() => setShowBookingForm(false)}
+            onClose={() => {
+              setShowBookingForm(false);
+              if (firstClinicDay) router.replace("/schedule");
+            }}
             defaultDate={bookingDefaultDate}
             defaultTime={bookingDefaultTime}
             defaultLocationId={
@@ -3108,7 +3133,8 @@ function SchedulePageContent() {
                   ? scheduleLocations[0]!.id
                   : undefined
             }
-            defaultPatientSearch={setupPatientSearch || undefined}
+            initialPatient={verifiedPatient}
+            firstVisit={firstClinicDay && !alreadyBooked}
             timeZone={verifiedCalendarSettings.timezone}
           />
         )}
