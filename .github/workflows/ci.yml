@@ -75,6 +75,10 @@ jobs:
       - if: matrix.test == 'newsletter'
         run: pnpm --filter @openpims/web exec vitest run server/__tests__/newsletter-delivery.integration.test.ts
 
+      - name: Verify subscription receipt reconciliation
+        if: matrix.test == 'golden-clinic'
+        run: pnpm --filter @openpims/web exec vitest run server/__tests__/subscription-receipts.integration.test.ts
+
       - name: Verify lab report intake and recovery
         if: matrix.test == 'golden-clinic'
         env:
