@@ -148,6 +148,15 @@ describe("Scribe review markers", () => {
     ).toBe(true);
   });
 
+  it("checks visible text across editor nodes and ignores formatting attributes", () => {
+    expect(hasUnresolvedScribeReviewMarkers({
+      plan: '<span title="[add]">Reviewed</span>',
+    })).toBe(false);
+    expect(hasUnresolvedScribeReviewMarkers({
+      objective: "<p>[in<em>aud</em>ible]</p>",
+    })).toBe(true);
+  });
+
   it("passes a reviewed note, including ordinary brackets", () => {
     expect(
       hasUnresolvedScribeReviewMarkers({

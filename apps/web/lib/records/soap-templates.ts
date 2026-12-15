@@ -194,8 +194,9 @@ export function hasUnresolvedScribeReviewMarkers(sections: {
 }
 
 export function containsScribeReviewMarker(value: string | null | undefined): boolean {
-  // Inline formatting can split a visible marker across several editor nodes.
-  const text = soapSectionText(value?.replace(/<\/?(?:b|i|em|strong|span|u|s|mark|code)\b[^>]*>/gi, "")).toLowerCase();
+  // Compare only plain text. The editor can split a marker across inline
+  // nodes, which soapSectionText represents as whitespace.
+  const text = soapSectionText(value).toLowerCase().replace(/\s+/g, "");
   return SCRIBE_REVIEW_MARKERS.some((marker) => text.includes(marker));
 }
 
