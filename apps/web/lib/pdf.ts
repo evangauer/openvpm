@@ -1737,7 +1737,7 @@ export function generateDischargeInstructions(
     doc.setFontSize(10);
     if (data.followUpDate) {
       doc.setFont(FONT, "bold");
-      doc.text("Scheduled:", PAGE_MARGIN + 4, y);
+      doc.text("Status:", PAGE_MARGIN + 4, y);
       doc.setFont(FONT, "normal");
       doc.text(data.followUpDate, PAGE_MARGIN + 30, y);
       y += 6;
