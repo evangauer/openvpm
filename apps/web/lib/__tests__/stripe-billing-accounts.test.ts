@@ -3,6 +3,11 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 const mocks = vi.hoisted(() => ({ clients: new Map<string, any>() }));
 vi.mock("stripe", () => ({
   default: class {
+    prices = { retrieve: vi.fn(async () => ({
+      active: true, currency: "usd", unit_amount: 9900, product: "prod_cloud",
+      recurring: { interval: "month", interval_count: 1, usage_type: "licensed" },
+    })) };
+    coupons = { retrieve: vi.fn(async () => ({ valid: true, duration: "once", percent_off: 99 })) };
     checkout = { sessions: { create: vi.fn(async () => ({ url: "https://checkout.stripe.com/test" })) } };
     billingPortal = {
       sessions: { create: vi.fn(async () => ({ url: "https://billing.stripe.com/test" })) },
@@ -33,6 +38,26 @@ const checkout = {
 };
 
 describe("separate subscription Stripe clients", () => {
+  it("charges the first month using only the dedicated one-time discount", async () => {
+    vi.stubEnv("STRIPE_OPENVPM_COUPON_FIRST_MONTH", "coupon_once");
+    const api = await import("../stripe");
+    const account = mocks.clients.get("sk_test_openvpm");
+    const data = { ...checkout, billingAccount: "openvpm" as const, trialPeriodDays: undefined, firstMonthOffer: true };
+    await api.createSubscriptionCheckoutSession(data);
+    const params = account.checkout.sessions.create.mock.calls[0][0];
+    expect(params.discounts).toEqual([{ coupon: "coupon_once" }]);
+    expect(params.subscription_data).not.toHaveProperty("trial_period_days");
+    expect(params.subscription_data).not.toHaveProperty("trial_end");
+    expect(params.line_items).toEqual([{ price: "price_new", quantity: 1 }]);
+    account.coupons.retrieve.mockResolvedValueOnce({ valid: true, duration: "forever", percent_off: 99 });
+    await expect(api.createSubscriptionCheckoutSession(data)).rejects.toThrow("Invalid Cloud");
+    account.prices.retrieve.mockResolvedValueOnce({ active: true, currency: "usd", unit_amount: 7900, product: "prod_cloud" });
+    await expect(api.createSubscriptionCheckoutSession(data)).rejects.toThrow("Invalid Cloud");
+    vi.stubEnv("STRIPE_OPENVPM_COUPON_FIRST_MONTH", "");
+    await expect(api.createSubscriptionCheckoutSession(data)).rejects.toThrow("unavailable");
+    expect(account.checkout.sessions.create).toHaveBeenCalledOnce();
+  });
+
   it("uses the pinned account for checkout and portal while retaining the legacy client", async () => {
     vi.stubEnv("STRIPE_OPENVPM_BILLING_PORTAL_CONFIGURATION", "bpc_openvpm");
     const api = await import("../stripe");

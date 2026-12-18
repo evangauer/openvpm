@@ -27,7 +27,7 @@ export function AddACardStep({
     register({ onContinue: async () => true });
   }, [register]);
 
-  const unitPrice = subscription.data?.locationUnitPriceMonthlyUsd ?? 79;
+  const unitPrice = subscription.data?.locationUnitPriceMonthlyUsd ?? 99;
   const annualPrice = subscription.data?.annualLocationUnitPriceUsd ?? 790;
   const alreadyHasCard = Boolean(
     subscription.data?.hasSubscription || subscription.data?.hasBillingAccount
@@ -37,7 +37,7 @@ export function AddACardStep({
     <div className="space-y-5">
       <p className="text-sm leading-6 text-slate-600">
         {alreadyHasCard
-          ? "Billing is connected. Review your trial end date and manage or cancel your subscription in Plan & Billing."
+          ? "Billing is connected. Manage or cancel your subscription in Plan & Billing."
           : "Add payment details securely through Stripe. If your trial is already running, checkout preserves its original end date."}
       </p>
 
@@ -55,7 +55,7 @@ export function AddACardStep({
           </div>
         </div>
         <p className="mt-1 text-xs text-slate-500">
-          Unlimited staff included. Billed only after your free trial.
+          Unlimited staff included. New monthly plans start at $0.99 per location for the first month.
         </p>
       </div>
 

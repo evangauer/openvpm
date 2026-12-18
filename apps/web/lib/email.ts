@@ -999,7 +999,7 @@ export async function sendTrialEndingEmail(data: {
     practiceName: data.practiceName,
     daysLeft: data.daysLeft,
     trialEndDate: data.trialEndDate,
-    monthlyPrice: data.monthlyPrice ?? "$79",
+    monthlyPrice: data.monthlyPrice ?? "$99",
     billingUrl,
     billingConnected: data.billingConnected,
     usage: data.usage ?? null,

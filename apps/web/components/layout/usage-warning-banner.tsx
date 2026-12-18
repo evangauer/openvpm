@@ -50,7 +50,7 @@ export function UsageWarningBanner() {
     }}>
       <summary className="cursor-pointer">{status.data.preview.ended ? "Preview ended" : "Preview allowances"}</summary>
       {!status.data.preview.ended && <PreviewAllotments remaining={status.data.preview.remaining} />}
-      <p>Ask your administrator to start the free trial. No charge today. Everything you set up stays.</p>
+      <p>Ask your administrator to subscribe. Monthly plans cost $0.99 for the first month, then $99/month per location. Everything you set up stays.</p>
     </details>;
   }
   if (!status.data || notices.length === 0 || dismissed) return null;
