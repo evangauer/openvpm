@@ -302,15 +302,15 @@ function WelcomeText({
       ? {
           title: "Open your clinic",
           detail: previewTools
-            ? `Use it for ${previewDays} days with no card, AI assistant and online forms included. Add a card when you're ready for your ${trialDays}-day trial.`
-            : `Use it for ${previewDays} days with no card. Add one when you're ready for your ${trialDays}-day trial.`,
+            ? `Use it for ${previewDays} days with no card, AI assistant and online forms included. Add a card when you're ready to subscribe.`
+            : `Use it for ${previewDays} days with no card. Add one when you're ready to subscribe.`,
         }
       : {
-          title: "Start your free trial",
+          title: "Open your clinic",
           detail:
             mode === "noCard"
               ? `${trialDays} days free, no card needed. Your clinic opens right away.`
-              : `${trialDays} days free. Your clinic opens as soon as you start.`,
+              : `$0.99 for your first month, then $99/month per location.`,
         },
   ];
   return (
@@ -433,7 +433,7 @@ function GateScene({
                   ? `Open it now and use it for ${previewDays} days. No card needed yet.`
                   : mode === "noCard"
                     ? `Start your ${trialDays}-day free trial and open it today. No card needed.`
-                    : `Start your ${trialDays}-day free trial and open it today.`}
+                    : `Open it for $0.99 for your first month, then $99/month per location.`}
               </p>
             </div>
             {/* Stacked, what's included follows the form instead. */}
@@ -456,7 +456,7 @@ function GateScene({
 const NEXT_LABEL: Record<Exclude<BuildScene, "gate">, string> = {
   welcome: "Get started",
   brand: "See it in action",
-  story: "Start my free trial",
+  story: "Choose my plan",
 };
 
 function nextLabel(scene: Exclude<BuildScene, "gate">, mode: GateMode): string {
@@ -1094,7 +1094,7 @@ function GateForm({
             name="Monthly"
             price={monthlyPriceUsd}
             interval="/mo"
-            detail="Cancel anytime"
+            detail={mode === "noCard" ? "Cancel anytime" : "$0.99 first month"}
           />
           <PlanOption
             selected={annual}
@@ -1103,7 +1103,6 @@ function GateForm({
             price={annualPriceUsd}
             interval="/yr"
             detail={`About $${Math.round(annualPriceUsd / 12)}/mo, billed yearly`}
-            badge={`Save $${(monthlyPriceUsd * 12 - annualPriceUsd).toLocaleString("en-US")}`}
           />
         </div>
       ) : (
@@ -1201,11 +1200,11 @@ function GateForm({
                 ? "Your clinic opens, no card"
                 : mode === "noCard"
                   ? `${trialDays}-day free trial starts, no card`
-                  : `${trialDays}-day free trial starts`}
+                  : annual ? "Annual subscription" : "First month"}
             </span>
           </dt>
           <dd className="shrink-0 font-semibold tabular-nums text-slate-900">
-            $0.00
+            {mode === "card" ? annual ? then : "$0.99" : "$0.00"}
           </dd>
         </div>
         <div className="flex items-baseline justify-between gap-3">
@@ -1215,18 +1214,18 @@ function GateForm({
               aria-hidden="true"
             />
             <span className="whitespace-nowrap font-medium text-slate-700">
-              {mode === "preview" ? previewEnds : trialEnds}
+              {mode === "preview" ? previewEnds : mode === "noCard" ? trialEnds : annual ? "Next year" : "Next month"}
             </span>
             <span className="w-full pl-[18px] text-slate-500 sm:w-auto sm:pl-0">
               {mode === "preview"
-                ? `add a card for your ${trialDays}-day free trial`
+                ? "subscribe to keep going"
                 : mode === "noCard"
                   ? "add a card to keep going"
                   : "unless you cancel first"}
             </span>
           </dt>
           <dd className="shrink-0 tabular-nums text-slate-600">
-            {mode === "preview" ? "$0.00" : then}
+            {mode === "preview" ? annual ? then : "$0.99 first month" : then}
           </dd>
         </div>
       </dl>
@@ -1244,7 +1243,7 @@ function GateForm({
           </>
         ) : (
           <>
-            {mode === "preview" ? "Open my clinic" : "Start free trial"}
+            {mode === "preview" ? "Open my clinic" : mode === "card" ? "Continue to secure checkout" : "Start free trial"}
             <ArrowRight className="h-4 w-4" />
           </>
         )}
@@ -1271,36 +1270,32 @@ function GateForm({
               <>
                 Your clinic opens for {previewDays} days without a card, with a
                 starter allowance of the AI assistant, online forms, client
-                email, and uploads. Texting and card payments start with your{" "}
-                {trialDays}-day free trial. After the trial,{" "}
+                email, and uploads. Texting and card payments start when you subscribe.{" "}
               </>
             ) : (
               <>
                 Your clinic opens for {previewDays} days without a card. Email
                 and texts to clients, the AI assistant, and card payments start
-                with your {trialDays}-day free trial. After the trial,{" "}
+                when you subscribe.{" "}
               </>
             )}
-            {then.replace("/", " USD/")} per active location, plus applicable
-            taxes.{" "}
+            {!annual && "$0.99 for the first month, then "}{then} per active location, plus applicable taxes and usage overages.{" "}
           </>
         ) : mode === "noCard" ? (
           <>
             Your {trialDays}-day trial starts without a card. To keep using
             OpenVPM after it, add a card in Settings → Plan &amp; Billing:{" "}
-            {then.replace("/", " USD/")} per active location, plus applicable
-            taxes.{" "}
+            {!annual && "$0.99 for the first month, then "}{then} per active location, plus applicable taxes and usage overages.{" "}
           </>
         ) : (
           <>
-            After your {trialDays}-day trial, {then.replace("/", " USD/")} per
+            {!annual && "$0.99 for the first month, then "}{then} per
             active location, plus applicable taxes. Usage overages are billed
             monthly.{" "}
             <a href="https://openvpm.com/pricing" className="underline" target="_blank" rel="noreferrer">
               View allowances and overage rates
             </a>. Billing starts automatically.
-            Cancel in Settings → Plan &amp; Billing before the trial ends to
-            avoid a subscription charge.{" "}
+            Cancel in Settings → Plan &amp; Billing before your next renewal.{" "}
           </>
         )}
         By continuing you agree to the{" "}

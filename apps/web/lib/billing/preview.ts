@@ -82,4 +82,4 @@ export function hasPreviewAccess(
 }
 
 export const PREVIEW_OUTBOUND_BLOCK_MESSAGE =
-  "Start your free trial to send email or texts to clients and staff. Your setup stays exactly as it is.";
+  "Subscribe to send email or texts to clients and staff. Your setup stays exactly as it is.";

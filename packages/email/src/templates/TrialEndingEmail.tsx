@@ -91,7 +91,7 @@ export function TrialEndingEmail({
 
       <InfoCard tone="warning">
         <Label>Simple, flat pricing</Label>
-        <Stat>{monthlyPrice}/location per month</Stat>
+        {billingConnected ? <Paragraph>Review your existing rate and renewal date in Plan &amp; Billing.</Paragraph> : <Stat>{monthlyPrice}/location per month</Stat>}
         <Paragraph muted>
           Unlimited staff, with AI and SMS allowances included. Cancel anytime.
         </Paragraph>

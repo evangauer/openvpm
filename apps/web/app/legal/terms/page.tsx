@@ -45,12 +45,13 @@ export default function TermsPage() {
         clients&apos; information for advertising.
       </p>
 
-      <h2>Fees and trials</h2>
+      <h2>Subscription fees</h2>
       <ul>
         <li>
-          New practices get a free trial. We tell you the length and terms
-          when you sign up. Trials that end without a subscription lose access
-          to paid features, but you can still export your data.
+          New monthly Cloud subscriptions cost $0.99 per active location for the
+          first month and renew automatically at $99 per location per month.
+          Cancel in Plan &amp; Billing before your next renewal to avoid further
+          subscription charges.
         </li>
         <li>
           Paid plans are billed through Stripe at the prices shown when you

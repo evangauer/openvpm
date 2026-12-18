@@ -52,7 +52,6 @@ export function DemoFollowupEmail({
   step,
   senderName,
   tool,
-  trialDays,
   signupUrl,
   bookingUrl,
   unsubscribeUrl,
@@ -76,7 +75,7 @@ export function DemoFollowupEmail({
           </P>
           <P>
             If you&apos;d like to see it running with your own clinic, you can{" "}
-            <A href={signupUrl}>start a {trialDays}-day free trial</A>.
+            <A href={signupUrl}>start for $0.99 per location for your first month, then $99/month</A>.
           </P>
         </>
       ) : null}
@@ -94,8 +93,7 @@ export function DemoFollowupEmail({
             system stays in place while you try it.
           </P>
           <P>
-            <A href={signupUrl}>Set up your clinic</A> ({trialDays}-day free
-            trial)
+            <A href={signupUrl}>Set up your clinic</A> ($0.99 per location for your first month, then $99/month)
           </P>
         </>
       ) : null}
@@ -135,8 +133,7 @@ export function DemoFollowupEmail({
             you can export everything, and you can even run it yourself.
           </P>
           <P>
-            <strong>What does it cost to try?</strong> Nothing for {trialDays}{" "}
-            days, then a monthly subscription per clinic location. You can
+            <strong>What does it cost to try?</strong> $0.99 per clinic location for the first month, then $99 per location each month. You can
             cancel any time from Settings.
           </P>
           <P>
@@ -144,7 +141,7 @@ export function DemoFollowupEmail({
             {bookingUrl ? (
               <A href={bookingUrl}>grab 15 minutes with me</A>
             ) : (
-              <A href={signupUrl}>start your trial</A>
+              <A href={signupUrl}>subscribe</A>
             )}
             . This is my last note unless you write back.
           </P>

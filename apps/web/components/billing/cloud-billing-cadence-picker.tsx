@@ -42,8 +42,7 @@ export function CloudBillingCadencePicker({
         Choose a billing schedule
       </legend>
       <p className="mt-1 text-sm text-muted-foreground">
-        One Cloud plan with unlimited staff. Annual billing includes two months
-        free.
+        One Cloud plan with unlimited staff. Prices are per active location.
       </p>
 
       <div className="mt-4 grid min-w-0 w-full max-w-full gap-3 sm:grid-cols-2">
@@ -87,7 +86,7 @@ export function CloudBillingCadencePicker({
                       <Icon className="size-4" aria-hidden="true" />
                     </span>
                     {savings > 0 ? (
-                      <Badge variant="success">Save {dollars(savings)}</Badge>
+                      <Badge variant="success">Save {dollars(savings)} vs. 12 regular months</Badge>
                     ) : null}
                   </div>
                   <div>
