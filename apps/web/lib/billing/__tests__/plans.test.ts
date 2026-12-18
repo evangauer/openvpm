@@ -126,8 +126,8 @@ describe("PLANS pricing", () => {
 
   it("estimates base Cloud subscription from locations (flat, unlimited staff)", () => {
     // Flat per-location model: staff count does not affect the base.
-    expect(estimatedCloudBaseMonthlyUsd(2, 5)).toBe(158);
-    expect(estimatedCloudBaseMonthlyUsd(0, 0)).toBe(79);
+    expect(estimatedCloudBaseMonthlyUsd(2, 5)).toBe(198);
+    expect(estimatedCloudBaseMonthlyUsd(0, 0)).toBe(99);
     expect(estimatedCloudBaseAnnualUsd(2, 5)).toBe(1580);
     expect(CLOUD_LOCATION_UNIT_PRICE_ANNUAL_USD).toBe(790);
   });
@@ -279,6 +279,14 @@ describe("Stripe price mapping", () => {
       locationPriceId: "price_location",
       seatPriceId: undefined,
     });
+  });
+
+  it("recognizes the previous monthly price without offering it at checkout", () => {
+    vi.stubEnv("STRIPE_OPENVPM_PRICE_CLOUD_LOCATION_PREVIOUS", "price_previous");
+    vi.stubEnv("STRIPE_OPENVPM_PRICE_CLOUD_LOCATION", "price_new");
+    expect(tierForStripePrice("price_previous")).toBe("cloud");
+    expect(billingCadenceForStripePrice("price_previous")).toBe("month");
+    expect(cloudCheckoutPriceIds("month", "openvpm").locationPriceId).toBe("price_new");
   });
 
   it("selects and maps the annual Cloud location price", () => {

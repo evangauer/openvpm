@@ -123,7 +123,7 @@ describe("preview before card access", () => {
     const caller = await callerFor(practiceState());
     await expect(caller.messaging.orderNumber()).rejects.toMatchObject({
       code: "FORBIDDEN",
-      message: expect.stringContaining("Start your free trial"),
+      message: expect.stringContaining("Subscribe"),
     });
   });
 
@@ -131,7 +131,7 @@ describe("preview before card access", () => {
     vi.stubEnv("HOSTED_PREVIEW_ALLOTMENTS_ENABLED", "true");
     const caller = await callerFor(practiceState());
     for (const blocked of [caller.messaging.orderNumber, caller.apiKeys.create, caller.webhooks.create, caller.billing.createCardPaymentCheckout]) {
-      await expect(blocked()).rejects.toMatchObject({ code: "FORBIDDEN", message: expect.stringContaining("Start your free trial") });
+      await expect(blocked()).rejects.toMatchObject({ code: "FORBIDDEN", message: expect.stringContaining("Subscribe") });
     }
     const expired = await callerFor(practiceState({ previewEndsAt: new Date(0) }));
     await expect(expired.clients.create()).rejects.toThrow("Your preview has ended");

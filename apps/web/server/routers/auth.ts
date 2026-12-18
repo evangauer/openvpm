@@ -319,7 +319,7 @@ export const authRouter = createRouter({
             code: "SERVICE_UNAVAILABLE",
             message:
               billingCadence === "year"
-                ? "Annual billing isn't available right now. Choose monthly to start your trial."
+                ? "Annual billing isn't available right now. Choose monthly to subscribe."
                 : "Hosted billing is not configured. Please contact support to finish signup.",
           });
         }
@@ -520,13 +520,13 @@ export const authRouter = createRouter({
                 lineItems: hostedCheckoutLineItems,
                 practiceId: createdPractice.id,
                 customerEmail: email,
-                trialPeriodDays: TRIAL_DAYS,
+                firstMonthOffer: billingCadence === "month",
                 ...(billingAccount === "openvpm" ? { billingAccount } : {}),
                 billingCadence,
                 source: "signup",
                 // The signup form signs the owner in before Checkout, so
                 // both returns land inside the app: the billing page waits
-                // for Stripe to confirm the trial, then opens the workspace.
+                // for Stripe to confirm payment, then opens the workspace.
                 // Signed-out browsers pass through login to the same page.
                 successUrl: `${base}/settings?tab=billing&checkout=success&from=signup`,
                 cancelUrl: `${base}/settings?tab=billing&checkout=cancelled&from=signup`,

@@ -22,7 +22,6 @@ import {
   CLOUD_LOCATION_UNIT_PRICE_ANNUAL_USD,
   CLOUD_LOCATION_UNIT_PRICE_MONTHLY_USD,
   CLOUD_SEAT_UNIT_PRICE_MONTHLY_USD,
-  TRIAL_DAYS,
   USAGE_UNIT_ORDER,
   hasHostedFullAccess,
   overageBillingConfigured,
@@ -320,7 +319,8 @@ export const subscriptionRouter = createRouter({
         ...(billingAccount === "openvpm" ? { billingAccount } : {}),
         customerEmail,
         trialEnd: activeTrialEnd,
-        trialPeriodDays: activeTrialEnd || practice.trialEndsAt ? undefined : TRIAL_DAYS,
+        firstMonthOffer: input.billingCadence === "month" &&
+          practice.billingStatus === "none" && !practice.trialEndsAt && !practice.stripeCustomerId,
         billingCadence: input.billingCadence,
         source: "settings",
         successUrl: returnUrl("success"),

@@ -53,7 +53,7 @@ vi.mock("@/lib/tenant-db", () => ({
 
 const { subscriptionRouter } = await import("../routers/subscription");
 const { createRouter } = await import("../trpc");
-const { TRIAL_DAYS } = await import("@/lib/billing/plans");
+
 
 const PRACTICE_ID = "00000000-0000-0000-0000-0000000000aa";
 const USER_ID = "00000000-0000-0000-0000-000000000001";
@@ -262,7 +262,7 @@ describe("subscription checkout", () => {
     expect(mocks.createBillingPortalSession).not.toHaveBeenCalled();
   });
 
-  it("starts a card-collected trial checkout for practices without a prior trial", async () => {
+  it("offers the discounted first month for practices without a prior trial", async () => {
     vi.stubEnv("STRIPE_PRICE_CLOUD_LOCATION", "price_location");
 
     const db = createDb([[practice()]]);
@@ -278,7 +278,7 @@ describe("subscription checkout", () => {
         customerId: undefined,
         customerEmail: "practice@example.com",
         trialEnd: null,
-        trialPeriodDays: TRIAL_DAYS,
+        firstMonthOffer: true,
         billingCadence: "month",
         source: "settings",
         successUrl:
@@ -299,11 +299,20 @@ describe("subscription checkout", () => {
     expect(mocks.createSubscriptionCheckoutSession).toHaveBeenCalledWith(expect.objectContaining({
       successUrl: "https://app.example.com/schedule?view=week&checkout=success&from=preview",
       cancelUrl: "https://app.example.com/schedule?view=week&checkout=cancelled&from=preview",
-      trialPeriodDays: TRIAL_DAYS,
+      firstMonthOffer: true,
     }));
     await expect(caller.createCheckout({ returnTo: "//elsewhere.example/" })).rejects.toMatchObject({ code: "BAD_REQUEST" });
     vi.stubEnv("HOSTED_PREVIEW_ALLOTMENTS_ENABLED", "false");
     await expect(caller.createCheckout({ returnTo })).rejects.toMatchObject({ code: "BAD_REQUEST" });
+  });
+
+  it("does not repeat the introductory discount for a returning customer", async () => {
+    vi.stubEnv("STRIPE_PRICE_CLOUD_LOCATION", "price_monthly");
+    const db = createDb([[practice({ stripeCustomerId: "cus_existing", billingStatus: "canceled" })]]);
+    await callerWithDb(db).createCheckout({ tier: "cloud" });
+    expect(mocks.createSubscriptionCheckoutSession).toHaveBeenCalledWith(
+      expect.objectContaining({ firstMonthOffer: false, trialEnd: null }),
+    );
   });
 
   it("uses the configured annual price when annual billing is selected", async () => {
@@ -322,6 +331,7 @@ describe("subscription checkout", () => {
       expect.objectContaining({
         lineItems: [{ priceId: "price_annual", quantity: 2 }],
         billingCadence: "year",
+        firstMonthOffer: false,
         source: "settings",
       }),
     );
@@ -388,7 +398,7 @@ describe("subscription checkout", () => {
       expect.objectContaining({
         customerId: "cus_123",
         trialEnd: trialEndsAt,
-        trialPeriodDays: undefined,
+        firstMonthOffer: false,
       })
     );
   });
@@ -413,7 +423,7 @@ describe("subscription checkout", () => {
     expect(mocks.createSubscriptionCheckoutSession).toHaveBeenCalledWith(
       expect.objectContaining({
         trialEnd: null,
-        trialPeriodDays: undefined,
+        firstMonthOffer: false,
       })
     );
   });
@@ -479,7 +489,7 @@ describe("per-clinic subscription account", () => {
     await caller.openBillingPortal();
     await caller.openBillingPortal();
     expect(mocks.createSubscriptionCheckoutSession).toHaveBeenNthCalledWith(1, expect.objectContaining({
-      billingAccount: "openvpm", lineItems: [{ priceId: "price_openvpm", quantity: 2 }], trialPeriodDays: TRIAL_DAYS,
+      billingAccount: "openvpm", lineItems: [{ priceId: "price_openvpm", quantity: 2 }], firstMonthOffer: true,
     }));
     expect(mocks.createSubscriptionCheckoutSession).toHaveBeenNthCalledWith(2, expect.objectContaining({
       lineItems: [{ priceId: "price_legacy", quantity: 2 }],

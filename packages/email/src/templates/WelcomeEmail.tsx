@@ -51,7 +51,7 @@ export function WelcomeEmail({
           pets, and appointments, so you can see a full clinic day right away.
         </Paragraph>
         <Paragraph muted>
-          {`You have ${previewDays} days to look around and set things up, no card needed. When it feels right, add a card to start your ${trialDays}-day free trial. There's no charge until the trial ends, and everything you set up stays.`}
+          {`You have ${previewDays} days to look around and set things up, no card needed. Subscribe when you’re ready. Your first month costs $0.99 per location, then $99 per month per location. Everything you set up stays.`}
         </Paragraph>
 
         <Section style={{ margin: "28px 0 8px" }}>
@@ -87,7 +87,7 @@ export function WelcomeEmail({
     <EmailLayout
       brand={brand}
       preview={billingRequired
-        ? `Welcome to OpenVPM — complete billing to start your ${trialDays}-day trial`
+        ? `Welcome to OpenVPM — complete billing to activate Cloud`
         : `Welcome to OpenVPM — your ${trialDays}-day trial is ready`}
       unsubscribeUrl={unsubscribeUrl}
       recipientReason="You're receiving this because you created an OpenVPM account."
@@ -99,7 +99,7 @@ export function WelcomeEmail({
       </Paragraph>
       <Paragraph muted>
         {billingRequired
-          ? `Complete secure Stripe checkout to start your ${trialDays}-day free trial. A card is required, with no subscription charge today. Billing starts automatically after the trial; review the price and charge date at checkout, and cancel in Settings → Plan & Billing before the trial ends to avoid a subscription charge. If you already completed checkout, sign in to your workspace.`
+          ? `Complete secure Stripe checkout to activate Cloud. Monthly billing starts at $0.99 per active location for the first month, then $99 per location each month. Annual plans are billed in full at checkout. Taxes and usage overages are extra. Cancel anytime in Settings → Plan & Billing. If you already checked out, sign in to your workspace.`
           : `Your ${trialDays}-day trial is ready. Your data is always yours to export.`}
       </Paragraph>
 
@@ -107,7 +107,7 @@ export function WelcomeEmail({
         <Button href={billingRequired
           ? `${brand.appUrl.replace(/\/$/, "")}/login?next=%2Fsettings%3Ftab%3Dbilling`
           : brand.appUrl}>
-          {billingRequired ? "Review billing and start your trial" : "Open your dashboard"}
+          {billingRequired ? "Review billing and subscribe" : "Open your dashboard"}
         </Button>
       </Section>
 

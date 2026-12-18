@@ -179,11 +179,15 @@ defined in `apps/web/lib/billing/catalog.ts` and `apps/web/lib/billing/plans.ts`
 staff, including 300 AI actions, 300 Scribe minutes, and 1,000 outbound text segments per location per month). Create Stripe prices
 that match what those files show, or change both together.
 
-Signup sends the new owner to Stripe Checkout to collect payment details; the
-14-day trial starts only after the signed subscription webhook confirms
-checkout. `HOSTED_NO_CARD_TRIAL=true` opts into an immediate no-card trial
-instead. If checkout is cancelled, the account is kept without a running trial
-and the owner can resume from **Settings → Plan & Billing**.
+For each subscription account, keep the old monthly price ID in
+`STRIPE_PRICE_CLOUD_LOCATION_PREVIOUS` for webhook and quantity sync. Set
+`STRIPE_PRICE_CLOUD_LOCATION` to a new USD $99 monthly licensed price and
+`STRIPE_COUPON_FIRST_MONTH` to a 99% off coupon with duration `once` covering
+the Cloud product. Use the `STRIPE_OPENVPM_` prefix for the dedicated account.
+Keep `HOSTED_NO_CARD_TRIAL=false`. Leave existing subscriptions in place.
+Verify in a sandbox that the first monthly invoice is $0.99 per location
+before tax and the renewal is $99. Annual checkout charges $790 up front.
+Canceled signups can resume in Settings → Plan & Billing.
 
 ### Release lock
 

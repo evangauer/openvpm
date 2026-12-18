@@ -8,7 +8,7 @@ import {
   stripeWebhookSecret,
 } from "@/lib/stripe-config";
 import { envFlagEnabled } from "@/lib/env-bool";
-import type { BillingCadence } from "@/lib/billing/catalog";
+import { CLOUD_MONTHLY_PRICE_USD, CLOUD_FIRST_MONTH_USD, type BillingCadence } from "@/lib/billing/catalog";
 import { subscriptionBillingAccount, subscriptionBillingEnv, type SubscriptionBillingAccount } from "@/lib/billing/stripe-accounts";
 import {
   supportsInvoiceCardCurrency,
@@ -547,6 +547,7 @@ export async function createSubscriptionCheckoutSession(data: {
   cancelUrl: string;
   trialEnd?: Date | string | null;
   trialPeriodDays?: number;
+  firstMonthOffer?: boolean;
   billingCadence?: BillingCadence;
   source?: "signup" | "settings";
   billingAccount?: SubscriptionBillingAccount;
@@ -560,6 +561,24 @@ export async function createSubscriptionCheckoutSession(data: {
   }
   if (data.billingAccount === "openvpm") await verifyOpenvpmBillingAccount(stripe);
   const params = buildSubscriptionCheckoutSessionParams(data);
+  const couponId = params.discounts?.[0]?.coupon;
+  if (couponId) {
+    // A stale price or a coupon restricted to a different product must never
+    // silently turn the introductory invoice into a full-price charge.
+    const [price, coupon] = await Promise.all([
+      stripe.prices.retrieve(data.lineItems[0]!.priceId),
+      stripe.coupons.retrieve(couponId, { expand: ["applies_to"] }),
+    ]);
+    const product = typeof price.product === "string" ? price.product : price.product.id;
+    const discount = 100 - Math.round(CLOUD_FIRST_MONTH_USD * 100 / CLOUD_MONTHLY_PRICE_USD);
+    if (!price.active || price.currency !== "usd" || price.unit_amount !== CLOUD_MONTHLY_PRICE_USD * 100 ||
+        price.recurring?.interval !== "month" || price.recurring.interval_count !== 1 ||
+        price.recurring.usage_type !== "licensed" || price.transform_quantity ||
+        !coupon.valid || coupon.duration !== "once" || coupon.percent_off !== discount ||
+        (coupon.applies_to && !coupon.applies_to.products.includes(product))) {
+      throw new Error("Invalid Cloud first-month price or coupon.");
+    }
+  }
   const session = await stripe.checkout.sessions.create(params, {
     idempotencyKey: stripeIdempotencyKey(
       "subscription-checkout",
@@ -579,6 +598,7 @@ export function buildSubscriptionCheckoutSessionParams(data: {
   cancelUrl: string;
   trialEnd?: Date | string | null;
   trialPeriodDays?: number;
+  firstMonthOffer?: boolean;
   billingCadence?: BillingCadence;
   source?: "signup" | "settings";
   billingAccount?: SubscriptionBillingAccount;
@@ -588,6 +608,13 @@ export function buildSubscriptionCheckoutSessionParams(data: {
     : undefined;
   const hasTrial = !!trialEnd || !!data.trialPeriodDays;
   const billingCadence = data.billingCadence ?? "month";
+  const coupon = data.firstMonthOffer
+    ? process.env[subscriptionBillingEnv("STRIPE_COUPON_FIRST_MONTH", data.billingAccount ?? "legacy")]?.trim()
+    : undefined;
+  if (data.firstMonthOffer && (!coupon || hasTrial || billingCadence !== "month" ||
+      data.lineItems.length !== 1 || data.lineItems[0]?.metered)) {
+    throw new Error("Cloud first-month offer is unavailable.");
+  }
   const metadata = {
     practiceId: data.practiceId,
     billingCadence,
@@ -595,6 +622,7 @@ export function buildSubscriptionCheckoutSessionParams(data: {
   };
   return {
     mode: "subscription",
+    ...(coupon ? { discounts: [{ coupon }] } : {}),
     integration_identifier: SUBSCRIPTION_CHECKOUT_INTEGRATION_IDENTIFIER,
     // Keep the clinic subscription checkout to cards (including card wallets
     // such as Apple Pay and Link) and U.S. bank accounts. Stripe still chooses
