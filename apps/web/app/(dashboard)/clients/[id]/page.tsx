@@ -374,9 +374,8 @@ export default function ClientDetailPage() {
                 ? {
                     label: "Add patient",
                     onClick: () => {
-                      const ownerName = `${client.firstName} ${client.lastName}`;
                       router.push(
-                        `/patients/new?clientId=${encodeURIComponent(client.id)}&clientName=${encodeURIComponent(ownerName)}`
+                        `/patients/new?clientId=${encodeURIComponent(client.id)}`
                       );
                     },
                     icon: Plus,

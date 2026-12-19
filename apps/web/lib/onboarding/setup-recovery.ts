@@ -108,7 +108,7 @@ export function setupRecoveryCopy(
       return {
         stepTitle: "your first booked visit",
         nextAction:
-          "Add one real client and their patient, then book their first visit on your schedule.",
+          "Continue with an existing patient or add a client and pet, then choose a time for their visit.",
       };
     case "start":
       return {

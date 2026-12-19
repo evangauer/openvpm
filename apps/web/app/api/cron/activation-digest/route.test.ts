@@ -140,6 +140,10 @@ function journey(days: number): JourneyFunnel {
       signupProfileCompleted: 5,
       signupAccountViewed: 5,
       signupSubmitted: 5,
+      builderViewed: 4,
+      builderSubmitted: 3,
+      registerSubmitted: 2,
+      submittedAndRegistered: 5,
       registrations: 5,
       activated: 2,
       paymentMethodCollected: 1,
@@ -157,7 +161,7 @@ function journey(days: number): JourneyFunnel {
       profileViewRate: 0.3,
       profileCompletionRate: 5 / 6,
       accountViewRate: 1,
-      signupSubmitRate: 1,
+      signupSubmitRate: 0.25,
       signupSuccessRate: 1,
       registrationRate: 0.25,
       activationRate: 0.4,
@@ -301,6 +305,9 @@ describe("activation digest cron", () => {
       "<strong>Preview before card:</strong> preview 2 signup(s) → 0 reached workspace → 1 activated (50%)",
     );
     expect(digestHtml).toContain("card first 2 signup(s)");
+    expect(digestHtml).toContain("4 visitors · 3 gate attempts");
+    expect(digestHtml).toContain("2 tagged attempts");
+    expect(digestHtml).toContain("5 visitors attempted signup · 5 linked registrations");
     expect(digestHtml).toContain(
       "4 workspace(s) opened → first clinic day: 3 owner(s) → 3 pet(s) → 2 booking(s)",
     );

@@ -1478,6 +1478,55 @@ export const settingsRouter = createRouter({
 
   // ── Onboarding ────────────────────────────────────────────
 
+  // Resolve the next step from current clinic records, including returns from
+  // old recovery emails. Never infer identity from a name or a list ordering.
+  firstVisit: adminProcedure
+    .input(z.object({
+      pair: z.object({ patientId: z.string().guid(), clientId: z.string().guid() }).optional(),
+    }))
+    .query(async ({ ctx, input }) => {
+      const [practice] = await ctx.db.select({ settings: practices.settings })
+        .from(practices).where(activePracticeWhere(ctx.practiceId)).limit(1);
+      if (!practice) throw practiceNotFound();
+      const settings = (practice.settings ?? {}) as PracticeSettings;
+      const demo = settings.demoData;
+      const realOwner = and(
+        eq(clients.practiceId, ctx.practiceId), isNull(clients.deletedAt),
+        demo?.clientIds?.length ? notInArray(clients.id, demo.clientIds) : undefined,
+      );
+      const realPet = and(
+        eq(patients.practiceId, ctx.practiceId), isNull(patients.deletedAt),
+        demo?.patientIds?.length ? notInArray(patients.id, demo.patientIds) : undefined,
+      );
+      const [booked] = await ctx.db.select({ id: appointments.id })
+        .from(appointments)
+        .innerJoin(patients, eq(patients.id, appointments.patientId))
+        .innerJoin(clients, eq(clients.id, patients.clientId))
+        .where(and(
+          realOwner, realPet, eq(appointments.practiceId, ctx.practiceId),
+          isNull(appointments.deletedAt), notInArray(appointments.status, ["cancelled", "no_show"]),
+          demo?.appointmentIds?.length ? notInArray(appointments.id, demo.appointmentIds) : undefined,
+        )).limit(1);
+      if (booked) return { kind: "booked" } as const;
+      const choices = await ctx.db.select({
+        id: patients.id, clientId: patients.clientId, name: patients.name,
+        species: patients.species, clientFirstName: clients.firstName, clientLastName: clients.lastName,
+        imported: patients.externalSource, status: patients.status,
+      }).from(patients).innerJoin(clients, eq(clients.id, patients.clientId))
+        .where(and(realOwner, realPet, input.pair ? and(
+          eq(patients.id, input.pair.patientId), eq(clients.id, input.pair.clientId),
+        ) : undefined)).limit(2);
+      const only = choices.length === 1 ? choices[0] : null;
+      if (input.pair || choices.length) {
+        const canSelect = only?.status === "active" && (input.pair ||
+          (!only.imported && !settings.onboardingState?.migrationHasCommittedChanges));
+        return { kind: "schedule", patient: canSelect ? only : null } as const;
+      }
+      const owners = await ctx.db.select({ id: clients.id }).from(clients).where(realOwner).limit(2);
+      if (!owners.length) return { kind: "owner" } as const;
+      return { kind: "pet", ownerId: owners.length === 1 ? owners[0]?.id : undefined } as const;
+    }),
+
   /** Onboarding state for the first-run wizard / dashboard banner. */
   onboardingStatus: adminProcedure.query(async ({ ctx }) => {
     const [practice] = await ctx.db

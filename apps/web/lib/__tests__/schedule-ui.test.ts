@@ -38,12 +38,12 @@ describe("schedule appointment form UX", () => {
     expect(source).toContain("<SchedulePageContent />");
     expect(source).toContain("First clinic day · Step 3 of 3");
     expect(source).toContain(
-      "isAppointmentPatientSearchInputValid(\n    requestedPatientSearch"
+      "trpc.settings.firstVisit.useQuery"
     );
     expect(source).toContain("setupBookingOpened.current = true");
     expect(source).toContain("setShowBookingForm(true)");
     expect(source).toContain(
-      "defaultPatientSearch={setupPatientSearch || undefined}"
+      "initialPatient={verifiedPatient}"
     );
   });
 

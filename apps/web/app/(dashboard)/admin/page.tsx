@@ -1503,29 +1503,34 @@ export default function AdminPage() {
                 ["Visit", journey.totals.visitors, null],
                 ["Demo", journey.totals.demos, journey.totals.demoRate],
                 [
-                  "Plan started",
+                  "Registration plan started",
                   journey.totals.signupProfileViewed,
                   journey.totals.profileViewRate,
                 ],
                 [
-                  "Plan built",
+                  "Registration plan built",
                   journey.totals.signupProfileCompleted,
                   journey.totals.profileCompletionRate,
                 ],
                 [
-                  "Account form",
+                  "Registration form",
                   journey.totals.signupAccountViewed,
                   journey.totals.accountViewRate,
                 ],
                 [
-                  "Signup submitted",
+                  "Registration attempts (tagged)", journey.totals.registerSubmitted, null,
+                ],
+                ["Builder opened", journey.totals.builderViewed, null],
+                ["Builder attempts", journey.totals.builderSubmitted, null],
+                [
+                  "All signup attempts",
                   journey.totals.signupSubmitted,
                   journey.totals.signupSubmitRate,
                 ],
                 [
                   "Registered",
                   journey.totals.registrations,
-                  journey.totals.signupSuccessRate,
+                  journey.totals.registrationRate,
                 ],
                 [
                   "Activated",
@@ -1625,8 +1630,9 @@ export default function AdminPage() {
             </div>
             <p className="mt-3 text-xs text-muted-foreground">
               Anonymous first touch is carried across openvpm.com, demo, and
-              signup. Rates are visit-to-step for demo and registration, then
-              step-to-step. Stalls require seven full days; an active trial with
+              signup. Each visitor can try both routes. Older attempts may lack a route tag.
+              Demo, combined attempts and registration rates use visitors as the denominator.
+              Stalls require seven full days. An active trial with
               a collected payment method is not treated as payment-abandoned.
               {journey.totals.historicalUnattributedRegistrations > 0
                 ? ` ${journey.totals.historicalUnattributedRegistrations} historical registration(s) have no captured journey ID and remain explicitly unknown.`

@@ -1063,6 +1063,7 @@ function GateForm({
       arm,
     });
     trackSignupFunnelEvent(FUNNEL_EVENTS.signupSubmitted, {
+      placement: "builder",
       model: draft.practiceType,
       step: "account",
       arm,

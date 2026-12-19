@@ -211,16 +211,16 @@ export function ActivationChecklist() {
     {
       key: "data",
       label: "Add one real client and pet",
-      hint: "Start small: create one client, then add their pet.",
+      hint: "Continue with a saved client or add a new one and their pet.",
       done: onboardingData.hasRealData,
-      href: "/clients/new",
+      href: "/first-visit",
     },
     {
       key: "firstAppointment",
       label: "Book that pet's first appointment",
       hint: "Put one real appointment on the schedule. Your current PIMS can stay in place.",
       done: onboardingData.hasRealAppointment,
-      href: "/schedule",
+      href: "/first-visit",
     },
     {
       key: "firstVisit",

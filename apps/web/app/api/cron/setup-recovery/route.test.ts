@@ -221,8 +221,8 @@ describe("setup recovery cron", () => {
     const response = await GET(new Request("https://openvpm.test/api/cron/setup-recovery"));
     await expect(response.json()).resolves.toMatchObject({ sent: 1, skipped: 1 });
     expect(mocks.sendSetupRecoveryEmail).toHaveBeenCalledWith(expect.objectContaining({
-      nextAction: expect.stringContaining("one real client"),
-      resumeUrl: "/clients/new?setup=first-visit",
+      nextAction: expect.stringContaining("Continue with an existing patient or add a client and pet"),
+      resumeUrl: "/first-visit",
       attemptNumber: 1,
     }));
     const recheck = mocks.sendOptionalPlatformEmail.mock.calls[0]![0].stillEligible!;

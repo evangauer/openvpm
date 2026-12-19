@@ -4,6 +4,7 @@ import { Suspense, useEffect, useState } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
 import { useSession } from "next-auth/react";
 import { AlertCircle, ArrowLeft, Check, Loader2 } from "lucide-react";
+import { isUuid } from "@/lib/compat/shared/validation";
 import { trpc } from "@/lib/trpc";
 import { FUNNEL_EVENTS } from "@/lib/funnel-analytics";
 import { trackFunnelEvent } from "@/lib/track-funnel-event";
@@ -113,7 +114,11 @@ function NewPatientForm() {
   const [selectedClientName, setSelectedClientName] = useState("");
   const [error, setError] = useState<string | null>(null);
   const preselectedClientId = searchParams.get("clientId") ?? "";
-  const preselectedClientName = (searchParams.get("clientName") ?? "").trim();
+  const [chooseOwner, setChooseOwner] = useState(false);
+  const owner = trpc.clients.getById.useQuery(
+    { id: preselectedClientId },
+    { enabled: !chooseOwner && isUuid(preselectedClientId), retry: false, refetchOnMount: "always" },
+  );
   const firstClinicDay = searchParams.get("setup") === "first-visit";
   const trimmedClientSearch = clientSearch.trim();
   const canSearchClients = isClientSearchInputValid(clientSearch);
@@ -134,22 +139,11 @@ function NewPatientForm() {
     !clientResults;
 
   useEffect(() => {
-    if (
-      !/^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(
-        preselectedClientId,
-      ) ||
-      !preselectedClientName ||
-      preselectedClientName.length > CLIENT_SEARCH_MAX_LENGTH
-    ) {
-      return;
-    }
-    setForm((current) =>
-      current.clientId
-        ? current
-        : { ...current, clientId: preselectedClientId },
-    );
-    setSelectedClientName((current) => current || preselectedClientName);
-  }, [preselectedClientId, preselectedClientName]);
+    const client = owner.data;
+    if (chooseOwner || !client || client.id !== preselectedClientId || owner.isFetching || owner.isError) return;
+    setForm((current) => current.clientId ? current : { ...current, clientId: client.id });
+    setSelectedClientName((current) => current || `${client.firstName} ${client.lastName}`);
+  }, [chooseOwner, preselectedClientId, owner.data, owner.isFetching, owner.isError]);
 
   const createPatient = trpc.patients.create.useMutation({
     onSuccess: (patient) => {
@@ -158,8 +152,8 @@ function NewPatientForm() {
         trackFunnelEvent(FUNNEL_EVENTS.firstVisitStepCompleted, {
           step: "patient",
         });
-        router.push(
-          `/schedule?setup=first-visit&patient=${encodeURIComponent(patient.name)}`,
+        router.replace(
+          `/schedule?setup=first-visit&patientId=${patient.id}&clientId=${patient.clientId}`,
         );
         return;
       }
@@ -223,6 +217,7 @@ function NewPatientForm() {
     firstName: string;
     lastName: string;
   }) => {
+    setChooseOwner(true);
     setForm((prev) => ({ ...prev, clientId: client.id }));
     setSelectedClientName(`${client.firstName} ${client.lastName}`);
     setClientSearch("");
@@ -270,6 +265,7 @@ function NewPatientForm() {
                 size="sm"
                 onClick={() => {
                   setForm((prev) => ({ ...prev, clientId: "" }));
+                  setChooseOwner(true);
                   setSelectedClientName("");
                 }}
               >

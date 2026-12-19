@@ -318,12 +318,7 @@ function JourneyShell({
       step: "first_action",
     });
     setIndex(null);
-    router.push(
-      finishPath ??
-        (state.hasImportedData
-          ? "/schedule?setup=first-visit"
-          : "/clients/new?setup=first-visit"),
-    );
+    router.push(finishPath ?? "/first-visit");
   }, [
     completeOnboarding,
     clearDemoData,

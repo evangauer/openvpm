@@ -603,3 +603,62 @@ test("deep: a service-worker update waits for the old tab and retains encrypted 
   await originAvailable(clinic, true);
   await saved(page);
 });
+
+test("first visit resumes after each step and saves one verified booking", async ({ page, clinic }) => {
+  const [owner] = await clinic.sql`update users set role = 'admin' where id = ${clinic.userId} returning practice_id`;
+  const [sample] = await clinic.sql`select client_id from patients where id = ${clinic.patientId}`;
+  await clinic.sql`update practices set settings = ${clinic.sql.json({
+    onboardingCompletedAt: new Date().toISOString(),
+    demoData: { clientIds: [sample!.client_id], patientIds: [clinic.patientId], appointmentIds: [clinic.appointmentId] },
+  })} where id = ${owner!.practice_id}`;
+  await login(page.context(), clinic);
+  await page.goto("/first-visit");
+  await page.locator("#firstName").fill("Synthetic");
+  await page.locator("#lastName").fill("Newowner");
+  await page.getByRole("button", { name: "Create Client", exact: true }).click();
+  await expect(page.getByText("Synthetic Newowner", { exact: true })).toBeVisible();
+  expect(page.url()).not.toContain("Newowner");
+  await page.goto("/first-visit");
+  await expect(page.getByText("Synthetic Newowner", { exact: true })).toBeVisible();
+  await page.getByPlaceholder("Patient name").fill("Syntheticcat");
+  await page.getByRole("button", { name: "Create Patient", exact: true }).click();
+  const selected = page.getByRole("button", { name: "Clear selected patient Syntheticcat" });
+  await expect(selected).toBeVisible();
+  expect(page.url()).not.toContain("Syntheticcat");
+  const handoff = page.url();
+  const id = new URL(handoff).searchParams.get("patientId");
+  await page.goto("/first-visit");
+  await expect(selected).toBeVisible();
+  await expect(page.getByText("Client: Synthetic Newowner", { exact: true })).toBeVisible();
+  await page.getByRole("button", { name: "Save", exact: true }).click();
+  await expect(page.getByRole("heading", { name: "New Appointment", exact: true })).toHaveCount(0);
+  await page.goto(handoff);
+  await expect(page.getByRole("button", { name: "Syntheticcat", exact: true })).toBeVisible();
+  await expect(page.getByText("First clinic day · Step 3 of 3")).toHaveCount(0);
+  await page.goto("/first-visit");
+  await expect(page).toHaveURL(/\/schedule$/);
+  const visits = await clinic.sql`select patient_id from appointments
+    where practice_id = ${owner!.practice_id} and id <> ${clinic.appointmentId}`;
+  expect(visits).toEqual([{ patient_id: id }]);
+});
+
+test("first visit requires a choice for imported namesakes and rejects a mismatched owner", async ({ page, clinic }) => {
+  const [owner] = await clinic.sql`update users set role = 'admin' where id = ${clinic.userId} returning practice_id`;
+  await clinic.sql`update practices set settings = ${clinic.sql.json({
+    onboardingCompletedAt: new Date().toISOString(), onboardingState: {migrationHasCommittedChanges: true},
+  })} where id = ${owner!.practice_id}`;
+  await clinic.sql`update appointments set status = 'cancelled' where id = ${clinic.appointmentId}`;
+  const [second] = await clinic.sql`insert into clients (practice_id, first_name, last_name)
+    values (${owner!.practice_id}, 'Synthetic', 'Secondowner') returning id`;
+  const [pet] = await clinic.sql`insert into patients (practice_id, client_id, name, species)
+    values (${owner!.practice_id}, ${second!.id}, 'Synthetic Offline Patient', 'feline') returning id`;
+  await login(page.context(), clinic);
+  const search = page.getByPlaceholder("Search patients or owners...");
+  await page.goto("/first-visit");
+  await expect(search).toBeVisible();
+  await expect(page.getByRole("button", { name: "Save", exact: true })).toBeDisabled();
+  await page.goto(`/schedule?setup=first-visit&patientId=${clinic.patientId}&clientId=${second!.id}`);
+  await expect(search).toBeVisible();
+  await page.goto(`/schedule?setup=first-visit&patientId=${pet!.id}&clientId=${second!.id}`);
+  await expect(page.getByText("Client: Synthetic Secondowner", { exact: true })).toBeVisible();
+});

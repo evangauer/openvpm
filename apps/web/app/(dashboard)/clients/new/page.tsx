@@ -117,9 +117,8 @@ function NewClientForm({ firstClinicDay }: { firstClinicDay: boolean }) {
         trackFunnelEvent(FUNNEL_EVENTS.firstVisitStepCompleted, {
           step: "client",
         });
-        const ownerName = `${client.firstName} ${client.lastName}`;
-        router.push(
-          `/patients/new?clientId=${encodeURIComponent(client.id)}&clientName=${encodeURIComponent(ownerName)}&setup=first-visit`,
+        router.replace(
+          `/patients/new?clientId=${encodeURIComponent(client.id)}&setup=first-visit`,
         );
         return;
       }

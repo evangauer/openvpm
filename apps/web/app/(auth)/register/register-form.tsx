@@ -360,6 +360,7 @@ function RegisterPageInner({
     setError("");
     setLoading(true);
     trackSignupFunnelEvent(FUNNEL_EVENTS.signupSubmitted, {
+      placement: "register",
       model: clinicModel,
       goal: firstGoal,
       step: "account",

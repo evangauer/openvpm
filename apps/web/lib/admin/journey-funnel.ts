@@ -14,6 +14,10 @@ export interface JourneyFunnelWeek {
   signupProfileCompleted: number;
   signupAccountViewed: number;
   signupSubmitted: number;
+  builderViewed: number;
+  builderSubmitted: number;
+  registerSubmitted: number;
+  submittedAndRegistered: number;
   registrations: number;
   activated: number;
   paymentMethodCollected: number;
@@ -27,6 +31,10 @@ export interface JourneyFunnelTotals {
   signupProfileCompleted: number;
   signupAccountViewed: number;
   signupSubmitted: number;
+  builderViewed: number;
+  builderSubmitted: number;
+  registerSubmitted: number;
+  submittedAndRegistered: number;
   registrations: number;
   activated: number;
   paymentMethodCollected: number;
@@ -83,6 +91,10 @@ interface JourneyRow {
   signupProfileCompleted: number | string;
   signupAccountViewed: number | string;
   signupSubmitted: number | string;
+  builderViewed: number | string;
+  builderSubmitted: number | string;
+  registerSubmitted: number | string;
+  submittedAndRegistered: number | string;
   registrations: number | string;
   activated: number | string;
   paymentMethodCollected: number | string;
@@ -124,7 +136,7 @@ export async function computeJourneyFunnel(
           and fe.anonymous_id is not null
           and fe.event_name in (
             'visit', 'demo_land', 'demo_gate_viewed', 'demo_gate_submitted',
-            'signup_land'
+            'signup_land', 'build_scene_viewed'
           )
         group by fe.anonymous_id
       ), first_touch as (
@@ -145,7 +157,14 @@ export async function computeJourneyFunnel(
           ) as signup_account_viewed_at,
           min(fe.created_at) filter (
             where fe.event_name = 'signup_submitted'
-          ) as signup_submitted_at
+               or fe.event_name = 'build_gate_submitted'
+          ) as signup_submitted_at,
+          bool_or(fe.event_name = 'build_scene_viewed') as builder_viewed,
+          bool_or(fe.event_name = 'build_gate_submitted' or
+            (fe.event_name = 'signup_submitted' and fe.metadata ->> 'placement' = 'builder')
+          ) as builder_submitted,
+          bool_or(fe.event_name = 'signup_submitted' and
+            fe.metadata ->> 'placement' = 'register') as register_submitted
         from first_touch ft
         left join funnel_events fe
           on fe.anonymous_id = ft.anonymous_id
@@ -153,7 +172,7 @@ export async function computeJourneyFunnel(
          and fe.created_at >= ft.cohort_at
          and fe.event_name in (
            'signup_profile_viewed', 'signup_profile_completed',
-           'signup_account_viewed', 'signup_submitted'
+           'signup_account_viewed', 'signup_submitted', 'build_scene_viewed', 'build_gate_submitted'
          )
         group by ft.anonymous_id
       ), journeys as (
@@ -165,6 +184,9 @@ export async function computeJourneyFunnel(
           signup.signup_profile_completed_at,
           signup.signup_account_viewed_at,
           signup.signup_submitted_at,
+          signup.builder_viewed,
+          signup.builder_submitted,
+          signup.register_submitted,
           demo.demo_at,
           demo.demo_at is not null as tried_demo,
           registration.practice_id,
@@ -237,6 +259,10 @@ export async function computeJourneyFunnel(
         count(*) filter (
           where s.signup_submitted_at is not null
         )::int as "signupSubmitted",
+        count(*) filter (where s.builder_viewed)::int as "builderViewed",
+        count(*) filter (where s.builder_submitted)::int as "builderSubmitted",
+        count(*) filter (where s.register_submitted)::int as "registerSubmitted",
+        count(*) filter (where s.signup_submitted_at is not null and s.practice_id is not null)::int as "submittedAndRegistered",
         count(*) filter (where s.practice_id is not null)::int as "registrations",
         count(*) filter (where s.activation_at is not null)::int as "activated",
         count(*) filter (
@@ -300,7 +326,7 @@ export async function computeJourneyFunnel(
                 and touch.deleted_at is null
                 and touch.event_name in (
                   'visit', 'demo_land', 'demo_gate_viewed',
-                  'demo_gate_submitted', 'signup_land'
+                  'demo_gate_submitted', 'signup_land', 'build_scene_viewed'
                 )
             )
         )::int as "repairableGap"
@@ -369,6 +395,10 @@ export async function computeJourneyFunnel(
     signupProfileCompleted: Number(row.signupProfileCompleted) || 0,
     signupAccountViewed: Number(row.signupAccountViewed) || 0,
     signupSubmitted: Number(row.signupSubmitted) || 0,
+    builderViewed: Number(row.builderViewed) || 0,
+    builderSubmitted: Number(row.builderSubmitted) || 0,
+    registerSubmitted: Number(row.registerSubmitted) || 0,
+    submittedAndRegistered: Number(row.submittedAndRegistered) || 0,
     registrations: Number(row.registrations) || 0,
     activated: Number(row.activated) || 0,
     paymentMethodCollected: Number(row.paymentMethodCollected) || 0,
@@ -383,6 +413,10 @@ export async function computeJourneyFunnel(
   const signupProfileCompleted = sum("signupProfileCompleted");
   const signupAccountViewed = sum("signupAccountViewed");
   const signupSubmitted = sum("signupSubmitted");
+  const builderViewed = sum("builderViewed");
+  const builderSubmitted = sum("builderSubmitted");
+  const registerSubmitted = sum("registerSubmitted");
+  const submittedAndRegistered = sum("submittedAndRegistered");
   const registrations = sum("registrations");
   const activated = sum("activated");
   const paymentMethodCollected = sum("paymentMethodCollected");
@@ -413,6 +447,10 @@ export async function computeJourneyFunnel(
       signupProfileCompleted,
       signupAccountViewed,
       signupSubmitted,
+      builderViewed,
+      builderSubmitted,
+      registerSubmitted,
+      submittedAndRegistered,
       registrations,
       activated,
       paymentMethodCollected,
@@ -434,8 +472,8 @@ export async function computeJourneyFunnel(
         signupProfileViewed,
       ),
       accountViewRate: funnelRate(signupAccountViewed, signupProfileCompleted),
-      signupSubmitRate: funnelRate(signupSubmitted, signupAccountViewed),
-      signupSuccessRate: funnelRate(registrations, signupSubmitted),
+      signupSubmitRate: funnelRate(signupSubmitted, visitors),
+      signupSuccessRate: funnelRate(submittedAndRegistered, signupSubmitted),
       registrationRate: funnelRate(registrations, visitors),
       activationRate: funnelRate(activated, registrations),
       paymentMethodRate: funnelRate(paymentMethodCollected, registrations),

@@ -147,10 +147,13 @@ describe("client and patient form UI states", () => {
     expect(newClient).toContain('searchParams.get("setup") === "first-visit"');
     expect(newClient).toContain("First clinic day, step 1 of 3");
     expect(newClient).toContain("&setup=first-visit`");
+    expect(newClient).not.toContain("clientName=");
+    expect(newPatient).toContain("trpc.clients.getById.useQuery");
+    expect(newPatient).not.toContain('searchParams.get("clientName")');
     expect(newPatient).toContain('searchParams.get("setup") === "first-visit"');
     expect(newPatient).toContain("First clinic day, step 2 of 3");
     expect(newPatient).toContain(
-      "`/schedule?setup=first-visit&patient=${encodeURIComponent(patient.name)}`"
+      "`/schedule?setup=first-visit&patientId=${patient.id}&clientId=${patient.clientId}`"
     );
   });
 
