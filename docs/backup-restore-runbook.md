@@ -75,6 +75,32 @@ drill pass.
   `otherFailed`, count exports at or above 80% of the cap as `nearLimit`, and
   report `maxExportBytes` against `backupMaxBytes` for capacity planning.
 
+### Scheduled run history
+
+The cron commits aggregate results to `backup_runs` after object read-back and
+before reporting the heartbeat. One aggregate alert covers failures for the
+run. History and alerts omit clinic identifiers, object keys, clinical data
+and provider error text.
+
+Run [the history query](../packages/db/queries/backup-history.sql) as the
+database owner or in explicit system context. A tenant session cannot see
+these rows. The report covers the last 14 complete UTC days, excluding today,
+and keeps every retry. Run dates use the UTC start time. Object keys use the
+clinic's local date.
+
+| Result | Interpretation |
+| --- | --- |
+| `ok` | All attempted copies verified. Check the practice count for an empty sweep. |
+| `degraded` | At least one primary or independent copy failed. Inspect counts even when the HTTP response succeeded. |
+| `failed` | Enumeration failed before exports began. |
+| `missing` | No retained evidence for that day. Check the scheduler, heartbeat and database writes. Dates before rollout have no history. |
+
+Evidence-write failure returns HTTP 500 and reports a failed heartbeat.
+Missing evidence alone cannot establish that a backup is absent. An aggregate
+success cannot certify individual clinics, replicas outside the rollout,
+provider snapshots or a successful restore. Verify the intended object and
+complete the isolated restore drill before relying on recovery.
+
 Admins can also download the identical payload on demand:
 **Settings → Data → Export Database Backup**.
 
