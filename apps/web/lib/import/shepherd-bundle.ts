@@ -16,6 +16,7 @@ export type ShepherdTableKind =
   | "client_coowner"
   | "client_coowner_phone"
   | "patient"
+  | "patient_note"
   | "species"
   | "breed"
   | "sex"
@@ -91,6 +92,11 @@ const SIGNATURES: readonly ShepherdTableSignature[] = [
       "phonetypeid",
       "isprimary",
     ],
+  },
+  {
+    kind: "patient_note",
+    required: ["id", "patientid", "note", "datecreated", "isdeleted"],
+    forbidden: ["soapid", "appointmentid", "invoiceid"],
   },
   {
     kind: "patient",
@@ -533,6 +539,12 @@ export const SHEPHERD_MIGRATION_POLICY: readonly MigrationDomainPolicy[] = [
     domain: "patients",
     disposition: "import_now",
     reasonCode: "stable_patient_owner_identity",
+    reusableForOtherClinics: true,
+  },
+  {
+    domain: "standalone_patient_notes",
+    disposition: "manual_review",
+    reasonCode: "requires_individual_chart_review",
     reusableForOtherClinics: true,
   },
   {
