@@ -178,6 +178,16 @@ describe("AI SOAP note safety", () => {
       source: "scribe",
     });
 
+    expect(mocks.recordAuditLog).not.toHaveBeenCalled();
+    expect(insertValues).toHaveBeenLastCalledWith({
+      practiceId: PRACTICE_ID,
+      userId: USER_ID,
+      action: "createSoapFromAI",
+      entityType: "ai",
+      entityId: NOTE_ID,
+      ipAddress: null,
+      changes: { patientId: PATIENT_ID, appointmentId: APPOINTMENT_ID, noteId: NOTE_ID },
+    });
     expect(insertValues).toHaveBeenCalledWith(
       expect.objectContaining({
         patientId: PATIENT_ID,
