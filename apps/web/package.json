@@ -64,7 +64,7 @@
     "recharts": "^2.15.4",
     "resend": "^6.9.4",
     "sonner": "^2.0.7",
-    "stripe": "^22.5.0",
+    "stripe": "^23.2.0",
     "superjson": "^2.2.0",
     "tailwind-merge": "^3.5.0",
     "twilio": "^5.13.0",

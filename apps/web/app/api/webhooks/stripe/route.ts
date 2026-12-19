@@ -1,3 +1,4 @@
+import { assertNoWellnessCollection } from "@/lib/wellness/collection-guard";
 import { NextRequest, NextResponse } from "next/server";
 import { TRPCError } from "@trpc/server";
 import { eq, and, isNull, sum } from "drizzle-orm";
@@ -312,6 +313,7 @@ export async function POST(req: NextRequest) {
                 `Manual Stripe Checkout is missing its PaymentIntent: ${checkoutSessionId}`
               );
             }
+            await assertNoWellnessCollection(tx, invoice.id);
             const captured = await captureStripeCheckoutAuthorization({
               paymentIntentId,
               amountCents: Math.min(amountCents, balanceCents),

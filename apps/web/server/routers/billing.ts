@@ -1,3 +1,4 @@
+import { wellnessCollectionReserved } from "@/lib/wellness/collection-guard";
 import { isSupportedQuantity, quantityLineTotalCents } from "@/lib/quantity";
 import { z } from "zod";
 import { randomUUID } from "node:crypto";
@@ -3804,6 +3805,7 @@ export const billingRouter = createRouter({
       const [invoice] = await ctx.db
         .select({
           id: invoices.id,
+          reserved: wellnessCollectionReserved(),
           total: invoices.total,
           paidAmount: invoices.paidAmount,
           status: invoices.status,
@@ -3854,6 +3856,12 @@ export const billingRouter = createRouter({
         throw new TRPCError({ code: "NOT_FOUND", message: "Invoice not found" });
       }
 
+      if (invoice.reserved) {
+        throw new TRPCError({
+          code: "CONFLICT",
+          message: "Automatic payment is reserved. Check Wellness payments before starting checkout.",
+        });
+      }
       assertCanRecordPayment(invoice);
 
       if (invoice.appointmentId) {

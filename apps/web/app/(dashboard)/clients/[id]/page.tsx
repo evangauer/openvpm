@@ -1,4 +1,5 @@
 "use client";
+import { WellnessPaymentStatus } from "@/components/wellness/payment-status";
 
 import { useState } from "react";
 import Link from "next/link";
@@ -320,6 +321,7 @@ export default function ClientDetailPage() {
 
       <ClientFormsPanel clientId={client.id} />
 
+      <WellnessPaymentStatus clientId={client.id} canManage={canManageWellnessMemberships} />
       <WellnessEnrollmentPanel
         client={client}
         canManageWellnessMemberships={canManageWellnessMemberships}

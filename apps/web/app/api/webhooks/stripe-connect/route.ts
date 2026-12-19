@@ -1,4 +1,8 @@
+import { reconcileWellnessSetup } from "@/lib/wellness/authorizations";
+import { reconcileWellnessCollection } from "@/lib/wellness/collections";
+import { assertNoWellnessCollection } from "@/lib/wellness/collection-guard";
 import { NextRequest, NextResponse } from "next/server";
+import { z } from "zod";
 import { TRPCError } from "@trpc/server";
 import { and, eq, isNull, sum } from "drizzle-orm";
 import { db } from "@openpims/db/client";
@@ -84,6 +88,29 @@ export async function POST(req: NextRequest) {
         { error: "Webhook verification failed or Stripe not configured" },
         { status: 400 },
       );
+    }
+
+    const accountId = event.account;
+    const { id: objectId, metadata } = event.data.object as {
+      id?: string;
+      metadata?: Record<string, string>;
+    };
+    if (metadata?.source === "wellness_setup" && event.type === "checkout.session.completed") {
+      const id = z.string().uuid().safeParse(metadata.authorizationId);
+      if (accountId && objectId && id.success) {
+        await withSystem(db, tx => reconcileWellnessSetup(tx, accountId, id.data, objectId));
+      }
+      return NextResponse.json({ received: true });
+    }
+    if (metadata?.source === "wellness_collection" && event.type.startsWith("payment_intent.")) {
+      const id = z.string().uuid().safeParse(metadata.collectionId);
+      if (accountId && objectId && id.success) {
+        await withSystem(db, tx => reconcileWellnessCollection(tx, id.data, {
+          accountId,
+          paymentIntentId: objectId,
+        }));
+      }
+      return NextResponse.json({ received: true });
     }
 
     if (event.type === "checkout.session.completed") {
@@ -398,6 +425,7 @@ export async function POST(req: NextRequest) {
               `Manual Stripe Connect Checkout is missing its PaymentIntent: ${checkoutSessionId}`
             );
           }
+          await assertNoWellnessCollection(tx, invoice.id);
           const captured = await captureStripeCheckoutAuthorization({
             paymentIntentId,
             amountCents: Math.min(amountCents, balanceCents),

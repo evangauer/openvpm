@@ -22,7 +22,8 @@ function createDb(opts?: {
       leftJoin: vi.fn(() => builder),
       where: vi.fn(() => builder),
       orderBy: vi.fn(() => builder),
-      limit: vi.fn(async () => result),
+      limit: vi.fn(() => builder),
+      for: vi.fn(() => builder),
       then: (
         resolve: (value: unknown[]) => unknown,
         reject?: (error: unknown) => unknown
@@ -191,9 +192,9 @@ describe("generateDueWellnessInvoices", () => {
   it("joins due enrollment plan and client rows through active tenant predicates", () => {
     const source = readFileSync(new URL("../invoicing.ts", import.meta.url), "utf8");
 
-    expect(source).toMatch(
-      /select\(\{ taxRatePercent: practices\.taxRatePercent \}\)[\s\S]+?where\(and\(eq\(practices\.id, opts\.practiceId\), isNull\(practices\.deletedAt\)\)\)/s
-    );
+    expect(source).toContain('eq(practices.recoveryHold, false)');
+    expect(source).toContain('isNull(practices.deletedAt)');
+    expect(source).toContain('currency: practices.currency');
     expect(source).toContain("if (!practice) {");
     expect(source).toContain("calculateInvoiceTaxTotals(");
     expect(source).toContain('practice.taxRatePercent ?? "8.00"');

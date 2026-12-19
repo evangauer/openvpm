@@ -254,6 +254,11 @@ jobs:
 
       - run: pnpm --filter @openpims/db db:rls
 
+      - name: Execute wellness collection concurrency and recovery contract
+        env:
+          WELLNESS_TEST_DATABASE_URL: postgresql://openpims:openpims@localhost:5432/openpims
+        run: pnpm --filter @openpims/web exec vitest run lib/wellness/__tests__/collections.integration.test.ts
+
       # Client treatment-plan decisions are legal record evidence. Prove the
       # sealed revision/response graph, signature hash binding, replay refusal,
       # immutable grants, and tenant/no-context isolation in real PostgreSQL.

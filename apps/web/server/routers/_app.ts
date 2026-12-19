@@ -1,3 +1,4 @@
+import { wellnessPaymentsRouter } from "./wellness-payments";
 import { offlineFieldRouter } from "./offline-field";
 import { labReportsRouter } from "./lab-reports";
 import { createRouter } from "../trpc";
@@ -79,6 +80,7 @@ export const appRouter = createRouter({
   scribe: scribeRouter,
   treatmentPlans: treatmentPlansRouter,
   wellness: wellnessRouter,
+  wellnessPayments: wellnessPaymentsRouter,
   waitlist: waitlistRouter,
   subscription: subscriptionRouter,
   admin: adminRouter,
