@@ -431,4 +431,12 @@ jobs:
           PLATFORM_ACTIVITY_DB_INTEGRATION: "1"
         run: pnpm --filter @openpims/web exec vitest run server/__tests__/platform-activity.integration.test.ts
 
+      # The signup and activation reports are SQL, so check what they count on
+      # real rows: events stored out of order, both signup paths, and clinics
+      # that stopped at each step.
+      - name: Verify signup and activation report counts
+        env:
+          FUNNEL_REPORTS_DB_INTEGRATION: "1"
+        run: pnpm --filter @openpims/web exec vitest run server/__tests__/funnel-reports.integration.test.ts
+
       - run: pnpm --filter @openpims/db db:migration-runs:test
