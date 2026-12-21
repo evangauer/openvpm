@@ -71,7 +71,7 @@ test.describe("Hosted build walkthrough regressions", () => {
     await expect(note.getByRole("link", { name: /self-hosted/i })).toBeVisible();
     await page.getByRole("textbox", { name: /email/i }).fill("clinic@example.test");
     await page.locator('input[type="password"]').fill("Synthetic-password-1");
-    await page.getByRole("button", { name: "Continue to secure checkout" }).click();
+    await page.locator('form button[type="submit"]').click();
     await expect(page.getByRole("alert").filter({ hasText: "not available in your country" })).toBeVisible();
     expect(registrations).toBe(0);
   });
