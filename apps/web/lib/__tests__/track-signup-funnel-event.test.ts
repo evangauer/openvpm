@@ -41,7 +41,7 @@ describe("trial signup event attribution", () => {
     trackSignupFunnelEvent(name, props);
 
     const expectedProps = {
-      ...props, source: "homepage_hero", campaign: "homepage", utm_medium: "website",
+      ...props, source: "homepage_hero", utm_source: "search", campaign: "homepage", utm_medium: "website",
     };
     expect(track).toHaveBeenCalledExactlyOnceWith(name, expectedProps);
     expect(post).toHaveBeenCalledTimes(1);
