@@ -40,7 +40,7 @@ import {
   acquisitionFromSearchParams,
   acquisitionWithFunnelVisitorId,
 } from "@/lib/acquisition";
-import { FUNNEL_EVENTS } from "@/lib/funnel-analytics";
+import { FUNNEL_EVENTS, type SignupArm } from "@/lib/funnel-analytics";
 import { trackSignupFunnelEvent } from "@/lib/track-funnel-event";
 import { getFunnelVisitorId } from "@/lib/funnel-visitor";
 import { previewArmFor, type PreviewArm } from "@/lib/billing/preview";
@@ -52,6 +52,7 @@ import {
 import { safeAuthNextPath } from "@/lib/auth-redirect";
 import { ClinicIntentBuilder } from "@/components/onboarding/clinic-intent-builder";
 import { FirstDayRecommendations } from "@/components/onboarding/first-day-recommendations";
+import { UnlistedCountryNote } from "@/components/onboarding/unlisted-country-note";
 import {
   CLINIC_MODELS,
   DEFAULT_CLINIC_MODEL,
@@ -179,6 +180,8 @@ function RegisterPageInner({
   }, []);
   const previewFirst = cardRequired && previewArm === "preview";
   const cardFirst = cardRequired && !previewFirst;
+  const reportedArm: SignupArm =
+    cardRequired && previewPercent > 0 ? previewArm : "unassigned";
 
   const landingTracked = useRef(false);
   useEffect(() => {
@@ -267,31 +270,35 @@ function RegisterPageInner({
         model: clinicModel,
         goal: firstGoal,
         step: "account",
+        arm: reportedArm,
       });
       try {
         window.sessionStorage.removeItem(REGISTRATION_PROFILE_STORAGE_KEY);
       } catch {
         // The account is created even when storage is unavailable.
       }
-      if (data.checkoutUrl) {
-        if (!isSafeCheckoutRedirectUrl(data.checkoutUrl)) {
-          toast.error("Hosted checkout is unavailable. Please try again.");
-          setLoading(false);
-          return;
-        }
-        window.location.href = data.checkoutUrl;
+      if (data.checkoutUrl && !isSafeCheckoutRedirectUrl(data.checkoutUrl)) {
+        toast.error("Hosted checkout is unavailable. Please try again.");
+        setLoading(false);
         return;
       }
 
-      // No checkout wall: card-free hosted trials and self-host both sign in and
-      // land in the app immediately. (A legacy card-up-front flow would have
-      // returned a checkoutUrl above and never reached here.)
-      const result = await signIn("credentials", {
+      // Sign in now, so the owner lands in the workspace instead of a login
+      // form: straight away for a preview, card-free trial, or self-hosted
+      // clinic, and on the way back from Stripe Checkout otherwise.
+      const signedIn = await signIn("credentials", {
         email: email.trim().toLowerCase(),
         password,
         redirect: false,
-      });
-      if (result?.ok) {
+      })
+        .then((result) => result?.ok === true)
+        .catch(() => false);
+      if (data.checkoutUrl) {
+        // A failed sign-in only means Stripe returns the owner through login.
+        window.location.href = data.checkoutUrl;
+        return;
+      }
+      if (signedIn) {
         // Full document navigation, NOT router.push: the logo link prefetched
         // "/" while logged out, so the router cache holds a redirect to
         // /login for up to 30s and push would replay it, bouncing brand-new
@@ -363,6 +370,7 @@ function RegisterPageInner({
       model: clinicModel,
       goal: firstGoal,
       step: "account",
+      arm: reportedArm,
     });
     const registrationAcquisition = acquisitionWithFunnelVisitorId(
       acquisition,
@@ -792,26 +800,7 @@ function RegisterPageInner({
               </div>
             ) : null}
 
-            {country === "OTHER" ? (
-              <div className="rounded-md border border-slate-200 bg-slate-50 p-3 text-xs leading-5 text-slate-700">
-                Hosted workspaces are not available in your country yet. You can
-                still{" "}
-                <a
-                  href="https://demo.openvpm.com"
-                  className="font-medium text-primary underline underline-offset-2"
-                >
-                  explore the immediate demo
-                </a>{" "}
-                or review the{" "}
-                <a
-                  href="https://github.com/evangauer/openvpm"
-                  className="font-medium text-primary underline underline-offset-2"
-                >
-                  self-hosted project
-                </a>
-                .
-              </div>
-            ) : null}
+            {country === "OTHER" ? <UnlistedCountryNote /> : null}
 
             <FormField
               label="Password"

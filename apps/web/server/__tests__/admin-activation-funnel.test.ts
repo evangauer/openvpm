@@ -329,7 +329,9 @@ describe("admin activation funnel", () => {
     expect(source).toContain("pcm.milestone = 'payment_method_collected'");
     expect(source).toContain("pcm.milestone = 'first_positive_payment'");
     // Reaching the workspace needs access; registering alone never counts.
+    // funnel-reports.integration.test.ts covers what does.
     expect(source).toContain("'onboardingState' ->> 'workspaceOpenedAt'");
+    expect(source).toContain("mt.registered_at is not null and progress.reached");
     expect(source).not.toContain("'onboardingState' ->> 'journeyStepId'");
     expect(source).toContain("'growthExperiments' -> 'previewBeforeCard' ->> 'arm'");
     expect(source).toContain(

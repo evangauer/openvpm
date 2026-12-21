@@ -82,6 +82,7 @@ export function trackSignupFunnelEvent(
     ...props,
     source: acquisition?.source ?? props.source,
     campaign: acquisition?.campaign ?? props.campaign,
+    utm_source: acquisition?.utmSource,
     utm_medium: acquisition?.medium,
   });
 }
