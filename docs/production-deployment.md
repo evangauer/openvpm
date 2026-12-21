@@ -518,9 +518,12 @@ and only preselect an answer, so link scanners never submit one.
 Signup experiments are also hosted-only and default to 0%:
 `HOSTED_PREVIEW_PERCENT` sends that share of card-required signups into a 72-hour
 preview on sample data before the card step (email, texting, AI, uploads, and
-payments wait for a card-backed trial), and `HOSTED_BUILDER_PERCENT` sends that
-share to the guided `/start` signup. Assignment is a stable hash of the anonymous
-funnel visitor id. The platform-admin page compares the arms.
+payments wait for a card-backed trial), and `HOSTED_BUILDER_PERCENT` gives that
+share the guided `/start` signup instead of the standard form at `/register`.
+Links to either page follow the share, so setting it to 0 and redeploying
+returns every new signup to the standard form; a link that reopens a saved
+walkthrough still works. Assignment is a stable hash of the anonymous funnel
+visitor id. The platform-admin page compares the arms.
 
 ## Stripe Setup
 
