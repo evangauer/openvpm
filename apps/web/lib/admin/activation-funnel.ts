@@ -9,8 +9,9 @@ import { withSystem } from "@/lib/tenant-db";
  *   analytics-excluded internal/test practices are excluded).
  * - reached workspace: the clinic used its workspace with access (a trial,
  *   subscription, or preview). Proven by the first-open marker, a completed
- *   setup wizard, or activation; all three need access, so a clinic that
- *   stopped at the card never counts. Registration alone does not.
+ *   setup wizard, a real client or appointment, or activation; all of them
+ *   need access, so a clinic that stopped at the card never counts.
+ *   Registration alone does not.
  * - activated: exact, repairable milestone projected from the first real
  *   client and first real appointment creation timestamps.
  * - first visit completed: a real appointment has a completed visit_closeout.
@@ -105,6 +106,14 @@ export type ActivationFunnelSignupArm = "preview" | "control" | "unassigned";
 export interface ActivationFunnel {
   days: number;
   weeks: ActivationFunnelWeek[];
+  /** Registered clinics by their last verified step before activation. */
+  stalls: {
+    beforeWorkspaceNoCard: number;
+    beforeWorkspaceWithCard: number;
+    workspaceNoClient: number;
+    clientNoAppointment: number;
+    pendingActivation: number;
+  };
   totals: ActivationFunnelTotals;
   jurisdictionCohorts: Record<
     ActivationFunnelJurisdictionCohort,
@@ -122,6 +131,11 @@ export function funnelRate(part: number, whole: number): number {
 }
 
 interface FunnelRow {
+  beforeWorkspaceNoCard: number | string;
+  beforeWorkspaceWithCard: number | string;
+  workspaceNoClient: number | string;
+  clientNoAppointment: number | string;
+  pendingActivation: number | string;
   weekStart: string;
   jurisdictionCohort?: string;
   signupArm?: string;
@@ -298,22 +312,60 @@ export async function computeActivationFunnel(
         from practice_conversion_milestones pcm
         join signups s on s.id = pcm.practice_id
         group by pcm.practice_id
+      ), real_records as (
+        select
+          s.id,
+          exists (
+            select 1 from clients c where c.practice_id = s.id
+              and not (coalesce(s.settings -> 'demoData' -> 'clientIds', '[]'::jsonb)
+                @> to_jsonb(c.id::text))
+          ) as has_client,
+          exists (
+            select 1 from appointments a where a.practice_id = s.id
+              and not (coalesce(s.settings -> 'demoData' -> 'appointmentIds', '[]'::jsonb)
+                @> to_jsonb(a.id::text))
+          ) as has_appointment
+        from signups s
+      ), workspace_use as (
+        select
+          s.id,
+          real_records.has_client,
+          real_records.has_appointment,
+          (
+            nullif(s.settings -> 'onboardingState' ->> 'workspaceOpenedAt', '') is not null
+            or nullif(s.settings ->> 'onboardingCompletedAt', '') is not null
+            or real_records.has_client
+            or real_records.has_appointment
+            or mt.activated_at is not null
+          ) as reached
+        from signups s
+        join real_records on real_records.id = s.id
+        left join milestone_times mt on mt.practice_id = s.id
+      ), progress as (
+        select workspace_use.id, workspace_use.reached, case
+          when mt.registered_at is null or mt.activated_at is not null then null
+          when not workspace_use.reached
+            then case when mt.payment_method_at is null
+              then 'beforeWorkspaceNoCard' else 'beforeWorkspaceWithCard' end
+          when not workspace_use.has_client then 'workspaceNoClient'
+          when not workspace_use.has_appointment then 'clientNoAppointment'
+          else 'pendingActivation'
+        end as stage
+        from workspace_use
+        left join milestone_times mt on mt.practice_id = workspace_use.id
       )
       select
         to_char(s.week_start, 'YYYY-MM-DD') as "weekStart",
         s.jurisdiction_cohort as "jurisdictionCohort",
         s.signup_arm as "signupArm",
+        count(*) filter (where progress.stage = 'beforeWorkspaceNoCard')::int as "beforeWorkspaceNoCard",
+        count(*) filter (where progress.stage = 'beforeWorkspaceWithCard')::int as "beforeWorkspaceWithCard",
+        count(*) filter (where progress.stage = 'workspaceNoClient')::int as "workspaceNoClient",
+        count(*) filter (where progress.stage = 'clientNoAppointment')::int as "clientNoAppointment",
+        count(*) filter (where progress.stage = 'pendingActivation')::int as "pendingActivation",
         count(*) filter (where mt.registered_at is not null)::int as "signups",
         count(*) filter (
-          where mt.registered_at is not null
-            and (
-              nullif(
-                s.settings -> 'onboardingState' ->> 'workspaceOpenedAt',
-                ''
-              ) is not null
-              or nullif(s.settings ->> 'onboardingCompletedAt', '') is not null
-              or mt.activated_at is not null
-            )
+          where mt.registered_at is not null and progress.reached
         )::int as "reachedWorkspace",
         count(*) filter (
           where mt.registered_at is not null
@@ -353,6 +405,7 @@ export async function computeActivationFunnel(
           where mt.registered_at is not null and s.billing_status = 'active'
         )::int as "currentlyActive"
       from signups s
+      join progress on progress.id = s.id
       left join milestone_times mt on mt.practice_id = s.id
       group by s.week_start, s.jurisdiction_cohort, s.signup_arm
       order by s.week_start, s.jurisdiction_cohort, s.signup_arm
@@ -518,7 +571,10 @@ export async function computeActivationFunnel(
       return { cohortResult, qualityResult, firstVisitBillingResult };
     });
 
-  const rawWeeks = rowsFromExecute<FunnelRow>(cohortResult).map((row) => ({
+  const rows = rowsFromExecute<FunnelRow>(cohortResult);
+  const stallCount = (key: keyof ActivationFunnel["stalls"]) =>
+    rows.reduce((total, row) => total + (Number(row[key]) || 0), 0);
+  const rawWeeks = rows.map((row) => ({
     ...emptyWeek(String(row.weekStart)),
     jurisdictionCohort: jurisdictionCohort(row.jurisdictionCohort),
     signupArm: signupArm(row.signupArm),
@@ -589,6 +645,13 @@ export async function computeActivationFunnel(
     days,
     weeks,
     totals: summarizeWeeks(weeks),
+    stalls: {
+      beforeWorkspaceNoCard: stallCount("beforeWorkspaceNoCard"),
+      beforeWorkspaceWithCard: stallCount("beforeWorkspaceWithCard"),
+      workspaceNoClient: stallCount("workspaceNoClient"),
+      clientNoAppointment: stallCount("clientNoAppointment"),
+      pendingActivation: stallCount("pendingActivation"),
+    },
     jurisdictionCohorts,
     signupArms,
     firstVisitBillingConversion: {

@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useRef } from "react";
+import { usePathname } from "next/navigation";
 import { useSession } from "next-auth/react";
 import { trpc } from "@/lib/trpc";
 import { FUNNEL_EVENTS, isDemoMode } from "@/lib/funnel-analytics";
@@ -32,6 +33,7 @@ function writeStorage(storage: () => Storage, key: string, value: string) {
  * Events carry only fixed labels, never clinic or client data.
  */
 export function ActivationTracker() {
+  const pathname = usePathname();
   const { data: session, status } = useSession();
   const isAdmin = status === "authenticated" && session?.user?.role === "admin";
   const practiceId = session?.user?.practiceId;
@@ -75,11 +77,12 @@ export function ActivationTracker() {
         });
       })
       .catch(() => {
-        // Refused while the workspace is read-only (no trial or preview yet).
-        // Try again on a later visit, once the trial has started.
+        // Refused while the workspace is read-only: no trial or preview yet, or
+        // Stripe has not confirmed Checkout. This layout stays mounted between
+        // pages, so try again on the next one.
         openChecked.current = false;
       });
-  }, [isAdmin, practiceId]);
+  }, [isAdmin, practiceId, pathname]);
 
   return null;
 }

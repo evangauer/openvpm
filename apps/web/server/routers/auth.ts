@@ -177,6 +177,7 @@ const acquisitionValueSchema = z
 const signupAcquisitionSchema = z
   .object({
     source: acquisitionValueSchema.optional(),
+    utmSource: acquisitionValueSchema.optional(),
     medium: acquisitionValueSchema.optional(),
     campaign: acquisitionValueSchema.optional(),
     funnelId: z.string().guid().optional(),

@@ -58,6 +58,7 @@ import {
   type ClinicRegionCode,
 } from "@/lib/locale/clinic-regions";
 import { BrandBadge } from "@/components/brand/paw-mark";
+import { UnlistedCountryNote } from "@/components/onboarding/unlisted-country-note";
 import { ClinicMark, StageRoomProvider, useStageRoom } from "./mockups";
 import {
   BrandControls,
@@ -937,7 +938,7 @@ function GateForm({
 }) {
   const [email, setEmail] = useState(savedEmail ?? "");
   const [password, setPassword] = useState("");
-  const [country, setCountry] = useState<ClinicRegionCode | "">("");
+  const [country, setCountry] = useState<ClinicRegionCode | "OTHER" | "">("");
   const [error, setError] = useState("");
   // Naming the clinic earlier is optional, so the account form asks for a
   // name only when it arrived without one. It then sits beside the country
@@ -1054,6 +1055,10 @@ function GateForm({
       setError("Choose your clinic's country.");
       return;
     }
+    if (country === "OTHER") {
+      setError("Hosted workspaces are not available in your country yet.");
+      return;
+    }
     setError("");
     const build = toBuildDraft(draft);
     trackSignupFunnelEvent(FUNNEL_EVENTS.buildGateSubmitted, {
@@ -1158,7 +1163,9 @@ function GateForm({
         <select
           required
           value={country}
-          onChange={(event) => setCountry(event.target.value as ClinicRegionCode)}
+          onChange={(event) =>
+            setCountry(event.target.value as ClinicRegionCode | "OTHER" | "")
+          }
           className={cn(field, !country && "text-slate-400", askName && "sm:order-2")}
           aria-label="Clinic country"
         >
@@ -1168,8 +1175,14 @@ function GateForm({
               {option.label}
             </option>
           ))}
+          <option value="OTHER" className="text-slate-900">
+            Another country
+          </option>
         </select>
-        {country && country !== "US" ? (
+        {country === "OTHER" ? (
+          <UnlistedCountryNote className="rounded-lg sm:order-5 sm:col-span-2" />
+        ) : null}
+        {country && country !== "US" && country !== "OTHER" ? (
           <div
             role="note"
             className="flex gap-2 rounded-lg border border-amber-200 bg-amber-50 p-3 text-left text-xs leading-5 text-amber-950 sm:order-5 sm:col-span-2"

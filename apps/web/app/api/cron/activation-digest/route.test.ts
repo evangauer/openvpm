@@ -77,6 +77,13 @@ function funnel(
   return {
     days,
     weeks: [],
+    stalls: {
+      beforeWorkspaceNoCard: 1,
+      beforeWorkspaceWithCard: 1,
+      workspaceNoClient: 0,
+      clientNoAppointment: 1,
+      pendingActivation: 0,
+    },
     totals: {
       signups: 5,
       reachedWorkspace: 3,
@@ -135,6 +142,23 @@ function journey(days: number): JourneyFunnel {
     weeks: [],
     totals: {
       visitors: 20,
+      buildLand: 8,
+      buildWelcome: 8,
+      buildBrand: 6,
+      buildStory: 5,
+      buildGate: 4,
+      buildSubmitted: 3,
+      registerLand: 6,
+      registerSubmitted: 2,
+      buildRegistered: 3,
+      registerRegistered: 2,
+      submittedAndRegistered: 4,
+      organicEntry: 3,
+      organicRegistrations: 1,
+      organicActivations: 0,
+      aiEntry: 2,
+      aiRegistrations: 1,
+      aiActivations: 1,
       demos: 8,
       signupProfileViewed: 6,
       signupProfileCompleted: 5,
@@ -157,8 +181,6 @@ function journey(days: number): JourneyFunnel {
       profileViewRate: 0.3,
       profileCompletionRate: 5 / 6,
       accountViewRate: 1,
-      signupSubmitRate: 1,
-      signupSuccessRate: 1,
       registrationRate: 0.25,
       activationRate: 0.4,
       paymentMethodRate: 0.5,
@@ -293,9 +315,20 @@ describe("activation digest cron", () => {
         mocks.sendEmail.mock.calls as unknown as Array<[{ html: string }]>
       )[0]?.[0].html ?? "";
     expect(digestHtml).toContain("Reached workspace");
+    expect(digestHtml).toContain("Clinic builder</strong> · 8 arrived · 8 welcome");
+    expect(digestHtml).toContain("Standard signup</strong> · 6 arrived");
+    expect(digestHtml).toContain(
+      "Either path</strong> · 5 submitted an account form · 4 of them registered",
+    );
+    expect(digestHtml).toContain("Organic search first touch</strong> · 3 tagged");
+    expect(digestHtml).toContain(
+      "AI assistant first touch</strong> · 2 tagged · 1 registered · 1 activated",
+    );
+    expect(digestHtml.match(/Abandonment pending/g)).toHaveLength(1);
+    expect(digestHtml.match(/Left before trying/g)).toHaveLength(1);
     expect(digestHtml).not.toContain("Setup started");
     expect(digestHtml).toContain(
-      "<strong>Where signups stop:</strong> 2 never reached their workspace",
+      "<strong>Where signups stop:</strong> No record of using their workspace: 2 (1 with a verified payment method, 1 without).",
     );
     expect(digestHtml).toContain(
       "<strong>Preview before card:</strong> preview 2 signup(s) → 0 reached workspace → 1 activated (50%)",
@@ -306,7 +339,7 @@ describe("activation digest cron", () => {
     );
     expect(mocks.sendEmail).toHaveBeenCalledWith(
       expect.objectContaining({
-        html: expect.stringContaining("its rate is measured from signups"),
+        html: expect.stringContaining("Rates are measured from signups"),
       }),
     );
     expect(mocks.sendEmail).toHaveBeenCalledWith(
