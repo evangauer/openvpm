@@ -60,4 +60,16 @@ describe("signup billing copy", () => {
       expect(checkout).toBeGreaterThan(signIn);
     }
   });
+
+  it("records the workspace opening when Stripe confirms after the owner returns", () => {
+    // The first attempt is refused until the trial starts. The dashboard layout
+    // stays mounted when the billing page then opens the workspace, so only a
+    // page change can trigger the next attempt.
+    const trackerSource = readFileSync(
+      "components/onboarding/activation-tracker.tsx",
+      "utf8",
+    );
+    expect(trackerSource).toContain("openChecked.current = false;");
+    expect(trackerSource).toContain("}, [isAdmin, practiceId, pathname]);");
+  });
 });
