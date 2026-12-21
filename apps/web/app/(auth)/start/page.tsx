@@ -12,8 +12,11 @@ import {
 } from "@/lib/billing/plans";
 import { PREVIEW_HOURS, previewPercent } from "@/lib/billing/preview";
 import { previewAllotmentsEnabled } from "@/lib/billing/preview-allotments";
+import { builderPercent } from "@/lib/build/catalog";
 import { clinicLookupEnabled } from "@/lib/build/clinic-lookup";
 import { newSubscriptionBillingAccount } from "@/lib/billing/stripe-accounts";
+import { acquisitionFromSearchParams } from "@/lib/acquisition";
+import { opensClinicBuilder, pageSearchParams } from "@/lib/registration-entry";
 
 export const metadata: Metadata = {
   title: "Build your clinic - OpenVPM",
@@ -28,8 +31,25 @@ export const dynamic = "force-dynamic";
  * "Build your clinic": the hosted, card-gated signup walkthrough. Self-hosted
  * deployments have no card gate, so they keep the standard registration.
  */
-export default function StartPage() {
+export default async function StartPage({
+  searchParams,
+}: {
+  searchParams: Promise<Record<string, string | string[] | undefined>>;
+}) {
   if (!billingEnforced()) redirect("/register");
+  const cardRequired = !noCardTrialEnabled();
+  const params = pageSearchParams(await searchParams);
+  if (
+    !opensClinicBuilder({
+      cardRequired,
+      builderPercent: builderPercent(),
+      funnelId: acquisitionFromSearchParams(params)?.funnelId,
+      resuming: Boolean(params.get("resume")),
+    })
+  ) {
+    const query = params.toString();
+    redirect(query ? `/register?${query}` : "/register");
+  }
   // Offer annual only when its Stripe price is configured for new signups.
   const annualAvailable = Boolean(
     cloudCheckoutPriceIds("year", newSubscriptionBillingAccount())
@@ -44,8 +64,8 @@ export default function StartPage() {
           annualAvailable ? CLOUD_LOCATION_UNIT_PRICE_ANNUAL_USD : null
         }
         clinicLookup={clinicLookupEnabled()}
-        cardRequired={!noCardTrialEnabled()}
-        previewPercent={noCardTrialEnabled() ? 0 : previewPercent()}
+        cardRequired={cardRequired}
+        previewPercent={cardRequired ? previewPercent() : 0}
         previewHours={PREVIEW_HOURS}
         previewTools={previewAllotmentsEnabled()}
       />
