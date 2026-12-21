@@ -31,13 +31,16 @@ was collected. Zero-dollar trial invoices do not prove a positive payment.
 Two practice-level measures explain where a new clinic stops before it is
 activated. Both appear on the platform admin page and in the weekly digest.
 
-- **Reached workspace** means an admin used the workspace with a trial, a
+- **Reached workspace** means the clinic used its workspace with a trial, a
   subscription, or a preview. The evidence is
   `settings.onboardingState.workspaceOpenedAt`, written once by
-  `settings.markWorkspaceOpened`, or a completed setup wizard, or activation.
-  All three need access: the tRPC access gate refuses these mutations for a
-  read-only clinic. Registering alone never counts, so signups minus reached
-  workspace are the clinics that stopped at the card or never signed in.
+  `settings.markWorkspaceOpened`, or a completed setup wizard, or a client or
+  appointment that is not sample data, or activation. All of these need
+  access: the tRPC access gate refuses these mutations for a read-only clinic.
+  Registering alone never counts, so signups minus reached workspace are the
+  clinics that stopped at the card or never signed in. For signups older than
+  the marker, that number also includes clinics that opened their workspace
+  and added nothing.
 - **Signup arm** comes from `settings.growthExperiments.previewBeforeCard.arm`
   (`preview` or `control`), assigned at registration while
   `HOSTED_PREVIEW_PERCENT` is above 0. Signups made while it is 0 are
@@ -123,3 +126,37 @@ copy a milestone between practices.
 4. Confirm `CRON_SECRET`, the hourly reconciliation schedule, and heartbeat
    monitoring are active.
 5. Inspect the admin evidence-quality panel after the first reconciliation run.
+
+## Reading signup and activation reports
+
+The journey cohort starts at a visitor's earliest recorded entry across the
+website, demo, and app. The reports and the hourly repair share one list of
+events that can be an entry (`FIRST_TOUCH_EVENT_NAMES`). Each step counts a
+visitor once.
+
+- **Two signup paths.** The clinic builder is `/start` and standard signup is
+  `/register`. A visitor can try both, so their lines can overlap; "Either
+  path" counts each person once. Seeing any builder scene counts as arriving,
+  because the builder did not always record the arrival itself. Its scenes
+  have also changed over time, so compare windows that used the same version.
+- **Submitted and registered.** A submission is an attempt. Only the registered
+  milestone counts as success, and the clinic's saved `buildFlow` setting
+  decides which path it is listed under.
+- **Repaired entries.** When a clinic registers with a visitor ID that has no
+  recorded entry, the hourly repair adds one. It keeps the clinic in its
+  cohort and never counts as a browser arrival at a signup page.
+- **Where visitors came from.** Organic search and AI assistant first touches
+  use the `utm_medium` recorded on arrival (`organic` or `ai-assistant`). An
+  entry without one is unknown, and later visits do not fill it in. The
+  campaign that brought a visitor can differ from the link that opened signup.
+- **Scene timing** is a separate report that includes returning visitors who
+  were active during the window.
+
+Browser counts can differ from clinic records, because browsers can block them.
+
+The clinic report places each registered clinic that is not activated at its
+last recorded step. Clinics with no record of using their workspace are split
+by payment-method evidence; neither group shows why the clinic stopped. The
+rest are split by whether they have a client and an appointment that are not
+sample data. If a clinic has both without activation, check reconciliation
+before treating the gap as a product issue.
