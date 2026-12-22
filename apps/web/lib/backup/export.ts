@@ -3073,11 +3073,16 @@ async function restoreSignedConsentEvidence(
   return restored;
 }
 
-export async function exportPracticeData(
+/**
+ * Read one practice's export and list any restore rules its data breaks. The
+ * nightly backup keeps the copy either way: data that needs a repair before it
+ * can be restored is still worth far more than no backup at all.
+ */
+export async function readPracticeExport(
   db: Database,
   practiceId: string,
   exportedAt: string,
-): Promise<PracticeExport> {
+): Promise<{ data: PracticeExport; restoreErrors: string[] }> {
   const [practiceRow] = await db
     .select({
       id: practices.id,
@@ -3739,13 +3744,29 @@ export async function exportPracticeData(
     counts: countsFor(sections),
     ...sections,
   };
-  const validation = validatePracticeExportRestore(exported);
-  if (!validation.valid) {
+  return {
+    data: exported,
+    restoreErrors: validatePracticeExportRestore(exported).errors,
+  };
+}
+
+/** An export that a restore will accept. Throws if the data breaks a rule. */
+export async function exportPracticeData(
+  db: Database,
+  practiceId: string,
+  exportedAt: string,
+): Promise<PracticeExport> {
+  const { data, restoreErrors } = await readPracticeExport(
+    db,
+    practiceId,
+    exportedAt,
+  );
+  if (restoreErrors.length > 0) {
     throw new Error(
-      `Generated backup failed restore validation: ${validation.errors.join("; ")}`,
+      `Generated backup failed restore validation: ${restoreErrors.join("; ")}`,
     );
   }
-  return exported;
+  return data;
 }
 
 async function restorePracticeDataRows(
@@ -4114,7 +4135,7 @@ async function restorePracticeDataRows(
       select result_id, was_inserted
       from public.restore_soap_note_addendum(
       ${row.id}::uuid,
-      ${row.createdAt},
+      ${row.createdAt.toISOString()}::timestamptz,
       ${practiceId}::uuid,
       ${row.soapNoteId}::uuid,
       ${row.authorId}::uuid,
@@ -4154,7 +4175,7 @@ async function restorePracticeDataRows(
       select result_id, was_inserted
       from public.restore_soap_note_replacement(
         ${row.id}::uuid,
-        ${row.createdAt},
+        ${row.createdAt.toISOString()}::timestamptz,
         ${practiceId}::uuid,
         ${row.correctionId}::uuid,
         ${row.sourceSoapNoteId}::uuid,

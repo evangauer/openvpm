@@ -453,8 +453,9 @@ export async function meterUsageRecord(usageRecordId: string): Promise<MeterUsag
 export async function recordMissingSmsUsage(opts: { limit?: number } = {}): Promise<number> {
   if (!billingEnforced()) return 0;
   const limit = Math.min(Math.max(opts.limit ?? 100, 1), 500);
-  const cutoff = new Date(Date.now() - METER_SEND_MAX_AGE_MS);
-  const settled = new Date(Date.now() - 10 * 60 * 1000);
+  // The database driver rejects a Date placed directly in a sql template.
+  const cutoff = new Date(Date.now() - METER_SEND_MAX_AGE_MS).toISOString();
+  const settled = new Date(Date.now() - 10 * 60 * 1000).toISOString();
   const rows = await withSystem(rootDb, async (tx) => {
     const result = await tx.execute<{
       attemptId: string;
@@ -475,8 +476,8 @@ export async function recordMissingSmsUsage(opts: { limit?: number } = {}): Prom
       ) accepted on true
       where a.provider <> 'console'
         and accepted.outcome = 'accepted'
-        and accepted.created_at >= ${cutoff}
-        and accepted.created_at < ${settled}
+        and accepted.created_at >= ${cutoff}::timestamptz
+        and accepted.created_at < ${settled}::timestamptz
         and a.created_at >= (
           select min(ledger.occurred_at) from usage_records ledger
           where ledger.feature = 'sms_out' and ledger.source_key like 'sms:%'
