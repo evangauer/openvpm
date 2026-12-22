@@ -2,7 +2,7 @@ import { NextResponse } from "next/server";
 import { isNull } from "drizzle-orm";
 import { db } from "@openpims/db/client";
 import { practices } from "@openpims/db";
-import { exportPracticeData, backupKey } from "@/lib/backup/export";
+import { backupKey, readPracticeExport } from "@/lib/backup/export";
 import {
   readPrimaryObject,
   readReplicaObject,
@@ -27,6 +27,15 @@ import {
 
 export const dynamic = "force-dynamic";
 export const maxDuration = 300;
+
+/**
+ * A backup mostly waits on the database and storage, so several practices run
+ * side by side. Each one holds a database connection and its whole export in
+ * memory, so keep this small.
+ */
+const PRACTICES_AT_ONCE = 4;
+/** The rest of `maxDuration` is for practices already running to finish. */
+const STOP_STARTING_AFTER_MS = 200_000;
 
 async function writeAndVerifyReplicaObject(input: {
   key: string;
@@ -92,6 +101,7 @@ export async function GET(request: Request) {
   let maxExportBytes = 0;
   let replicaOk = 0;
   let replicaFailed = 0;
+  let needsRepair = 0;
 
   try {
     // Cross-tenant sweep → system context (RLS bypass).
@@ -102,11 +112,13 @@ export async function GET(request: Request) {
         .where(isNull(practices.deletedAt)),
     );
 
-    for (const p of allPractices) {
+    const backUpPractice = async (p: (typeof allPractices)[number]) => {
       try {
         // Export each practice in its own tenant context (RLS-scoped).
-        const data = await withTenantReadOnlySnapshot(db, p.id, (tx) =>
-          exportPracticeData(tx, p.id, exportedAt),
+        const { data, restoreErrors } = await withTenantReadOnlySnapshot(
+          db,
+          p.id,
+          (tx) => readPracticeExport(tx, p.id, exportedAt),
         );
         const backupDate = formatDateInputForTimeZone(
           startedAt,
@@ -202,6 +214,13 @@ export async function GET(request: Request) {
         } else if (replicaEnabled && !replicaReadiness.ready) {
           replicaFailed++;
         }
+        if (restoreErrors.length > 0) {
+          needsRepair++;
+          void alertOps(
+            "Practice backup needs repair",
+            `practice ${p.id}: saved, but a restore would refuse it: ${restoreErrors.join("; ")}`,
+          );
+        }
         ok++;
       } catch (err) {
         failed++;
@@ -210,19 +229,38 @@ export async function GET(request: Request) {
           `practice ${p.id}: ${err instanceof Error ? err.message : String(err)}`,
         );
       }
-    }
+    };
 
-    if (failed > 0 || replicaFailed > 0) {
+    // Shuffle by date. If a run is ever too short to reach everyone, the same
+    // practices must not be the ones left out every night.
+    const nightlyOrder = (id: string) =>
+      checksumSha256Hex(Buffer.from(`${runDateUtc}:${id}`));
+    const pending = [...allPractices].sort((a, b) =>
+      nightlyOrder(a.id).localeCompare(nightlyOrder(b.id)),
+    );
+    const stopStartingAt = startedAt.getTime() + STOP_STARTING_AFTER_MS;
+    await Promise.all(
+      Array.from({ length: PRACTICES_AT_ONCE }, async () => {
+        while (pending.length > 0 && Date.now() < stopStartingAt) {
+          await backUpPractice(pending.shift()!);
+        }
+      }),
+    );
+    const notReached = pending.length;
+
+    const degraded =
+      failed > 0 || replicaFailed > 0 || needsRepair > 0 || notReached > 0;
+    if (degraded) {
       void alertOps(
         "Scheduled backup had failures",
-        `${failed} primary and ${replicaFailed} independent backup copies failed for UTC run ${runDateUtc}.`,
+        `${failed} primary and ${replicaFailed} independent backup copies failed, ${needsRepair} saved copies need repair and ${notReached} practices were not reached for UTC run ${runDateUtc}.`,
       );
     }
 
     await reportCronHeartbeat({
       job: "backup",
-      status: failed > 0 || replicaFailed > 0 ? "degraded" : "ok",
-      detail: `${ok} primary backups succeeded, ${replicaOk} independent copies verified, ${failed + replicaFailed} failed`,
+      status: degraded ? "degraded" : "ok",
+      detail: `${ok} primary backups succeeded, ${replicaOk} independent copies verified, ${failed + replicaFailed} failed, ${needsRepair} need repair, ${notReached} not reached`,
       metrics: {
         practices: allPractices.length,
         ok,
@@ -234,6 +272,8 @@ export async function GET(request: Request) {
         backupMaxBytes: PRACTICE_BACKUP_JSON_MAX_BYTES,
         replicaOk,
         replicaFailed,
+        needsRepair,
+        notReached,
       },
     });
 
@@ -248,6 +288,8 @@ export async function GET(request: Request) {
       maxExportBytes,
       replicaOk,
       replicaFailed,
+      needsRepair,
+      notReached,
     });
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);

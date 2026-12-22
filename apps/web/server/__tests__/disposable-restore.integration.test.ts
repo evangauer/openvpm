@@ -6,6 +6,7 @@ import {
   restorePracticeData,
   exportPracticeData,
   PRACTICE_EXPORT_SECRET_REPLACEMENTS,
+  readPracticeExport,
 } from "@/lib/backup/export";
 import { withTenant, withTenantReadOnlySnapshot } from "@/lib/tenant-db";
 import {
@@ -256,6 +257,65 @@ integration("Disposable restore drill", () => {
         ),
       ).toEqual([]);
       expect(await target.db.select().from(schema.patients)).toEqual([]);
+
+      // An old signed form whose PDF was never recorded breaks a restore rule.
+      // The nightly backup still gets the clinic's data and the reason, while
+      // the on-demand export and a restore both keep refusing it.
+      const sourceId = scenario.practice.id;
+      const oldFormId = randomUUID();
+      const fileKey = `${sourceId}/consents/synthetic-old-form.pdf`;
+      await source.owner.unsafe("set session_replication_role = replica");
+      const [oldFile] = await source.ownerDb
+        .insert(schema.files)
+        .values({
+          practiceId: sourceId,
+          uploadedBy: scenario.doctor.id,
+          entityType: "patient",
+          entityId: scenario.patient.id,
+          patientId: scenario.patient.id,
+          fileName: "synthetic-old-form.pdf",
+          fileKey,
+          fileUrl: `/api/files/${fileKey}`,
+          mimeType: "application/pdf",
+          category: "consents",
+          source: "consent_signature",
+          idempotencyKey: oldFormId,
+        })
+        .returning();
+      await source.ownerDb.insert(schema.consentRequests).values({
+        id: oldFormId,
+        practiceId: sourceId,
+        patientId: scenario.patient.id,
+        expiresAt: new Date(),
+        title: "Synthetic old form",
+        bodyText: "Synthetic old form body",
+        status: "signed",
+        signerName: "Synthetic Owner",
+        signedAt: new Date(),
+        fileId: oldFile!.id,
+      });
+      await source.owner.unsafe("set session_replication_role = default");
+      const exportedAt = new Date().toISOString();
+      const kept = await withTenantReadOnlySnapshot(source.db, sourceId, (tx) =>
+        readPracticeExport(tx, sourceId, exportedAt),
+      );
+      expect(kept.restoreErrors.join()).toContain(
+        "legacy_frozen_pdf_manifest_missing",
+      );
+      expect(kept.data.soapNotes).toHaveLength(exported.soapNotes.length);
+      expect(kept.data.signedConsentEvidence).toHaveLength(1);
+      await expect(
+        withTenantReadOnlySnapshot(source.db, sourceId, (tx) =>
+          exportPracticeData(tx, sourceId, exportedAt),
+        ),
+      ).rejects.toThrow("failed restore validation");
+      await expect(
+        withTenant(target.db, unrelated!.id, (tx) =>
+          restorePracticeData(tx, unrelated!.id, kept.data, {
+            recoveryHoldDb: target!.db,
+          }),
+        ),
+      ).rejects.toThrow("invalid restore data");
     } finally {
       process.env.DATABASE_URL = originalUrl;
       await target?.close();
