@@ -921,9 +921,10 @@ describe("lifecycle email branding", () => {
         ...overrides,
       });
       const [payload, options] = mocks.resendSend.mock.calls[0] ?? [];
-      const text = String(payload.html)
-        .replace(/<!--.*?-->/g, "")
-        .replace(/<[^>]+>/g, " ")
+      // The words between the tags, as the reader sees them.
+      const text = [...String(payload.html).matchAll(/>([^<>]*)</g)]
+        .map(([, words]) => words)
+        .join("")
         .replaceAll("&#x27;", "'")
         .replace(/\s+/g, " ");
       return { payload, options, text };
