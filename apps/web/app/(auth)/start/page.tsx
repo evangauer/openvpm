@@ -12,11 +12,9 @@ import {
 } from "@/lib/billing/plans";
 import { PREVIEW_HOURS, previewPercent } from "@/lib/billing/preview";
 import { previewAllotmentsEnabled } from "@/lib/billing/preview-allotments";
-import { builderPercent } from "@/lib/build/catalog";
 import { clinicLookupEnabled } from "@/lib/build/clinic-lookup";
 import { newSubscriptionBillingAccount } from "@/lib/billing/stripe-accounts";
-import { acquisitionFromSearchParams } from "@/lib/acquisition";
-import { opensClinicBuilder, pageSearchParams } from "@/lib/registration-entry";
+import { pageSearchParams } from "@/lib/registration-entry";
 
 export const metadata: Metadata = {
   title: "Build your clinic - OpenVPM",
@@ -36,20 +34,13 @@ export default async function StartPage({
 }: {
   searchParams: Promise<Record<string, string | string[] | undefined>>;
 }) {
-  if (!billingEnforced()) redirect("/register");
-  const cardRequired = !noCardTrialEnabled();
   const params = pageSearchParams(await searchParams);
-  if (
-    !opensClinicBuilder({
-      cardRequired,
-      builderPercent: builderPercent(),
-      funnelId: acquisitionFromSearchParams(params)?.funnelId,
-      resuming: Boolean(params.get("resume")),
-    })
-  ) {
+  // Only saved builds and explicit walkthrough links bypass the short form.
+  if (!billingEnforced() || (!params.get("resume") && params.get("walkthrough") !== "1")) {
     const query = params.toString();
     redirect(query ? `/register?${query}` : "/register");
   }
+  const cardRequired = !noCardTrialEnabled();
   // Offer annual only when its Stripe price is configured for new signups.
   const annualAvailable = Boolean(
     cloudCheckoutPriceIds("year", newSubscriptionBillingAccount())

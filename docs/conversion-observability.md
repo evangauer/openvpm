@@ -134,11 +134,18 @@ website, demo, and app. The reports and the hourly repair share one list of
 events that can be an entry (`FIRST_TOUCH_EVENT_NAMES`). Each step counts a
 visitor once.
 
-- **Two signup paths.** The clinic builder is `/start` and standard signup is
-  `/register`. A visitor can try both, so their lines can overlap; "Either
-  path" counts each person once. Seeing any builder scene counts as arriving,
-  because the builder did not always record the arrival itself. Its scenes
-  have also changed over time, so compare windows that used the same version.
+- **Demo.** A visitor counts here once they choose a role and get into the
+  sample clinic. Older visits also had to give an email first, so expect this
+  step to rise after that requirement was removed.
+- **Two signup paths.** Standard signup is one page at `/register`, so arriving
+  and seeing the account form happen together. Earlier versions asked a few
+  questions first. The clinic builder at `/start` now opens only for a saved
+  build or `?walkthrough=1`; everyone else goes to `/register`.
+- **Comparing the paths.** A visitor can try both, so their lines can overlap;
+  "Either path" counts each person once. Seeing any builder scene counts as
+  arriving, because the builder did not always record the arrival itself. Its
+  scenes have also changed over time, so compare windows that used the same
+  version.
 - **Submitted and registered.** A submission is an attempt. Only the registered
   milestone counts as success, and the clinic's saved `buildFlow` setting
   decides which path it is listed under.

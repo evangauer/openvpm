@@ -109,7 +109,7 @@ export const authOptions: NextAuthOptions = {
         password: { label: "Password", type: "password" },
       },
       async authorize(credentials, req) {
-        // The hosted demo uses its own signed email gate. Never leave the
+        // The hosted demo uses a signed access cookie. Never leave the
         // seeded password accounts as a bypass on that deployment.
         if (demoModeEnabled()) return null;
 

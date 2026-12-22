@@ -19,7 +19,7 @@ export function signupPaths(t: JourneyFunnelTotals) {
     ],
     [
       "Standard signup",
-      `${t.registerLand} arrived · ${t.signupProfileViewed} started a plan · ${t.signupProfileCompleted} built a plan · ${t.signupAccountViewed} account form · ${t.registerSubmitted} submitted · ${t.registerRegistered} registered`,
+      `${t.registerLand} arrived · ${t.signupAccountViewed} account form · ${t.registerSubmitted} submitted · ${t.registerRegistered} registered`,
     ],
     [
       "Either path",
