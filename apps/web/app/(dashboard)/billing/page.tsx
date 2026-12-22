@@ -154,6 +154,7 @@ export default function BillingPage() {
   const canManageBilling = canManageBillingRole(session?.user?.role);
   const canWaiveDispenseCharges = session?.user?.role === "admin";
   const [activeTab, setActiveTab] = useState(0);
+  const [visitFilter,setVisitFilter] = useState<string>();
   const [expandedId, setExpandedId] = useState<string | null>(null);
   const [offset, setOffset] = useState(0);
   const [pendingInvoiceVoidId, setPendingInvoiceVoidId] = useState<
@@ -171,7 +172,13 @@ export default function BillingPage() {
   // welcome tour uses this to walk into a real invoice). After mount so the
   // server render stays stable.
   useEffect(() => {
-    const expand = new URLSearchParams(window.location.search).get("expand");
+    const params = new URLSearchParams(window.location.search);
+    const expand = params.get("expand");
+    const visit = params.get("visit");
+    if (visit && /^[a-f0-9]{8}(-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(visit)) {
+      setVisitFilter(visit);
+      if (params.get("estimate") === "1") setActiveTab(STATUS_TABS.findIndex(t => t.isEstimate));
+    }
     if (expand) setExpandedId(expand);
   }, []);
 
@@ -185,6 +192,7 @@ export default function BillingPage() {
   const { data, isLoading, error } = trpc.billing.listInvoices.useQuery({
     status: statusFilter,
     isEstimate: isEstimateFilter,
+    appointmentId: visitFilter,
     limit,
     offset,
   });
@@ -221,6 +229,7 @@ export default function BillingPage() {
   const convertEstimate = trpc.billing.convertEstimateToInvoice.useMutation({
     onSuccess: () => {
       toast.success("Estimate converted to draft invoice");
+      if (visitFilter) setActiveTab(0);
     },
     onError: (err) => {
       toast.error(err.message);
@@ -404,6 +413,13 @@ export default function BillingPage() {
         </div>
       </div>
 
+      {visitFilter ? (
+        <div className="mt-4 flex flex-wrap items-center gap-3 text-sm">
+          <span>Showing this visit only</span>
+          <Button variant="outline" size="sm" onClick={() => router.push(`/encounters/${visitFilter}`)}>Return to visit</Button>
+          <Button variant="ghost" size="sm" onClick={() => {setVisitFilter(undefined); setOffset(0); setExpandedId(null); router.replace("/billing");}}>Show all visits</Button>
+        </div>
+      ) : null}
       {/* Status filter tabs */}
       <div className="mt-6 flex items-center gap-1 border-b border-border">
         {STATUS_TABS.map((t, idx) => (
