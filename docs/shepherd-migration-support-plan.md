@@ -110,3 +110,17 @@ code or fixtures.
 - Private operator manifests are owner-only files outside the repository.
 - CI may run generated synthetic archives and a disposable Postgres drill. It
   must never access a clinic archive or production database.
+
+## Standalone patient notes
+
+Run the offline coverage check on a private, single-clinic extract from the web package.
+
+```sh
+pnpm --filter @openpims/web exec tsx scripts/shepherd-note-coverage.ts /private/PatientNote.csv /private/ClientPatient.csv
+```
+
+It reads both CSV files into memory. It prints counts only and never connects to a database. Use the normalized header contracts in `shepherd-bundle.ts`. Malformed or ambiguous headers stop the command. Reconcile the total against the export. Deleted, duplicate or missing identities, unverified owner links and invalid source data stay out of the chart.
+
+For a private operator review, call `planShepherdPatientNotes` with those two tables. Keep the plan, source, decisions and backups inside the clinic's approved environment. Review the original note and owner link individually. Record a decision keyed by source note ID with the returned digest. Choose `exclude` for nonclinical or private material. Use `chart` only for approved chart history. Provide the verified `sourceUtcOffset` for each offset-free source timestamp and `reviewedPlainText` for formatted content. Leave uncertain rows pending. Recheck counts after review. Changes to the source or owner link require a fresh review.
+
+The operator library `importShepherdPatientNotes` requires an authenticated clinic administrator, a practice outside recovery hold and matching Shepherd IDs for both patient and owner. The importing administrator is the local author. The chart text identifies the source note and source author ID when available. The original timestamp controls placement. The importer never creates a signed SOAP record. Repeat runs in the same practice skip identical notes and count conflicts separately. Resolve conflicts privately before sign-off. Check the backup and restore drill before accepting the migration. There is no automatic backfill or public write endpoint.

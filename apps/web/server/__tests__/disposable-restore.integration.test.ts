@@ -1,3 +1,5 @@
+import { importShepherdPatientNotes } from "@/lib/import/import-shepherd-patient-notes";
+import { planShepherdPatientNotes } from "@/lib/import/shepherd-patient-notes";
 import { randomUUID } from "node:crypto";
 import { eq } from "drizzle-orm";
 import { describe, expect, it, vi } from "vitest";
@@ -28,8 +30,73 @@ integration("Disposable restore drill", () => {
     try {
       process.env.DATABASE_URL = source.appUrl;
       const scenario = await runGoldenClinic(source);
+      const note = {
+        Id: "note-1",
+        PatientId: "patient-1",
+        CreatedByUserId: "staff-1",
+        Note: "Synthetic historical chart text",
+        DateCreated: "2020-03-01T10:00:00Z",
+        IsDeleted: "false",
+      };
+      const bundle = {
+        patient_note: [note],
+        client_patient: [{ PatientId: note.PatientId, ClientId: "owner-1" }],
+      };
+      const runImport = (reviewer = scenario.doctor.id) => {
+        const [row] = planShepherdPatientNotes(bundle);
+        if (row?.status !== "needsReview") throw new Error("Expected review");
+        return importShepherdPatientNotes(
+          source.db,
+          scenario.practice.id,
+          reviewer,
+          bundle,
+          new Map([[row.id, { decision: "chart", digest: row.digest }]]),
+        );
+      };
+      await expect(runImport(scenario.foreignDoctor.id)).rejects.toThrow(
+        /administrator/,
+      );
+      await source.ownerDb
+        .update(schema.patients)
+        .set({ externalSource: "shepherd", externalId: note.PatientId })
+        .where(eq(schema.patients.id, scenario.patient.id));
+      expect(await runImport()).toMatchObject({ pending: 1, inserted: 0 });
+      await source.ownerDb
+        .update(schema.clients)
+        .set({ externalSource: "shepherd", externalId: "owner-1" })
+        .where(eq(schema.clients.id, scenario.client.id));
+      expect(await runImport()).toMatchObject({ inserted: 1 });
+      expect(await runImport()).toMatchObject({ unchanged: 1, inserted: 0 });
+      note.Note = "Changed synthetic text";
+      expect(await runImport()).toMatchObject({ conflicts: 1, inserted: 0 });
+      const snapshot = await withTenantReadOnlySnapshot(
+        source.db,
+        scenario.practice.id,
+        (tx) =>
+          exportPracticeData(
+            tx,
+            scenario.practice.id,
+            new Date().toISOString(),
+          ),
+      );
+      expect(snapshot.clinicalNotes).toHaveLength(3);
+      expect(snapshot.soapNotes).toHaveLength(scenario.backup.soapNotes.length);
+      const historical = (
+        snapshot.clinicalNotes as { id: string; content: string }[]
+      ).find((item) => item.content.includes("Synthetic historical"))!;
+      const audits = await source.ownerDb
+        .select()
+        .from(schema.auditLog)
+        .where(eq(schema.auditLog.entityId, historical.id));
+      expect(audits.map((item) => item.changes)).toEqual([
+        {
+          patientId: scenario.patient.id,
+          noteType: "general",
+          source: "shepherd",
+        },
+      ]);
       // Exercise the JSON download/upload boundary, including timestamp coercion.
-      const backup = JSON.parse(JSON.stringify(scenario.backup));
+      const backup = JSON.parse(JSON.stringify(snapshot));
       // Older backups have no visibility marker; those notes must stay private.
       for (const note of backup.clinicalNotes) {
         if (note.id === scenario.internalNote.id) delete note.isChartNote;
@@ -118,7 +185,7 @@ integration("Disposable restore drill", () => {
         "visitCloseouts",
       ] as const) {
         expect(restored[section].length, section).toBe(
-          scenario.backup[section].length,
+          snapshot[section].length,
         );
       }
       expect(restored.soapNotes[0]).toMatchObject({
@@ -156,7 +223,22 @@ integration("Disposable restore drill", () => {
         .list({ patientId: scenario.patient.id });
       expect(visible.items.map((note) => note.id)).toEqual([
         scenario.chartNote.id,
+        historical.id,
       ]);
+      expect(visible.items[1]).toMatchObject({
+        content:
+          "Imported Shepherd note note-1 · Source author ID staff-1\n\nSynthetic historical chart text",
+        createdAt: new Date("2020-03-01T10:00:00Z"),
+      });
+      await expect(
+        importShepherdPatientNotes(
+          target.db,
+          practiceId,
+          scenario.doctor.id,
+          bundle,
+          new Map(),
+        ),
+      ).rejects.toThrow(/administrator/);
       expect(restored.payments[0]).toMatchObject({
         invoiceId: scenario.invoice.id,
         amount: "19.44",
