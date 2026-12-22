@@ -14,6 +14,29 @@ export const FIRST_MONTH_OFFER = "first_month";
 
 const DAY_SECONDS = 24 * 60 * 60;
 
+/**
+ * Whether a clinic's next monthly Checkout starts with the low first month.
+ * The offer is for a first subscription: a new clinic, or one whose free trial
+ * ended without one. A trial that is still running ends at the regular price.
+ * The billing page and Checkout both ask here, so they always agree.
+ */
+export function firstMonthOfferAvailable(
+  practice: {
+    billingStatus: string | null;
+    trialEndsAt: Date | string | null;
+    stripeCustomerId: string | null;
+  },
+  now: Date = new Date(),
+): boolean {
+  // Stripe only has a customer once a clinic has completed Checkout.
+  if (practice.stripeCustomerId) return false;
+  if (!practice.trialEndsAt) return practice.billingStatus === "none";
+  return (
+    practice.billingStatus === "trialing" &&
+    new Date(practice.trialEndsAt).getTime() <= now.getTime()
+  );
+}
+
 /** The parts of a Stripe subscription the offer depends on. */
 export interface OfferSubscription {
   status: string;

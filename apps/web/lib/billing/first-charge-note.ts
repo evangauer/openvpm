@@ -2,8 +2,8 @@ import { CLOUD_FIRST_MONTH_USD, type BillingCadence } from "./catalog";
 
 /** What a clinic pays today, shown beside the button that opens Checkout. */
 export function firstChargeNote(input: {
-  /** Never had a trial or a subscription, so the first-month offer applies. */
-  newClinic: boolean;
+  /** The next monthly Checkout starts with the first-month offer. */
+  firstMonthOffer: boolean;
   /** Days left in a trial that is still running; null once it has ended. */
   trialDaysLeft: number | null;
   cadence: BillingCadence;
@@ -17,7 +17,7 @@ export function firstChargeNote(input: {
   const today =
     input.cadence === "year"
       ? "Billed today and annually thereafter."
-      : input.newClinic
+      : input.firstMonthOffer
         ? `$${firstMonth.toFixed(2)} for your first month, then automatic monthly renewal.`
         : "Billed today and monthly thereafter.";
   return `${today} Taxes and usage overages are extra.`;

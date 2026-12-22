@@ -398,7 +398,7 @@ Self-hosting stays fully unlocked and free. Leave `HOSTED_BILLING_ENABLED` unset
 
 OpenVPM Cloud is the hosted service for clinics that do not want to run infrastructure. Billing starts at secure Stripe checkout and renews automatically until canceled in Plan & Billing.
 
-- $0.99 for a new clinic's first month on the monthly plan, then $99/month per active, non-deleted location, with unlimited staff (all roles included)
+- $99/month per active, non-deleted location, with unlimited staff (all roles included). A clinic's first monthly subscription starts with a $0.99 first month, also when an earlier free trial has ended
 - $790/year per active location, with unlimited staff
 - Included monthly AI allowance and, for activated texting pilots, an SMS allowance; configured overages use Stripe meters
 - Enterprise deployments are custom/contact-sales

@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
+  firstMonthOfferAvailable,
   firstMonthRenewal,
   inFirstMonthOffer,
   renewalTerms,
@@ -51,6 +52,65 @@ beforeEach(() => {
   vi.stubEnv("STRIPE_OPENVPM_PRICE_CLOUD_LOCATION_ANNUAL", "price_annual");
 });
 afterEach(() => vi.unstubAllEnvs());
+
+describe("who gets the first-month offer", () => {
+  const now = new Date("2026-12-22T18:00:00Z");
+  const available = (
+    overrides: Partial<Parameters<typeof firstMonthOfferAvailable>[0]>,
+  ) =>
+    firstMonthOfferAvailable(
+      {
+        billingStatus: "none",
+        trialEndsAt: null,
+        stripeCustomerId: null,
+        ...overrides,
+      },
+      now,
+    );
+
+  it("covers a first subscription, with or without an earlier free trial", () => {
+    expect(available({})).toBe(true);
+    for (const trialEndsAt of [
+      new Date("2026-08-01T03:59:59Z"),
+      "2026-08-01T03:59:59Z",
+      now,
+    ]) {
+      expect(available({ billingStatus: "trialing", trialEndsAt })).toBe(true);
+    }
+  });
+
+  it("waits for a running trial to end", () => {
+    expect(
+      available({
+        billingStatus: "trialing",
+        trialEndsAt: new Date(now.getTime() + 1),
+      }),
+    ).toBe(false);
+  });
+
+  it("leaves out clinics that already subscribed", () => {
+    for (const billingStatus of [
+      "none",
+      "trialing",
+      "active",
+      "past_due",
+      "unpaid",
+      "canceled",
+    ]) {
+      expect(available({ billingStatus, stripeCustomerId: "cus_1" })).toBe(false);
+      expect(
+        available({
+          billingStatus,
+          stripeCustomerId: "cus_1",
+          trialEndsAt: new Date("2026-08-01T03:59:59Z"),
+        }),
+      ).toBe(false);
+    }
+    // A plan set by hand has no Stripe customer.
+    expect(available({ billingStatus: "active" })).toBe(false);
+    expect(available({ billingStatus: null })).toBe(false);
+  });
+});
 
 describe("first-month offer", () => {
   it("states the first regular charge for every billed location", () => {

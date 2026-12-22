@@ -1635,6 +1635,9 @@ function BillingTab() {
   const firstActivation = !data.hasSubscription;
   const pendingActivation = firstActivation && !data.hasBillingAccount && !data.trialEndsAt && data.billingStatus === "none";
   const previewEnded = pendingActivation && !!data.previewEndsAt && !data.previewActive;
+  // An ended trial keeps its status until the clinic subscribes.
+  const trialEnded =
+    firstActivation && data.billingStatus === "trialing" && !data.hasFullAccess;
   const checkoutStatus = searchParams.get("checkout");
   // Only surface the sync note when something actually needs attention.
   const showSyncNote =
@@ -1691,6 +1694,8 @@ function BillingTab() {
                 >
                   {pendingActivation
                     ? "Pending checkout"
+                    : trialEnded
+                    ? "Trial ended"
                     : data.billingStatus === "trialing"
                     ? `${daysLeft} trial day${daysLeft === 1 ? "" : "s"} left`
                     : data.billingStatus.replace("_", " ")}
@@ -1699,6 +1704,8 @@ function BillingTab() {
               <h3 className="mt-2 font-heading text-2xl font-semibold tracking-tight">
                 {pendingActivation
                   ? "Start your subscription"
+                  : trialEnded
+                  ? "Turn your clinic back on"
                   : firstActivation
                   ? "Activate your account"
                   : "Your Cloud subscription"}
@@ -1708,6 +1715,8 @@ function BillingTab() {
                   ? "Your preview has ended. Subscribe to pick up where you left off. Your setup is saved."
                   : pendingActivation
                   ? "Choose a plan and complete Stripe Checkout. Everything you set up stays."
+                  : trialEnded
+                  ? "Choose a plan and complete Stripe Checkout. Everything you set up is still here."
                   : firstActivation
                   ? "Choose a billing schedule, then add your payment details in secure Stripe Checkout. Your workspace is saved."
                   : `${currentPlan?.name ?? "Cloud"} keeps your clinic workspace active with unlimited staff.`}
@@ -1758,10 +1767,9 @@ function BillingTab() {
                   </p>
                   <p className="mt-1 text-xs text-muted-foreground">
                     {firstChargeNote({
-                      newClinic: pendingActivation,
-                      // An ended trial keeps its status, but Checkout charges.
+                      firstMonthOffer: data.firstMonthOffer,
                       trialDaysLeft:
-                        data.billingStatus === "trialing" && data.hasFullAccess
+                        data.billingStatus === "trialing" && !trialEnded
                           ? daysLeft
                           : null,
                       cadence: selectedCadence,

@@ -26,6 +26,7 @@ import {
   hasHostedFullAccess,
   overageBillingConfigured,
 } from "@/lib/billing/plans";
+import { firstMonthOfferAvailable } from "@/lib/billing/first-month-offer";
 import { hasPreviewAccess, isPreviewPractice } from "@/lib/billing/preview";
 import { BILLING_CADENCES, CLOUD_BILLING_OPTIONS } from "@/lib/billing/catalog";
 import { practiceUsageSummary } from "@/lib/billing/usage";
@@ -181,6 +182,7 @@ export const subscriptionRouter = createRouter({
         enforced && isPreviewPractice(practice) ? practice.previewEndsAt : null,
       previewRemaining: allottedPreviewState(practice) ? await remainingPreviewAllotments(ctx.db, ctx.practiceId) : null,
       previewActive: enforced && hasPreviewAccess(practice),
+      firstMonthOffer: enforced && firstMonthOfferAvailable(practice),
       locationCount: counts.locationCount,
       billableSeatCount: counts.billableSeatCount,
       locationUnitPriceMonthlyUsd: CLOUD_LOCATION_UNIT_PRICE_MONTHLY_USD,
@@ -327,10 +329,11 @@ export const subscriptionRouter = createRouter({
       const counts = await countBillableLocationsAndSeats(ctx.db, ctx.practiceId);
 
       const base = appBaseUrl();
+      const now = new Date();
       const activeTrialEnd =
         practice.billingStatus === "trialing" &&
         practice.trialEndsAt &&
-        new Date(practice.trialEndsAt).getTime() > Date.now()
+        new Date(practice.trialEndsAt).getTime() > now.getTime()
           ? checkoutTrialEnd(practice.trialEndsAt)
           : null;
       // Checkout carries only the per-location licensed item so the clinic
@@ -360,8 +363,9 @@ export const subscriptionRouter = createRouter({
         ...(billingAccount === "openvpm" ? { billingAccount } : {}),
         customerEmail,
         trialEnd: activeTrialEnd,
-        firstMonthOffer: input.billingCadence === "month" &&
-          practice.billingStatus === "none" && !practice.trialEndsAt && !practice.stripeCustomerId,
+        firstMonthOffer:
+          input.billingCadence === "month" &&
+          firstMonthOfferAvailable(practice, now),
         billingCadence: input.billingCadence,
         source: "settings",
         successUrl: returnUrl("success"),
