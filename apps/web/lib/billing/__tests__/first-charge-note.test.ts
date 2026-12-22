@@ -1,37 +1,49 @@
 import { describe, expect, it } from "vitest";
-import { firstChargeNote } from "../first-charge-note";
+import { firstCharge } from "../first-charge-note";
 
-const EXTRA = "Taxes and usage overages are extra.";
+const EXTRAS = "Taxes and usage overages are extra.";
 
-describe("first charge note", () => {
+describe("first charge", () => {
   const input = {
     firstMonthOffer: false,
     trialDaysLeft: null,
     cadence: "month" as const,
     locationCount: 1,
+    monthlyUsd: 99,
+    annualUsd: 790,
   };
 
-  it("quotes the first-month offer for every location", () => {
+  it("leads with the first-month offer and says what follows", () => {
     const offered = { ...input, firstMonthOffer: true };
-    expect(firstChargeNote(offered)).toBe(
-      `$0.99 for your first month, then automatic monthly renewal. ${EXTRA}`,
-    );
-    expect(firstChargeNote({ ...offered, locationCount: 3 })).toContain("$2.97 for");
-    expect(firstChargeNote({ ...offered, cadence: "year" })).toBe(
-      `Billed today and annually thereafter. ${EXTRA}`,
-    );
+    expect(firstCharge(offered)).toEqual({
+      amount: "$0.99 for your first month",
+      note: `Then $99 a month, renewed automatically until you cancel. ${EXTRAS}`,
+    });
+    expect(
+      firstCharge({ ...offered, locationCount: 3, monthlyUsd: 297 }),
+    ).toEqual({
+      amount: "$2.97 for your first month",
+      note: `Then $297 a month, renewed automatically until you cancel. ${EXTRAS}`,
+    });
+    // The offer is a monthly price.
+    expect(firstCharge({ ...offered, cadence: "year" })).toEqual({
+      amount: "$790 billed once per year",
+      note: `Billed today and annually thereafter. ${EXTRAS}`,
+    });
   });
 
   it("promises no charge today only while a trial is running", () => {
-    expect(firstChargeNote({ ...input, trialDaysLeft: 1 })).toBe(
-      "No charge today. 1 trial day remaining.",
-    );
+    expect(firstCharge({ ...input, trialDaysLeft: 1 })).toEqual({
+      amount: "$99 billed monthly",
+      note: "No charge today. 1 trial day remaining.",
+    });
     // The last day of a running trial, then a clinic without one.
-    expect(firstChargeNote({ ...input, trialDaysLeft: 0 })).toBe(
+    expect(firstCharge({ ...input, trialDaysLeft: 0 }).note).toBe(
       "No charge today. 0 trial days remaining.",
     );
-    expect(firstChargeNote(input)).toBe(
-      `Billed today and monthly thereafter. ${EXTRA}`,
-    );
+    expect(firstCharge(input)).toEqual({
+      amount: "$99 billed monthly",
+      note: `Billed today and monthly thereafter. ${EXTRAS}`,
+    });
   });
 });
