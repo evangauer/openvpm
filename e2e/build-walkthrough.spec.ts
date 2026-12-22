@@ -18,13 +18,25 @@ test.describe("Hosted build walkthrough regressions", () => {
     });
   });
 
+  test("shows a paid first month and the recurring rate before checkout", async ({ page }) => {
+    await page.goto("/start");
+    await expect(page.getByRole("radio", { name: /monthly/i })).toHaveAttribute("aria-checked", "true");
+    const schedule = page.locator("form dl");
+    await expect(schedule).toContainText("$0.99");
+    await expect(schedule).toContainText("$99/month");
+    await expect(schedule).not.toContainText("free trial");
+    await page.getByRole("radio", { name: /annual/i }).click();
+    await expect(schedule).toContainText("$790/year");
+    await expect(schedule).not.toContainText("$0.99");
+  });
+
   test("keeps annual billing when navigating back and reloading", async ({ page }) => {
     await page.goto("/start");
     const annual = page.getByRole("radio", { name: /annual/i });
     await annual.click();
     await expect(annual).toHaveAttribute("aria-checked", "true");
     await page.getByRole("button", { name: "Back", exact: true }).click();
-    await page.getByRole("button", { name: "Start my free trial", exact: true }).click();
+    await page.getByRole("button", { name: "Choose my plan", exact: true }).click();
     await expect(annual).toHaveAttribute("aria-checked", "true");
     await page.reload();
     await expect(annual).toHaveAttribute("aria-checked", "true");

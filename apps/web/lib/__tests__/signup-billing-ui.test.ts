@@ -19,17 +19,17 @@ describe("signup billing copy", () => {
   );
   const readmeSource = readFileSync("../../README.md", "utf8");
 
-  it("discloses card-required trial terms and distinguishes pending billing in email", () => {
+  it("discloses first-month terms and distinguishes pending billing in email", () => {
     const pageSource = readFileSync("app/(auth)/register/page.tsx", "utf8");
     expect(pageSource).toContain("hostedBilling && !noCardTrialEnabled()");
     expect(registerSource).toContain("Continue to secure checkout");
-    expect(registerSource).toContain("Card required. No charge today.");
+    expect(registerSource).toContain("$0.99 for your first month, then $99/month per location.");
     expect(registerSource).toContain("Billing starts automatically.");
     expect(registerSource).toContain("Cancel in Settings");
     expect(welcomeEmailSource).toContain("billingRequired");
     expect(welcomeEmailSource).toContain("Complete secure Stripe checkout");
     expect(welcomeEmailSource).not.toContain("no credit card");
-    expect(readmeSource).toContain("starts after secure Stripe checkout");
+    expect(readmeSource).toContain("starts at secure Stripe checkout");
     expect(activationChecklistSource).toContain("Confirm billing is connected");
   });
 

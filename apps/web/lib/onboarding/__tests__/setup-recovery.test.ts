@@ -11,6 +11,7 @@ const TRIAL_END = new Date("2026-08-20T16:00:00Z");
 
 const trial = {
   billingStatus: "trialing",
+  createdAt: "2026-08-01T12:00:00Z",
   trialEndsAt: TRIAL_END,
   previewEndsAt: null,
   stripeSubscriptionId: null,
@@ -160,10 +161,33 @@ describe("setup recovery policy", () => {
       { previewEndsAt: null },
       { trialEndsAt: TRIAL_END },
       { stripeSubscriptionId: "sub_example" },
-      { billingStatus: "active" },
       { billingStatus: "trialing", trialEndsAt: "2026-08-13T16:00:00Z" },
     ]) {
       expect(setupRecoveryAttempt({ ...input, ...change })).toBeNull();
+    }
+  });
+
+  it("reminds a clinic that paid at signup during its first month only", () => {
+    const paid = {
+      ...trial,
+      billingStatus: "active",
+      createdAt: "2026-07-13T16:00:00Z",
+      trialEndsAt: null,
+      stripeSubscriptionId: "sub_example",
+      state: setupRecoveryState({}, "2026-07-13T16:00:00Z"),
+      now: NOW,
+      existingEmailCount: 0,
+      lastEmailAt: null,
+    };
+    expect(setupRecoveryAttempt(paid)).toBe(1);
+    for (const change of [
+      { createdAt: "2026-07-12T16:00:00Z" },
+      { activated: true },
+      { billingStatus: "past_due" },
+      { billingStatus: "canceled" },
+      { existingEmailCount: 2, lastEmailAt: "2026-08-01T12:00:00Z" },
+    ]) {
+      expect(setupRecoveryAttempt({ ...paid, ...change })).toBeNull();
     }
   });
 

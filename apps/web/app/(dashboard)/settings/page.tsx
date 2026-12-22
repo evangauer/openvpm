@@ -74,7 +74,7 @@ import { useCurrencyFormatter } from "@/lib/locale/useCurrency";
 import { formatDateInputForTimeZone } from "@/lib/date-input";
 import { isSafeCheckoutRedirectUrl } from "@/lib/checkout-redirect";
 import { checkoutReturnFrom, withCheckoutReturn } from "@/lib/checkout-return";
-import { TRIAL_DAYS } from "@/lib/billing/plans";
+import { firstChargeNote } from "@/lib/billing/first-charge-note";
 import { trialCalendarDaysLeft } from "@/lib/billing/trial-days";
 import { CloudBillingCadencePicker } from "@/components/billing/cloud-billing-cadence-picker";
 import { UsageCard } from "@/components/billing/usage-card";
@@ -1124,6 +1124,9 @@ function LocationsTab() {
     phone: "",
     isPrimary: false,
   });
+  const { data: billing } = trpc.subscription.get.useQuery(undefined, {
+    enabled: showAdd,
+  });
   const [editingId, setEditingId] = useState<string | null>(null);
   const [editForm, setEditForm] = useState<LocationForm>({
     name: "",
@@ -1253,6 +1256,12 @@ function LocationsTab() {
             />
             Make this the primary location
           </label>
+          {billing?.billingEnforced && billing.hasSubscription ? (
+            <p className="mt-3 text-sm text-muted-foreground">
+              Your plan is billed per location, so a new location adds to your
+              next bill.
+            </p>
+          ) : null}
           <div className="mt-4 flex gap-2">
             <Button
               size="sm"
@@ -1624,8 +1633,8 @@ function BillingTab() {
     .filter((option) => option.purchasable)
     .map((option) => option.cadence);
   const firstActivation = !data.hasSubscription;
-  const pendingTrial = firstActivation && !data.trialEndsAt && data.billingStatus === "none";
-  const previewEnded = pendingTrial && !!data.previewEndsAt && !data.previewActive;
+  const pendingActivation = firstActivation && !data.hasBillingAccount && !data.trialEndsAt && data.billingStatus === "none";
+  const previewEnded = pendingActivation && !!data.previewEndsAt && !data.previewActive;
   const checkoutStatus = searchParams.get("checkout");
   // Only surface the sync note when something actually needs attention.
   const showSyncNote =
@@ -1635,11 +1644,11 @@ function BillingTab() {
 
   return (
     <div className="min-w-0 w-full max-w-full space-y-6">
-      {checkoutStatus === "cancelled" && checkoutReturn?.from === "signup" && pendingTrial ? (
+      {checkoutStatus === "cancelled" && checkoutReturn?.from === "signup" && pendingActivation ? (
         <div className="rounded-lg border border-primary/20 bg-primary/5 p-4 text-sm">
           <p className="font-medium">Your clinic is saved</p>
           <p className="mt-1 text-muted-foreground">
-            {`Checkout was canceled and nothing was charged. Start your ${TRIAL_DAYS}-day free trial below whenever you're ready, and your clinic opens with everything you set up.`}
+            {`Checkout was canceled and nothing was charged. Subscribe below whenever you're ready, and your clinic opens with everything you set up.`}
           </p>
         </div>
       ) : checkoutStatus === "cancelled" ? (
@@ -1660,7 +1669,7 @@ function BillingTab() {
             {data.hasFullAccess
               ? "Your subscription is confirmed."
               : checkoutReturn?.from === "signup"
-                ? "OpenVPM is confirming your trial with Stripe. Your clinic opens as soon as it's confirmed, usually within a few seconds. If it takes longer, refresh this page."
+                ? "OpenVPM is confirming your subscription with Stripe. Your clinic opens as soon as it's confirmed, usually within a few seconds. If it takes longer, refresh this page."
                 : "OpenVPM is confirming the subscription now."}
           </p>
         </div>
@@ -1680,31 +1689,27 @@ function BillingTab() {
                 <Badge
                   variant={data.billingStatus === "active" ? "success" : "info"}
                 >
-                  {pendingTrial
-                    ? "Trial not started"
+                  {pendingActivation
+                    ? "Pending checkout"
                     : data.billingStatus === "trialing"
                     ? `${daysLeft} trial day${daysLeft === 1 ? "" : "s"} left`
                     : data.billingStatus.replace("_", " ")}
                 </Badge>
               </div>
               <h3 className="mt-2 font-heading text-2xl font-semibold tracking-tight">
-                {pendingTrial
-                  ? "Start your free trial"
+                {pendingActivation
+                  ? "Start your subscription"
                   : firstActivation
                   ? "Activate your account"
                   : "Your Cloud subscription"}
               </h3>
               <p className="mt-2 max-w-xl text-sm leading-6 text-muted-foreground">
-                {pendingTrial && data.previewActive && data.previewRemaining
-                  ? "Your preview includes the allowances below. Start your free trial to keep working. No charge today. Everything you set up stays."
-                  : pendingTrial && data.previewActive
-                  ? `Your setup is saved. Add your card securely in Stripe Checkout to start your ${TRIAL_DAYS}-day trial and unlock email, texting, and AI. No charge today.`
-                  : previewEnded
-                  ? `Your preview has ended and everything you set up is saved. Add your card securely in Stripe Checkout to start your ${TRIAL_DAYS}-day trial and pick up where you left off. No charge today.`
-                  : pendingTrial
-                  ? `Add your card securely in Stripe Checkout to start your ${TRIAL_DAYS}-day trial. No charge today.`
+                {previewEnded
+                  ? "Your preview has ended. Subscribe to pick up where you left off. Your setup is saved."
+                  : pendingActivation
+                  ? "Choose a plan and complete Stripe Checkout. Everything you set up stays."
                   : firstActivation
-                  ? "Choose a billing schedule, then add your payment details in secure Stripe Checkout. Your workspace and trial stay exactly as they are."
+                  ? "Choose a billing schedule, then add your payment details in secure Stripe Checkout. Your workspace is saved."
                   : `${currentPlan?.name ?? "Cloud"} keeps your clinic workspace active with unlimited staff.`}
               </p>
             </div>
@@ -1752,11 +1757,16 @@ function BillingTab() {
                       : `$${data.estimatedMonthlyBase} billed monthly`}
                   </p>
                   <p className="mt-1 text-xs text-muted-foreground">
-                    {pendingTrial
-                      ? `Free for ${TRIAL_DAYS} days, then automatic billing at the selected price plus applicable taxes and usage overages. Cancel before the trial ends to avoid a subscription charge.`
-                      : data.billingStatus === "trialing"
-                      ? `No charge today. ${daysLeft} trial day${daysLeft === 1 ? "" : "s"} remaining.`
-                      : "Stripe securely collects and stores your payment method."}
+                    {firstChargeNote({
+                      newClinic: pendingActivation,
+                      // An ended trial keeps its status, but Checkout charges.
+                      trialDaysLeft:
+                        data.billingStatus === "trialing" && data.hasFullAccess
+                          ? daysLeft
+                          : null,
+                      cadence: selectedCadence,
+                      locationCount: data.locationCount,
+                    })}
                   </p>
                 </div>
                 {data.previewRemaining ? <StartFreeTrial cadence={selectedCadence} disabled={!availableCadences.includes(selectedCadence)} /> : <Button
@@ -1785,12 +1795,10 @@ function BillingTab() {
             <div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
               <div>
                 <p className="text-sm font-medium">
-                  {data.currentBillingCadence === "year"
-                    ? `$${data.estimatedAnnualBase} per year`
-                    : `$${data.estimatedMonthlyBase} per month`}
+                  {data.currentBillingCadence === "year" ? "Annual billing" : "Cloud billing"}
                 </p>
                 <p className="mt-1 text-xs text-muted-foreground">
-                  Update payment details, invoices, or cancellation securely in
+                  View your current rate and invoices, update payment details, or cancel in
                   Stripe.
                 </p>
               </div>

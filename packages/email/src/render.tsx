@@ -48,6 +48,11 @@ import {
   type FirstClinicWinEmailProps,
 } from "./templates/FirstClinicWinEmail";
 import {
+  FirstMonthRenewalEmail,
+  firstMonthRenewalSubject,
+  type FirstMonthRenewalEmailProps,
+} from "./templates/FirstMonthRenewalEmail";
+import {
   CheckoutRecoveryEmail,
   checkoutRecoverySubject,
   type CheckoutRecoveryEmailProps,
@@ -98,8 +103,17 @@ export async function renderPaymentReceiptEmail(
   p: PaymentReceiptEmailProps,
 ): Promise<RenderedEmail> {
   return {
-    subject: `Your OpenVPM receipt — ${p.amount}`,
+    subject: `Your OpenVPM receipt for ${p.amount}`,
     html: await render(<PaymentReceiptEmail {...p} />),
+  };
+}
+
+export async function renderFirstMonthRenewalEmail(
+  p: FirstMonthRenewalEmailProps,
+): Promise<RenderedEmail> {
+  return {
+    subject: firstMonthRenewalSubject(p),
+    html: await render(<FirstMonthRenewalEmail {...p} />),
   };
 }
 

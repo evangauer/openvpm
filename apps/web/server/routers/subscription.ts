@@ -22,7 +22,6 @@ import {
   CLOUD_LOCATION_UNIT_PRICE_ANNUAL_USD,
   CLOUD_LOCATION_UNIT_PRICE_MONTHLY_USD,
   CLOUD_SEAT_UNIT_PRICE_MONTHLY_USD,
-  TRIAL_DAYS,
   USAGE_UNIT_ORDER,
   hasHostedFullAccess,
   overageBillingConfigured,
@@ -37,7 +36,12 @@ import {
   type BillingSyncState,
 } from "@/lib/billing/subscription-sync";
 import { appBaseUrl } from "@/lib/app-url";
-import { subscriptionBillingAccount, type SubscriptionBillingAccount } from "@/lib/billing/stripe-accounts";
+import {
+  checkoutBillingAccount,
+  newSubscriptionBillingAccount,
+  subscriptionBillingAccount,
+  type SubscriptionBillingAccount,
+} from "@/lib/billing/stripe-accounts";
 import { billingContactEmail } from "@/lib/billing/contact";
 import { RECOVERY_HOLD_BLOCK_MESSAGE } from "@/lib/recovery-hold";
 
@@ -45,6 +49,23 @@ const adminProcedure = protectedProcedure.use(requireRole("admin"));
 
 function activePracticeWhere(practiceId: string) {
   return and(eq(practices.id, practiceId), isNull(practices.deletedAt));
+}
+
+const HOUR_MS = 60 * 60 * 1000;
+
+/**
+ * Checkout refuses a trial end less than 48 hours away. Late in a trial, give
+ * the clinic those hours instead of an error. Rounding up to the hour leaves
+ * time to open Checkout and keeps two clicks identical.
+ */
+function checkoutTrialEnd(trialEndsAt: Date | string): Date {
+  const earliest = Date.now() + 48 * HOUR_MS + 5 * 60 * 1000;
+  return new Date(
+    Math.max(
+      new Date(trialEndsAt).getTime(),
+      Math.ceil(earliest / HOUR_MS) * HOUR_MS,
+    ),
+  );
 }
 
 function practiceNotFound(): TRPCError {
@@ -128,7 +149,7 @@ export const subscriptionRouter = createRouter({
       throw practiceNotFound();
     }
 
-    const billingAccount = subscriptionBillingAccount(practice.stripeBillingAccount);
+    const billingAccount = checkoutBillingAccount(practice);
     const enforced = billingEnforced();
     let counts = await countBillableLocationsAndSeats(ctx.db, ctx.practiceId);
     let billingSync: BillingSyncState | null = await readBillingSyncState(
@@ -241,10 +262,29 @@ export const subscriptionRouter = createRouter({
     )
     .mutation(async ({ ctx, input }) => {
       const plan = PLANS[input.tier];
+      // A clinic that has never been billed joins the account for new clinics.
+      // That account's webhook only accepts clinics saved with it, so save it
+      // before Checkout opens. This runs ahead of the shared lock below, or two
+      // clicks at once would each hold that lock and wait on the other.
+      const newAccount = newSubscriptionBillingAccount();
+      if (newAccount !== "legacy") {
+        await ctx.db
+          .update(practices)
+          .set({ stripeBillingAccount: newAccount })
+          .where(
+            and(
+              activePracticeWhere(ctx.practiceId),
+              isNull(practices.stripeBillingAccount),
+              isNull(practices.stripeCustomerId),
+              isNull(practices.stripeSubscriptionId),
+              eq(practices.recoveryHold, false),
+            ),
+          );
+      }
       const [practice] = await ctx.db
         .select({
           stripeCustomerId: practices.stripeCustomerId,
-        stripeBillingAccount: practices.stripeBillingAccount,
+          stripeBillingAccount: practices.stripeBillingAccount,
           stripeSubscriptionId: practices.stripeSubscriptionId,
           email: practices.email,
           billingStatus: practices.billingStatus,
@@ -291,7 +331,7 @@ export const subscriptionRouter = createRouter({
         practice.billingStatus === "trialing" &&
         practice.trialEndsAt &&
         new Date(practice.trialEndsAt).getTime() > Date.now()
-          ? practice.trialEndsAt
+          ? checkoutTrialEnd(practice.trialEndsAt)
           : null;
       // Checkout carries only the per-location licensed item so the clinic
       // sees one clean product. The metered overage items (AI + SMS) are
@@ -320,7 +360,8 @@ export const subscriptionRouter = createRouter({
         ...(billingAccount === "openvpm" ? { billingAccount } : {}),
         customerEmail,
         trialEnd: activeTrialEnd,
-        trialPeriodDays: activeTrialEnd || practice.trialEndsAt ? undefined : TRIAL_DAYS,
+        firstMonthOffer: input.billingCadence === "month" &&
+          practice.billingStatus === "none" && !practice.trialEndsAt && !practice.stripeCustomerId,
         billingCadence: input.billingCadence,
         source: "settings",
         successUrl: returnUrl("success"),

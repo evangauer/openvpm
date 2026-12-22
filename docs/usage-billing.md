@@ -13,7 +13,8 @@ The numbers below live in one place in code: `CLOUD_USAGE_PRICING` in
 
 ## What a location includes
 
-Cloud is $79 per location per month, or $790 per location per year.
+New monthly Cloud subscriptions cost $0.99 per location for the first month and $99 per location per month thereafter, or $790 per location per year.
+A location added during that first month is billed from the first renewal.
 
 | Unit | Included per location, per usage period | Overage | Trial |
 | --- | --- | --- | --- |

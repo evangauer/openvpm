@@ -9,6 +9,7 @@ import { reportCronHeartbeat } from "@/lib/cron-heartbeat";
 import { sendSetupRecoveryEmail } from "@/lib/email";
 import { sendOptionalPlatformEmail } from "@/lib/email-lifecycle";
 import {
+  SETUP_RECOVERY_PAID_DAYS,
   setupRecoveryAttempt,
   setupRecoveryCopy,
   setupRecoveryDedupeKey,
@@ -90,6 +91,8 @@ async function setupRecoveryCandidates(
         ${claim ? sql`and p.id = ${claim.practiceId}::uuid` : sql``}
         and (
           (p.billing_status = 'trialing' and p.trial_ends_at > now() + interval '48 hours')
+          or (p.billing_status = 'active'
+              and p.created_at > now() - ${SETUP_RECOVERY_PAID_DAYS} * interval '1 day')
           or (p.billing_status = 'none' and p.preview_ends_at > now()
               and p.trial_ends_at is null and p.stripe_subscription_id is null)
         )

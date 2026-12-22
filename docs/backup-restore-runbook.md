@@ -219,7 +219,11 @@ a complete recovery source for that incident.
    - Staff accounts exist but need password resets.
    - Webhooks are disabled with placeholder secrets; re-enable after rotating.
    - API keys are disabled; issue new ones.
-   - Reconnect payment processing (Stripe state is not replayed).
+   - Reconnect payment processing (Stripe state is not replayed). If the clinic
+     pays for OpenVPM Cloud, put back its Stripe customer, subscription, and
+     billing account on the practice row before releasing the hold. Without them
+     it looks like a new clinic, and Checkout would start a second subscription
+     while the first keeps charging.
    - Re-provision/reconcile texting before enabling it. SMS send, outcome, and
      delivery ledgers are visible in the source export for audit but are not
      replayed by clinic restore. Durable provider-event inbox rows are global

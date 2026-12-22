@@ -475,6 +475,11 @@ describe("Stripe subscription webhook", () => {
     expect(
       mocks.projectStripeConversionMilestonesForEvent,
     ).toHaveBeenCalledWith(mocks.db, "evt_invoice_paid");
+    // Someone paid and has nothing to show for it, so a person has to look.
+    expect(mocks.alertOps).toHaveBeenCalledExactlyOnceWith(
+      "Subscription payment matches no clinic",
+      `invoice=in_paid subscription=${SUBSCRIPTION_ID} practice=${PRACTICE_ID} account=legacy`,
+    );
   });
 
   it("keeps successful billing committed when milestone projection needs repair", async () => {
@@ -657,6 +662,114 @@ describe("Stripe subscription webhook", () => {
       periodLabel: "June 30, 2026 – July 31, 2026",
       invoiceUrl: "https://billing.stripe.test/in_paid",
       idempotencyKey: "lc:receipt:in_paid",
+    });
+  });
+
+  describe("receipt dates and next charge", () => {
+    const seconds = (iso: string) => Date.parse(iso) / 1000;
+    const started = seconds("2026-12-21T18:00:00Z");
+    const renews = seconds("2027-01-21T18:00:00Z");
+
+    /** Two locations on the monthly plan, `periodStart` into the subscription. */
+    function monthlySubscription(periodStart: number, periodEnd: number) {
+      return {
+        ...stripeSubscription("active", {
+          practiceId: PRACTICE_ID,
+          offer: "first_month",
+        }),
+        start_date: started,
+        cancel_at: null,
+        cancel_at_period_end: false,
+        items: {
+          data: [
+            {
+              id: "si_location",
+              quantity: 2,
+              current_period_start: periodStart,
+              current_period_end: periodEnd,
+              price: { id: PRICE_ID, unit_amount: 9900, currency: "usd" },
+            },
+          ],
+        },
+      };
+    }
+
+    function line(
+      price: string,
+      start: number,
+      end: number,
+      proration = false,
+    ) {
+      return {
+        period: { start, end },
+        pricing: { type: "price_details", price_details: { price } },
+        parent: { subscription_item_details: { proration } },
+      };
+    }
+
+    async function receiptFor(
+      subscription: ReturnType<typeof monthlySubscription>,
+      lines: ReturnType<typeof line>[],
+    ) {
+      process.env.STRIPE_PRICE_CLOUD_LOCATION = PRICE_ID;
+      const event = invoicePaymentSucceededEvent(SUBSCRIPTION_ID);
+      Object.assign(event.data.object, { lines: { data: lines } });
+      mocks.constructSubscriptionWebhookEvent.mockResolvedValue(event);
+      mocks.retrieveSubscription.mockResolvedValueOnce(subscription);
+      mocks.updateReturns.push([{ id: PRACTICE_ID }]);
+      mocks.selectResults.push([
+        {
+          id: PRACTICE_ID,
+          email: "owner@example.com",
+          name: "Westside Vet",
+          timezone: "America/New_York",
+        },
+      ]);
+      invokeLifecycleSendOnce();
+      expect((await POST(stripeRequest())).status).toBe(200);
+      expect(mocks.sendPaymentReceiptEmail).toHaveBeenCalledOnce();
+      const [receipt] = mocks.sendPaymentReceiptEmail.mock
+        .calls[0] as unknown as [Record<string, unknown>];
+      return receipt;
+    }
+
+    it("tells a clinic in its first month what comes next", async () => {
+      const receipt = await receiptFor(monthlySubscription(started, renews), [
+        line("price_ai_overage", started, started),
+        line(PRICE_ID, started, renews),
+      ]);
+      expect(receipt).toMatchObject({
+        // The invoice's own period is a different month.
+        periodLabel: "December 21, 2026 – January 21, 2027",
+        nextCharge: {
+          amount: "$198.00",
+          date: "January 21, 2027",
+          breakdown: "2 locations × $99.00 a month",
+        },
+      });
+    });
+
+    it("leaves the next charge off once the regular price has started", async () => {
+      const secondEnd = seconds("2027-02-21T18:00:00Z");
+      const receipt = await receiptFor(monthlySubscription(renews, secondEnd), [
+        // A mid-month change bills its own dates ahead of the plan.
+        line(PRICE_ID, seconds("2027-01-10T18:00:00Z"), renews, true),
+        line(PRICE_ID, renews, secondEnd),
+      ]);
+      expect(receipt).toMatchObject({
+        periodLabel: "January 21, 2027 – February 21, 2027",
+      });
+      expect(receipt).not.toHaveProperty("nextCharge");
+    });
+
+    it("uses the dates of the extra usage when that is all an invoice has", async () => {
+      const receipt = await receiptFor(
+        monthlySubscription(renews, seconds("2027-02-21T18:00:00Z")),
+        [line("price_ai_overage", started, renews)],
+      );
+      expect(receipt).toMatchObject({
+        periodLabel: "December 21, 2026 – January 21, 2027",
+      });
     });
   });
 

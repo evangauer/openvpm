@@ -8,6 +8,7 @@ import { cronAuthError } from "@/lib/cron-auth";
 import { reportCronHeartbeat } from "@/lib/cron-heartbeat";
 import { sendDemoFollowupEmail } from "@/lib/email";
 import {
+  DEMO_FOLLOWUP_MAX_AGE_HOURS,
   DEMO_FOLLOWUP_MAX_EMAILS,
   DEMO_FOLLOWUP_SEQUENCE,
   demoFollowupConfig,
@@ -62,7 +63,13 @@ function openDemoLead(rolloutAt: Date): SQL {
 
 async function demoFollowupCandidates(
   rolloutAt: Date,
+  now: Date,
 ): Promise<CandidateRow[]> {
+  // Leads past the window never get another email. Leave them out here, or
+  // they fill the oldest-first batch and newer leads are never reached.
+  const oldestFirstSeenAt = new Date(
+    now.getTime() - DEMO_FOLLOWUP_MAX_AGE_HOURS * 60 * 60 * 1000,
+  );
   const result = await withSystem(db, (tx) =>
     tx.execute(sql`
       select
@@ -100,6 +107,7 @@ async function demoFollowupCandidates(
       ) history on true
       where ${openDemoLead(rolloutAt)}
         and l.first_seen_at <= now() - interval '3 hours'
+        and l.first_seen_at >= ${oldestFirstSeenAt.toISOString()}::timestamptz
         and coalesce(history.email_count, 0) < ${DEMO_FOLLOWUP_MAX_EMAILS}
       order by l.first_seen_at, l.id
       limit ${DEMO_FOLLOWUP_RUN_LIMIT}
@@ -150,7 +158,7 @@ export async function GET(request: Request) {
 
   try {
     const now = new Date();
-    const candidates = await demoFollowupCandidates(config.rolloutAt);
+    const candidates = await demoFollowupCandidates(config.rolloutAt, now);
     let eligible = 0;
     let sent = 0;
     let deduped = 0;

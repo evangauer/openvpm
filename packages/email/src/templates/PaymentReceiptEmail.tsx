@@ -1,17 +1,25 @@
 import * as React from "react";
-import { Section, Row, Column } from "@react-email/components";
+import { Section, Row, Column, Link } from "@react-email/components";
 import { EmailLayout } from "../components/EmailLayout";
 import { Button } from "../components/Button";
 import { InfoCard } from "../components/InfoCard";
 import { Heading, Paragraph, Label, Stat } from "../components/Typography";
+import { theme } from "../theme";
 import type { Brand } from "../brand";
 
 export interface PaymentReceiptEmailProps {
   brand: Brand;
   practiceName: string;
-  amount: string; // e.g. "$79.00"
-  periodLabel: string; // e.g. "Jun 10 – Jul 10, 2026"
+  amount: string; // e.g. "$99.00"
+  periodLabel: string; // e.g. "June 10, 2026 – July 10, 2026"
   invoiceUrl?: string;
+  billingUrl: string;
+  /** The first charge at the regular price, on a first-month receipt. */
+  nextCharge?: {
+    amount: string; // e.g. "$198.00"
+    date: string; // e.g. "July 10, 2026"
+    breakdown: string; // e.g. "2 locations × $99.00 a month"
+  };
 }
 
 export function PaymentReceiptEmail({
@@ -20,15 +28,21 @@ export function PaymentReceiptEmail({
   amount,
   periodLabel,
   invoiceUrl,
+  billingUrl,
+  nextCharge,
 }: PaymentReceiptEmailProps) {
   return (
     <EmailLayout
       brand={brand}
-      preview={`Your OpenVPM receipt — ${amount}`}
+      preview={
+        nextCharge
+          ? `Your OpenVPM receipt for ${amount}. Next charge: ${nextCharge.amount} on ${nextCharge.date}.`
+          : `Your OpenVPM receipt for ${amount}`
+      }
     >
       <Heading>Payment received</Heading>
       <Paragraph>
-        Thanks, {practiceName}. We&apos;ve received your payment — here are the
+        Thanks, {practiceName}. We&apos;ve received your payment. Here are the
         details for your records.
       </Paragraph>
 
@@ -45,6 +59,20 @@ export function PaymentReceiptEmail({
         </Row>
       </InfoCard>
 
+      {nextCharge ? (
+        <InfoCard tone="brand">
+          <Label>Next charge</Label>
+          <Stat>
+            {nextCharge.amount} on {nextCharge.date}
+          </Stat>
+          <Paragraph muted>
+            {nextCharge.breakdown}, plus any tax and extra usage. Your plan
+            renews every month at this price until you cancel. We&apos;ll email
+            you before this charge.
+          </Paragraph>
+        </InfoCard>
+      ) : null}
+
       {invoiceUrl ? (
         <Section style={{ margin: "8px 0" }}>
           <Button href={invoiceUrl}>View invoice</Button>
@@ -52,8 +80,12 @@ export function PaymentReceiptEmail({
       ) : null}
 
       <Paragraph muted>
-        You can review every invoice and update your payment method anytime in
-        billing settings. Questions? Just reply to this email.
+        To see every invoice, update your payment method, or cancel your plan,
+        open{" "}
+        <Link href={billingUrl} style={{ color: theme.brandDark }}>
+          Plan &amp; Billing
+        </Link>{" "}
+        and choose Manage billing. Questions? Just reply to this email.
       </Paragraph>
     </EmailLayout>
   );
