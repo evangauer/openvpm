@@ -65,6 +65,9 @@ jobs:
       # local databases. All clinical/billing actions use openpims_app and the
       # real protected routers. Restore starts with a second empty database.
       - run: pnpm --filter @openpims/web exec vitest run server/__tests__/${{ matrix.test }}.integration.test.ts
+      - name: Verify scheduled backup history
+        if: matrix.test == 'disposable-restore'
+        run: pnpm --filter @openpims/web exec vitest run server/__tests__/scheduled-backup.integration.test.ts
       - name: Verify offline clinical reconciliation
         if: matrix.test == 'golden-clinic'
         env:
