@@ -56,6 +56,8 @@ export async function POST(request: Request) {
         send: () => sendNewsletterEmail({ to: parsed.data.email, step: 0, token,
           interest: lead.subscription.interest, anonymousId: parsed.data.anonymousId ?? null, idempotencyKey: dedupeKey }),
       });
+      // This says nothing about who subscribes: nobody can get mail there.
+      if (result.refused) return newsletterJson(request, { error: "That address can't receive email. Check it and try again." }, 400);
       if (!result.sent && !result.deduped && !result.suppressed) return newsletterJson(request, { error: "We couldn't send the confirmation. Please try again later." }, 503);
     }
     // Same response for existing, paused, deleted, suppressed, and new leads.

@@ -103,10 +103,30 @@ export interface EmailProviderEvidence {
     | "idempotency_conflict";
   /** HTTP status of a provider error answer, when there was one. */
   providerStatus?: number;
+  /** The provider will not send to this address, so a retry cannot help. */
+  recipientRefused?: true;
 }
 
 function emailSendTimeoutMessage(): string {
   return `Email send timed out after ${EMAIL_SEND_TIMEOUT_MS}ms`;
+}
+
+/**
+ * Whether the provider refused the recipient address itself, such as a
+ * made-up example.com address. Resend names the field only in the message.
+ * Match exactly that, because its answers about our own sender or domain
+ * setup use the same error name and must stay loud and retryable.
+ */
+function isRecipientRefusal(error: {
+  name?: string;
+  message?: string;
+  statusCode?: number | null;
+}): boolean {
+  return (
+    error.name === "validation_error" &&
+    (error.statusCode === 400 || error.statusCode === 422) &&
+    /^invalid `to` field\b/i.test(error.message?.trim() ?? "")
+  );
 }
 
 // ---------------------------------------------------------------------------
@@ -305,6 +325,7 @@ async function dispatchEmail(
             : noDefiniteAnswer
               ? "provider_unavailable"
               : "provider_rejected",
+        ...(isRecipientRefusal(error) ? { recipientRefused: true } : {}),
       };
     }
 
@@ -356,14 +377,23 @@ export function verificationEmailProvider(): EmailProvider {
   return billingEnforced() ? "resend" : "console";
 }
 
+export type SendOutcome = {
+  success: boolean;
+  id?: string;
+  error?: string;
+  /** Set when the provider refused the address itself. See above. */
+  recipientRefused?: true;
+};
+
 export async function sendEmail(
   options: EmailDispatchOptions,
-): Promise<{ success: boolean; id?: string; error?: string }> {
-  const { success, id, error } = await dispatchEmail(options);
+): Promise<SendOutcome> {
+  const { success, id, error, recipientRefused } = await dispatchEmail(options);
   return {
     success,
     ...(id ? { id } : {}),
     ...(error ? { error } : {}),
+    ...(recipientRefused ? { recipientRefused } : {}),
   };
 }
 
@@ -919,7 +949,7 @@ export async function sendDemoFollowupEmail(data: {
   topTool: string | null;
   anonymousId: string | null;
   idempotencyKey: string;
-}): Promise<{ success: boolean; id?: string; error?: string }> {
+}): Promise<SendOutcome> {
   const brand = openvpmBrand();
   const recipientHash = emailPreferenceRecipientHash(data.to);
   const preferenceLinks = recipientHash
@@ -1121,8 +1151,6 @@ export async function sendPaymentFailedEmail(data: {
 // ---------------------------------------------------------------------------
 // Customer lifecycle: team invite, trial win-back, adoption, NPS
 // ---------------------------------------------------------------------------
-
-type SendOutcome = { success: boolean; id?: string; error?: string };
 
 function recipientPreferenceLinks(to: string) {
   const recipientHash = emailPreferenceRecipientHash(to);

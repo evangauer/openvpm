@@ -412,6 +412,63 @@ describe("sendEmail", () => {
     });
   });
 
+  it.each([
+    {
+      name: "refuses the recipient address",
+      error: {
+        message:
+          "Invalid `to` field. Please use our testing email address instead of domains like `example.com`.",
+        statusCode: 422,
+      },
+      refused: true,
+    },
+    {
+      name: "refuses our sender address",
+      error: { message: "Invalid `from` field.", statusCode: 422 },
+      refused: false,
+    },
+    {
+      name: "limits an unverified account to its own address",
+      error: {
+        message:
+          "You can only send testing emails to your own email address (owner@example.com).",
+        statusCode: 403,
+      },
+      refused: false,
+    },
+    {
+      name: "fails while naming the recipient",
+      error: { message: "Invalid `to` field.", statusCode: 500 },
+      refused: false,
+    },
+  ])(
+    "reports a refused recipient only when the provider $name",
+    async ({ error, refused }) => {
+      vi.stubEnv("RESEND_API_KEY", "re_test");
+      const consoleError = vi
+        .spyOn(console, "error")
+        .mockImplementation(() => undefined);
+      mocks.resendSend.mockResolvedValue({
+        data: null,
+        error: { ...error, name: "validation_error" },
+      });
+      const { sendEmail } = await loadEmail();
+
+      await expect(
+        sendEmail({
+          to: "visitor@example.com",
+          subject: "Hello",
+          html: "<p>Hello</p>",
+        }),
+      ).resolves.toEqual({
+        success: false,
+        error: error.message,
+        ...(refused ? { recipientRefused: true } : {}),
+      });
+      consoleError.mockRestore();
+    },
+  );
+
   it("aborts hung Resend sends and returns a timeout error", async () => {
     vi.useFakeTimers();
     vi.stubEnv("RESEND_API_KEY", "re_test");
