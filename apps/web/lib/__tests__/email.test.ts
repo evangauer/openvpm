@@ -1277,6 +1277,39 @@ describe("lifecycle email branding", () => {
   });
 });
 
+describe("new tools email", () => {
+  it("sends every link to a counted page and says how to leave", async () => {
+    const { openvpmBrand, renderToolUpdateEmail } = await loadEmailBrand();
+    const unsubscribeUrl = "https://app.openvpm.com/email-preferences?token=t";
+    const { subject, html } = await renderToolUpdateEmail({
+      brand: { ...openvpmBrand(), companyAddress: "1 Example St, Springfield" },
+      senderName: "Alex",
+      unsubscribeUrl,
+    });
+    const links = [...html.matchAll(/<a [^>]*?href="([^"]+)"/g)].map(
+      ([, href]) => new URL(href!.replaceAll("&amp;", "&")),
+    );
+    const pages = links.filter(({ host }) => host === "openvpm.com");
+
+    expect(subject).toBe("New client forms, filled in before the visit");
+    expect(pages.map(({ pathname, hash }) => pathname + hash)).toEqual([
+      "/tools/visit-forms#tool-demo",
+      "/tools/visit-forms#tool-demo",
+      "/pricing",
+      "/resources/visit-form-maker.html",
+      "/#scribe-demo",
+    ]);
+    expect(new Set(pages.map(({ search }) => search))).toEqual(
+      new Set([
+        "?utm_source=email&utm_medium=email&utm_campaign=tool_update_visit_forms",
+      ]),
+    );
+    expect(links.at(-1)?.href).toBe(unsubscribeUrl);
+    expect(readable(html)).toMatch(/1 Example St, Springfield .* Unsubscribe/);
+    expect(html).toMatch(/<img alt="A pet owner[^"]+"[^>]*email-visit-forms\.jpg/);
+  });
+});
+
 describe("subscription billing email", () => {
   const terms = {
     amount: "$198.00",
