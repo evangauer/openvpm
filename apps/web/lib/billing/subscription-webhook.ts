@@ -45,6 +45,12 @@ class UnmanagedStripeSubscriptionError extends Error {
   }
 }
 
+function subscriptionWebhookEndpoint(account: SubscriptionBillingAccount): string {
+  return account === "openvpm"
+    ? "/api/webhooks/stripe-openvpm-subscription"
+    : "/api/webhooks/stripe-subscription";
+}
+
 function payloadTooLargeResponse() {
   return NextResponse.json(
     { error: "Stripe webhook payload too large" },
@@ -88,10 +94,11 @@ export function createSubscriptionWebhookHandler(account: SubscriptionBillingAcc
       event = account === "legacy"
         ? await constructSubscriptionWebhookEvent(body.text, signature)
         : await constructSubscriptionWebhookEvent(body.text, signature, account);
-    } catch (err) {
+    } catch {
+      // The verifier error can echo the signing secret or signature header.
+      // Log only the endpoint and account so operators can tell the routes apart.
       console.error(
-        "[Stripe Subscription Webhook] signature verification failed:",
-        err,
+        `[Stripe Subscription Webhook] signature verification failed endpoint=${subscriptionWebhookEndpoint(account)} account=${account}`,
       );
       return NextResponse.json({ error: "Invalid signature" }, { status: 400 });
     }
@@ -103,15 +110,16 @@ export function createSubscriptionWebhookHandler(account: SubscriptionBillingAcc
     }
 
     const conversionEvidence = conversionEvidenceForEvent(event);
+    const claim = {
+      eventId: event.id,
+      endpoint: "subscription" as const,
+      eventType: event.type,
+      ...(conversionEvidence ? { evidence: conversionEvidence } : {}),
+    };
     const postCommitEffects: Array<() => Promise<unknown>> = [];
     try {
       await withSystem(db, async (tx) => {
-        const claimed = await claimStripeEvent(tx, {
-          eventId: event.id,
-          endpoint: "subscription",
-          eventType: event.type,
-          ...(conversionEvidence ? { evidence: conversionEvidence } : {}),
-        });
+        const claimed = await claimStripeEvent(tx, claim);
         if (!claimed) return;
 
         switch (event.type) {
@@ -385,9 +393,22 @@ export function createSubscriptionWebhookHandler(account: SubscriptionBillingAcc
       }
     } catch (err) {
       if (err instanceof UnmanagedStripeSubscriptionError) {
-        console.info(
-          `[Stripe Subscription Webhook] ignored unmanaged event type=${event.type}`,
-        );
+        // No practice matched this account. The transaction rolled back its
+        // claim. Commit only the allowlisted receipt, with no practice link.
+        // A concurrent delivery may have already committed the same claim.
+        const detail = `type=${event.type} id=${event.id} account=${account}`;
+        let inserted: boolean;
+        try {
+          inserted = await withSystem(db, (tx) => claimStripeEvent(tx, claim));
+        } catch {
+          // Database errors can include query parameters. Keep them private.
+          console.error(`[Stripe Subscription Webhook] receipt write failed ${detail}`);
+          await alertOps("Subscription webhook evidence was not stored", detail);
+          return NextResponse.json({ error: "Handler error" }, { status: 500 });
+        }
+        if (inserted) {
+          await alertOps("Unmanaged Stripe subscription event", detail);
+        }
         return NextResponse.json({ received: true, ignored: true });
       }
       console.error("[Stripe Subscription Webhook] handler error:", err);
@@ -554,8 +575,8 @@ export function createSubscriptionWebhookHandler(account: SubscriptionBillingAcc
    * its signed client_reference_id as a hint. Older/manual subscriptions can be
    * recovered only when their stored subscription/customer identity maps to one
    * practice, and a customer fallback may never replace a different stored
-   * subscription. Ambiguous/unmapped events throw so Stripe retries and ops is
-   * alerted by the route-level handler instead of silently acknowledging drift.
+   * subscription. Ambiguous mappings retry. With zero matches the handler
+   * must retain an unlinked receipt before acknowledging delivery.
    */
   async function resolvePracticeIdForSubscription(
     tx: typeof db,

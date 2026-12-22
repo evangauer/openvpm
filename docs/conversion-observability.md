@@ -72,6 +72,23 @@ the system-only `stripe_events` claim ledger. It stores an allowlisted event id,
 object id, event time, evidence kind, practice mapping, and positive amount and
 currency where relevant—never a raw Stripe payload or customer contact data.
 
+### Unmapped subscription receipts
+
+Both subscription endpoints check the signing secret and the billing account
+before applying a subscription. If a subscription without a practice hint
+matches no active clinic on that account, billing rolls back. A separate
+transaction stores the signed event claim without a practice link. A successful
+write or an existing claim allows acknowledgement. A failed write or an
+ambiguous practice match returns HTTP 500 for retry.
+
+An unmapped claim cannot grant access, send a receipt or count as a conversion.
+The dashboard counts unlinked claims that have qualifying conversion evidence.
+Other event types retain only the deduplication fields. Investigate the event
+in the billing account identified by the operations alert. Confirm the
+authoritative mapping before any separately reviewed repair. Redelivery of
+the same event ID does not reassign it. The hourly reconciliation job only
+projects evidence already linked to a practice.
+
 ## Repair and monitoring
 
 `GET /api/cron/conversion-reconcile` runs hourly through `apps/web/vercel.json`.
