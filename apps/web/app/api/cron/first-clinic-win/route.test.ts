@@ -176,7 +176,9 @@ describe("first clinic win cron", () => {
   it("requires verified admin contact, a post-rollout real closeout, and no card", () => {
     expect(ROUTE_SOURCE).toContain("u.email_verified_at is not null");
     expect(ROUTE_SOURCE).toContain("lower(btrim(u.email))");
-    expect(ROUTE_SOURCE).toContain("vc.completed_at >= ${rolloutAt}");
+    expect(ROUTE_SOURCE).toContain(
+      "vc.completed_at >= ${rolloutAt.toISOString()}::timestamptz",
+    );
     expect(ROUTE_SOURCE).toContain("a.status = 'checked_out'");
     expect(ROUTE_SOURCE).toContain("demoData");
     expect(ROUTE_SOURCE).toContain("payment_method_collected");
