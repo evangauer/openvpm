@@ -55,6 +55,13 @@ describe("demo conversion bridge UI", () => {
     expect(register).toContain("FUNNEL_EVENTS.signupSucceeded");
   });
 
+  it("states the price after the first month in US dollars", () => {
+    expect(register).toContain(
+      "After your first month, $${monthlyPriceUsd} USD/month per active location",
+    );
+    expect(register).toContain("${annualPriceUsd} USD today and each year");
+  });
+
   it("mounts the demo bar and path tracker in the dashboard shell", () => {
     expect(layout).toContain("DemoConversionBar");
     expect(layout).toContain("DemoFunnelTracker");

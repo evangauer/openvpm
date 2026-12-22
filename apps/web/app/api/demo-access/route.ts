@@ -50,11 +50,14 @@ async function recordAcceptedDemoGate(
   anonymousId: string,
 ): Promise<void> {
   const origin = new URL(request.url).origin;
+  const userAgent = request.headers.get("user-agent");
   const response = await fetch(funnelEventEndpoint(request), {
     method: "POST",
     headers: {
       "Content-Type": "application/json",
       Origin: origin,
+      // Report the visitor's browser, not this server, so bots can be told apart.
+      ...(userAgent ? { "User-Agent": userAgent } : {}),
     },
     body: JSON.stringify({
       eventId: randomUUID(),

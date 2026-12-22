@@ -412,7 +412,7 @@ function RegisterPageInner({
               <p className="text-center text-xs leading-5 text-slate-500">
                 {annual
                   ? `$${annualPriceUsd} USD today and each year per active location`
-                  : "Monthly billing per active location"},
+                  : `After your first month, $${monthlyPriceUsd} USD/month per active location`},
                 plus applicable taxes and usage overages.{" "}
                 <a href="https://openvpm.com/pricing" className="underline" target="_blank" rel="noreferrer">
                   View allowances and overage rates

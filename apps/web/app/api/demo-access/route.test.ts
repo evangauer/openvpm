@@ -64,7 +64,7 @@ afterEach(() => {
 describe("POST /api/demo-access", () => {
   it("admits an anonymous visitor and returns a signed HttpOnly cookie", async () => {
     const response = await POST(
-      request({ anonymousId: ANONYMOUS_ID }),
+      request({ anonymousId: ANONYMOUS_ID }, { "user-agent": "Test Browser" }),
     );
 
     expect(response.status).toBe(200);
@@ -89,6 +89,7 @@ describe("POST /api/demo-access", () => {
         headers: {
           "Content-Type": "application/json",
           Origin: "https://demo.openvpm.com",
+          "User-Agent": "Test Browser",
         },
       }),
     );
