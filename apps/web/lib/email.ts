@@ -1188,10 +1188,20 @@ export async function sendPaymentFailedEmail(data: {
 // Customer lifecycle: team invite, trial win-back, come-back offer, adoption, NPS
 // ---------------------------------------------------------------------------
 
+/**
+ * A retried email has to be identical, or the provider refuses it as a changed
+ * message and a second copy can go out a day later. These links never expire,
+ * so they can all carry one date.
+ */
+const PREFERENCE_LINK_DATE = new Date("2026-01-01T00:00:00Z");
+
 function recipientPreferenceLinks(to: string) {
   const recipientHash = emailPreferenceRecipientHash(to);
   return recipientHash
-    ? createEmailPreferenceLinks({ kind: "recipient", id: recipientHash })
+    ? createEmailPreferenceLinks(
+        { kind: "recipient", id: recipientHash },
+        { now: PREFERENCE_LINK_DATE },
+      )
     : null;
 }
 
