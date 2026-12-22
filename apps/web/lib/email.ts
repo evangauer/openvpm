@@ -13,12 +13,15 @@ import {
   renderDemoFollowupEmail,
   renderTeamInviteEmail,
   renderTrialWinbackEmail,
+  renderComebackOfferEmail,
   renderAdoptionEmail,
   renderNpsSurveyEmail,
   renderBuildFollowupEmail,
   type AdoptionTip,
+  type ComebackOfferAudience,
   type TrialUsage,
 } from "@openpims/email";
+import { greetingName } from "@/lib/account-name";
 import {
   createEmailPreferenceLinks,
   emailPreferenceRecipientHash,
@@ -27,7 +30,6 @@ import type { RenewalTerms } from "@/lib/billing/first-month-offer";
 import { billingEnforced, TRIAL_DAYS } from "@/lib/billing/plans";
 import { PREVIEW_HOURS } from "@/lib/billing/preview";
 import {
-  greetingName,
   STOP_REASON_LABELS,
   STOP_REASONS,
   type CheckoutRecoveryStep,
@@ -914,7 +916,7 @@ export async function sendCheckoutRecoveryEmail(data: {
     brand,
     step: data.step,
     practiceName: data.practiceName,
-    greetingName: greetingName(data.adminName),
+    greetingName: greetingName(data.adminName, data.to),
     senderName: sender.name,
     trialDays: TRIAL_DAYS,
     resumeUrl: data.previewActive
@@ -1182,7 +1184,7 @@ export async function sendPaymentFailedEmail(data: {
 }
 
 // ---------------------------------------------------------------------------
-// Customer lifecycle: team invite, trial win-back, adoption, NPS
+// Customer lifecycle: team invite, trial win-back, come-back offer, adoption, NPS
 // ---------------------------------------------------------------------------
 
 function recipientPreferenceLinks(to: string) {
@@ -1232,7 +1234,7 @@ export async function sendTeamInviteNudgeEmail(data: {
   const rendered = await renderTeamInviteEmail({
     brand,
     practiceName: data.practiceName,
-    greetingName: greetingName(data.adminName),
+    greetingName: greetingName(data.adminName, data.to),
     senderName: sender.name,
     appointments: data.appointments,
     inviteUrl: `${brand.appUrl}/settings?tab=staff`,
@@ -1272,11 +1274,38 @@ export async function sendTrialWinbackEmail(data: {
     brand,
     step: data.step,
     practiceName: data.practiceName,
-    greetingName: greetingName(data.adminName),
+    greetingName: greetingName(data.adminName, data.to),
     senderName: sender.name,
     usageSummary: data.usageSummary,
     reactivateUrl: `${brand.appUrl}/settings?tab=billing`,
     reasonLinks,
+    unsubscribeUrl: preferenceLinks.preferencesUrl,
+  });
+  return sendGrowthNote(data, rendered, preferenceLinks, sender);
+}
+
+export async function sendComebackOfferEmail(data: {
+  to: string;
+  practiceName: string;
+  adminName: string | null;
+  audience: ComebackOfferAudience;
+  when: string;
+  newSinceThen: boolean;
+  idempotencyKey: string;
+}): Promise<SendOutcome> {
+  const brand = openvpmBrand();
+  const preferenceLinks = recipientPreferenceLinks(data.to);
+  if (!preferenceLinks) return PREFERENCES_UNAVAILABLE;
+  const sender = growthSender(brand.supportEmail);
+  const rendered = await renderComebackOfferEmail({
+    brand,
+    audience: data.audience,
+    practiceName: data.practiceName,
+    greetingName: greetingName(data.adminName, data.to),
+    senderName: sender.name,
+    when: data.when,
+    newSinceThen: data.newSinceThen,
+    billingUrl: `${brand.appUrl}/settings?tab=billing`,
     unsubscribeUrl: preferenceLinks.preferencesUrl,
   });
   return sendGrowthNote(data, rendered, preferenceLinks, sender);
@@ -1323,7 +1352,7 @@ export async function sendAdoptionEmail(data: {
   const rendered = await renderAdoptionEmail({
     brand,
     practiceName: data.practiceName,
-    greetingName: greetingName(data.adminName),
+    greetingName: greetingName(data.adminName, data.to),
     senderName: sender.name,
     tips: data.gaps.map((gap) => {
       const { path, ...tip } = ADOPTION_TIPS[gap];
@@ -1360,7 +1389,7 @@ export async function sendNpsSurveyEmail(data: {
   const rendered = await renderNpsSurveyEmail({
     brand,
     practiceName: data.practiceName,
-    greetingName: greetingName(data.adminName),
+    greetingName: greetingName(data.adminName, data.to),
     senderName: sender.name,
     scoreUrls,
     unsubscribeUrl: preferenceLinks.preferencesUrl,

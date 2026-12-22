@@ -516,9 +516,9 @@ Store this endpoint secret as `RESEND_WEBHOOK_SECRET`.
 
 The hosted build includes several default-off email programs for clinics that
 sign up but have not finished setting up. None run on self-hosted deployments.
-Each is prospective: set the `*_ENABLED` flag and an exact ISO
-`*_ROLLOUT_AT` timestamp, and only clinics or leads whose trigger happens after
-that time are eligible. Every send goes through the shared preference and
+All but the come-back offer are prospective: set the `*_ENABLED` flag and an
+exact ISO `*_ROLLOUT_AT` timestamp, and only clinics or leads whose trigger
+happens after that time are eligible. Every send goes through the shared preference and
 suppression gate with a versioned idempotency key, re-checks eligibility under
 the send lock, and never includes patient data.
 
@@ -528,9 +528,20 @@ the send lock, and never includes patient data.
 | First clinic win | `FIRST_CLINIC_WIN_ENABLED`, `FIRST_CLINIC_WIN_ROLLOUT_AT` | A note after the clinic's first real completed visit |
 | Checkout recovery | `CHECKOUT_RECOVERY_ENABLED`, `CHECKOUT_RECOVERY_ROLLOUT_AT` | Up to four plain-text follow-ups to registrations that never started a trial; unverified addresses get two |
 | Customer lifecycle | `CUSTOMER_LIFECYCLE_ENABLED`, `CUSTOMER_LIFECYCLE_ROLLOUT_AT` | Team-invite nudge, trial win-back, adoption tips, and a periodic Net Promoter question |
+| Come-back offer | `COMEBACK_OFFER_ACTIVE_AT`, `COMEBACK_OFFER_OTHERS_AT` | One email, once, to clinics that left without subscribing before the first-month price existed; sent by the customer lifecycle job |
 | Demo follow-up | `DEMO_FOLLOWUP_ENABLED`, `DEMO_FOLLOWUP_ROLLOUT_AT`, `LEAD_CAPTURE_SECRET` | Up to four notes to demo visitors who gave an email, never more than the demo gate disclosed |
 | Build follow-up | `BUILD_FOLLOWUP_ENABLED`, `BUILD_FOLLOWUP_ROLLOUT_AT` | A resume link and one offer of help after someone saves a guided signup by email |
 | Newsletter | `NEWSLETTER_SIGNUP_ENABLED`, `NEWSLETTER_FOLLOWUP_ENABLED`, `NEWSLETTER_FOLLOWUP_ROLLOUT_AT` | Confirmed newsletter signup and paced welcome email; see [newsletter-subscriptions.md](newsletter-subscriptions.md) |
+
+The come-back offer looks back, so it starts on ISO dates you choose. From
+`COMEBACK_OFFER_ACTIVE_AT` it goes to trial clinics that added their own clients
+and visits, and from `COMEBACK_OFFER_OTHERS_AT` to the rest. Leave the first
+blank to keep it off, or the second blank to hold the rest. Each group closes
+two weeks after its date. It leaves out clinics that were here in the 30 days
+before the first date, chose to self-host, already said why they stopped, were
+told an earlier email was the last one, or signed up with an address nobody
+confirmed. Once the first date is set, every run logs a `[comeback-offer]` line
+with counts of who is waiting, left out, emailed, and subscribed.
 
 Personal follow-ups use `GROWTH_SENDER_NAME` as the display name and
 `GROWTH_SENDER_REPLY_TO` as the reply inbox; `GROWTH_BOOKING_URL` adds an

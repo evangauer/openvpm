@@ -18,6 +18,11 @@ import {
   type TrialWinbackEmailProps,
 } from "./templates/TrialWinbackEmail";
 import {
+  ComebackOfferEmail,
+  comebackOfferSubject,
+  type ComebackOfferEmailProps,
+} from "./templates/ComebackOfferEmail";
+import {
   AdoptionEmail,
   adoptionSubject,
   type AdoptionEmailProps,
@@ -168,6 +173,15 @@ export async function renderTrialWinbackEmail(
   return {
     subject: trialWinbackSubject(p.step, p.practiceName),
     html: await render(<TrialWinbackEmail {...p} />),
+  };
+}
+
+export async function renderComebackOfferEmail(
+  p: ComebackOfferEmailProps,
+): Promise<RenderedEmail> {
+  return {
+    subject: comebackOfferSubject(),
+    html: await render(<ComebackOfferEmail {...p} />),
   };
 }
 
