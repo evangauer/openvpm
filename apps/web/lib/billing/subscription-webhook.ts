@@ -248,6 +248,16 @@ export function createSubscriptionWebhookHandler(account: SubscriptionBillingAcc
                   subscription,
                 );
                 renewal = firstMonthRenewal(subscription, account);
+                if (!subscriptionPracticeId) {
+                  // The clinic paid and got nothing for it: it is deleted, has
+                  // another subscription, or is saved on the other account.
+                  postCommitEffects.push(() =>
+                    alertOps(
+                      "Subscription payment matches no clinic",
+                      `invoice=${inv.id} subscription=${subscriptionId} practice=${subscription.metadata?.practiceId ?? "unknown"} account=${account}`,
+                    ),
+                  );
+                }
               }
               const practice = subscriptionPracticeId
                 ? await practiceById(tx, subscriptionPracticeId)

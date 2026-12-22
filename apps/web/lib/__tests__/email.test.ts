@@ -1006,6 +1006,11 @@ describe("lifecycle email branding", () => {
     );
     expect(payload.html).toContain("Review billing");
     expect(payload.html).toContain("no need to add it again");
+    // A saved card is charged when the trial ends, so the reminder says so.
+    const body = payload.html.replace(/<!--.*?-->/g, "").replaceAll("&#x27;", "'");
+    expect(body).toContain("we'll charge the payment method you have on file");
+    expect(body).toContain("If you cancel before August 12, 2026, you won't be charged.");
+    expect(body).not.toContain("If your trial lapses");
     expect(payload.html).not.toContain(">Add billing<");
     expect(providerOptions).toMatchObject({
       idempotencyKey: "lc:trial-ending:practice:t-3",

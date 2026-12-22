@@ -234,24 +234,27 @@ integration("first-month offer (PostgreSQL)", () => {
 
     const none = { candidates: 0, sent: 0, deduped: 0, suppressed: 0, failed: 0, skipped: 0 };
 
-    it("sends each of the two notices once, with the locations billed at the time", async () => {
+    it("sends each of the two notices once, and again only when the amount changes", async () => {
       const id = await clinic("first-month");
       mocks.retrieve.mockResolvedValue(subscription());
+      const sent = { ...none, candidates: 1, sent: 1 };
+      const repeat = { ...none, candidates: 1, deduped: 1 };
+      const dayAfter = (now: Date) => new Date(now.getTime() + DAY);
 
       await expect(run(new Date(FIRST_NOTICE_RUN.getTime() - DAY))).resolves.toEqual(none);
       expect(mocks.retrieve).not.toHaveBeenCalled();
 
-      await expect(run(FIRST_NOTICE_RUN)).resolves.toEqual({ ...none, candidates: 1, sent: 1 });
+      await expect(run(FIRST_NOTICE_RUN)).resolves.toEqual(sent);
       expect(mocks.retrieve).toHaveBeenCalledWith("sub_first-month", "openvpm");
-      await expect(run(new Date(FIRST_NOTICE_RUN.getTime() + DAY))).resolves.toEqual({
-        ...none,
-        candidates: 1,
-        deduped: 1,
-      });
+      await expect(run(dayAfter(FIRST_NOTICE_RUN))).resolves.toEqual(repeat);
 
-      // The clinic opened a second location between the two notices.
+      // The clinic opened a second location between the two notices, and a
+      // third one after both of them.
       mocks.retrieve.mockResolvedValue(subscription({}, 2));
-      await expect(run(SECOND_NOTICE_RUN)).resolves.toEqual({ ...none, candidates: 1, sent: 1 });
+      await expect(run(SECOND_NOTICE_RUN)).resolves.toEqual(sent);
+      await expect(run(dayAfter(SECOND_NOTICE_RUN))).resolves.toEqual(repeat);
+      mocks.retrieve.mockResolvedValue(subscription({}, 3));
+      await expect(run(dayAfter(dayAfter(SECOND_NOTICE_RUN)))).resolves.toEqual(sent);
       await expect(run(new Date(RENEWS.getTime() + 1))).resolves.toEqual(none);
 
       expect(mocks.sendFirstMonthRenewalEmail.mock.calls.map(([data]) => data)).toEqual([
@@ -264,7 +267,7 @@ integration("first-month offer (PostgreSQL)", () => {
             breakdown: "1 location × $99.00 a month",
           },
           finalReminder: false,
-          idempotencyKey: `lc:first-month-renewal:v1:${id}:t-7`,
+          idempotencyKey: `lc:first-month-renewal:v1:${id}:t-7:9900`,
         },
         expect.objectContaining({
           renewal: {
@@ -273,16 +276,22 @@ integration("first-month offer (PostgreSQL)", () => {
             breakdown: "2 locations × $99.00 a month",
           },
           finalReminder: true,
-          idempotencyKey: `lc:first-month-renewal:v1:${id}:t-3`,
+          idempotencyKey: `lc:first-month-renewal:v1:${id}:t-3:19800`,
+        }),
+        expect.objectContaining({
+          renewal: {
+            amount: "$297.00",
+            date: "January 21, 2027",
+            breakdown: "3 locations × $99.00 a month",
+          },
+          finalReminder: true,
+          idempotencyKey: `lc:first-month-renewal:v1:${id}:t-3:29700`,
         }),
       ]);
       const saved = await db
         .select({ status: communications.status, practiceId: communications.practiceId })
         .from(communications);
-      expect(saved).toEqual([
-        { status: "sent", practiceId: id },
-        { status: "sent", practiceId: id },
-      ]);
+      expect(saved).toEqual(Array(3).fill({ status: "sent", practiceId: id }));
       expect(mocks.alertOps).not.toHaveBeenCalled();
     });
 

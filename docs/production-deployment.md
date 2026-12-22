@@ -194,9 +194,10 @@ metadata. While that first month runs:
 
 - The daily `billing-lifecycle` job emails the clinic twice before the first
   regular charge, a little over a week ahead and again three to four days
-  ahead, with the date, the amount, and how to cancel. Visa and Mastercard
-  require notice before a low first period renews at a higher price, so keep
-  this job and email delivery running.
+  ahead, with the date, the amount, and how to cancel. If a location is added
+  or closed after a notice, the next run sends the new amount. Visa and
+  Mastercard require notice before a low first period renews at a higher price,
+  so keep this job and email delivery running.
 - The first receipt states the next charge.
 - A location added before the renewal joins the bill at the renewal, with no
   prorated charge at the regular price.

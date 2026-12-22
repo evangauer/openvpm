@@ -60,8 +60,9 @@ async function verifyOpenvpmBillingAccount(client: Stripe): Promise<void> {
     if (!portalId || !process.env.STRIPE_OPENVPM_SUBSCRIPTION_WEBHOOK_SECRET?.trim()) {
       throw new Error("OpenVPM billing requires its webhook and customer portal configuration.");
     }
-    const actual = await client.accounts.retrieve(null);
-    if (!expected || actual.id !== expected) {
+    // Unsetting the id only stops new clinics from joining this account. The
+    // clinics already on it still need Checkout and the portal.
+    if (expected && (await client.accounts.retrieve(null)).id !== expected) {
       throw new Error("OpenVPM billing key does not match its configured Stripe account.");
     }
     const portal = await client.billingPortal.configurations.retrieve(portalId);

@@ -51,6 +51,23 @@ function activePracticeWhere(practiceId: string) {
   return and(eq(practices.id, practiceId), isNull(practices.deletedAt));
 }
 
+const HOUR_MS = 60 * 60 * 1000;
+
+/**
+ * Checkout refuses a trial end less than 48 hours away. Late in a trial, give
+ * the clinic those hours instead of an error. Rounding up to the hour leaves
+ * time to open Checkout and keeps two clicks identical.
+ */
+function checkoutTrialEnd(trialEndsAt: Date | string): Date {
+  const earliest = Date.now() + 48 * HOUR_MS + 5 * 60 * 1000;
+  return new Date(
+    Math.max(
+      new Date(trialEndsAt).getTime(),
+      Math.ceil(earliest / HOUR_MS) * HOUR_MS,
+    ),
+  );
+}
+
 function practiceNotFound(): TRPCError {
   return new TRPCError({ code: "NOT_FOUND", message: "Practice not found" });
 }
@@ -314,7 +331,7 @@ export const subscriptionRouter = createRouter({
         practice.billingStatus === "trialing" &&
         practice.trialEndsAt &&
         new Date(practice.trialEndsAt).getTime() > Date.now()
-          ? practice.trialEndsAt
+          ? checkoutTrialEnd(practice.trialEndsAt)
           : null;
       // Checkout carries only the per-location licensed item so the clinic
       // sees one clean product. The metered overage items (AI + SMS) are

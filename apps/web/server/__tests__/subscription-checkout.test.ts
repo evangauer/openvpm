@@ -414,6 +414,26 @@ describe("subscription checkout", () => {
     );
   });
 
+  it("still opens in the last two days of a trial, which Stripe would refuse as too soon", async () => {
+    vi.stubEnv("STRIPE_PRICE_CLOUD_LOCATION", "price_location");
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date("2026-06-27T12:00:00Z"));
+    const trialEndsAt = new Date("2026-06-28T09:30:00Z");
+    const db = createDb([
+      [practice({ billingStatus: "trialing", trialEndsAt })],
+    ]);
+
+    await callerWithDb(db).createCheckout({ tier: "cloud" });
+
+    expect(mocks.createSubscriptionCheckoutSession).toHaveBeenCalledWith(
+      expect.objectContaining({
+        // The next full hour that is safely more than 48 hours away.
+        trialEnd: new Date("2026-06-29T13:00:00Z"),
+        firstMonthOffer: false,
+      })
+    );
+  });
+
   it("does not restart an expired historical trial", async () => {
     vi.stubEnv("STRIPE_PRICE_CLOUD_LOCATION", "price_location");
     vi.useFakeTimers();

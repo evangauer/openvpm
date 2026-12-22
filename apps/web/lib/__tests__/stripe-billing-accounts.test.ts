@@ -94,6 +94,14 @@ describe("separate subscription Stripe clients", () => {
     expect(mocks.clients.get("sk_test_openvpm").checkout.sessions.create).not.toHaveBeenCalled();
   });
 
+  it("keeps checkout and the portal open for clinics already on the account once new ones stop joining", async () => {
+    vi.stubEnv("STRIPE_OPENVPM_ACCOUNT_ID", "");
+    const api = await import("../stripe");
+    await expect(api.createSubscriptionCheckoutSession({ ...checkout, billingAccount: "openvpm" })).resolves.toEqual({ url: "https://checkout.stripe.com/test" });
+    await expect(api.createBillingPortalSession({ customerId: "cus_new", returnUrl: "https://app.example.com/settings", billingAccount: "openvpm" })).resolves.toEqual({ url: "https://billing.stripe.com/test" });
+    expect(mocks.clients.get("sk_test_legacy").checkout.sessions.create).not.toHaveBeenCalled();
+  });
+
   it("verifies each endpoint with its own secret and keeps tax configuration separate", async () => {
     vi.stubEnv("STRIPE_TAX_ENABLED", "true");
     vi.stubEnv("STRIPE_OPENVPM_TAX_ENABLED", "false");

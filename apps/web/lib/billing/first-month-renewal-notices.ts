@@ -50,12 +50,17 @@ export function renewalNoticeDue(renewsAt: Date, now: Date): RenewalNotice | nul
   return NOTICES.find((n) => hoursLeft <= n.opensHoursBefore)?.key ?? null;
 }
 
-/** A clinic gets the offer once, so each notice goes out once per clinic. */
+/**
+ * A clinic gets the offer once, so each notice goes out once. The amount is
+ * part of the key: when a location is added or closed after a notice, the next
+ * daily run sends the new amount.
+ */
 export function renewalNoticeDedupeKey(
   practiceId: string,
   notice: RenewalNotice,
+  amountCents: number,
 ): string {
-  return `lc:first-month-renewal:v1:${practiceId}:${notice}`;
+  return `lc:first-month-renewal:v1:${practiceId}:${notice}:${amountCents}`;
 }
 
 export interface RenewalNoticeResult {
@@ -105,7 +110,11 @@ export async function sendFirstMonthRenewalNotices(
     }
 
     const terms = renewalTerms(renewal, clinic.timezone);
-    const dedupeKey = renewalNoticeDedupeKey(clinic.id, notice);
+    const dedupeKey = renewalNoticeDedupeKey(
+      clinic.id,
+      notice,
+      renewal.amountCents,
+    );
     const outcome = await sendLifecycleEmail({
       practiceId: clinic.id,
       to,

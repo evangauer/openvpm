@@ -475,6 +475,11 @@ describe("Stripe subscription webhook", () => {
     expect(
       mocks.projectStripeConversionMilestonesForEvent,
     ).toHaveBeenCalledWith(mocks.db, "evt_invoice_paid");
+    // Someone paid and has nothing to show for it, so a person has to look.
+    expect(mocks.alertOps).toHaveBeenCalledExactlyOnceWith(
+      "Subscription payment matches no clinic",
+      `invoice=in_paid subscription=${SUBSCRIPTION_ID} practice=${PRACTICE_ID} account=legacy`,
+    );
   });
 
   it("keeps successful billing committed when milestone projection needs repair", async () => {
