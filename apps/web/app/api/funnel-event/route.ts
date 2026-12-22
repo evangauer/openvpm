@@ -3,6 +3,7 @@ import { z } from "zod";
 import { db } from "@openpims/db/client";
 import { withSystem } from "@/lib/tenant-db";
 import { insertFunnelEvent } from "@/lib/funnel-events-server";
+import { isKnownBot } from "@/lib/known-bots";
 import {
   BUILD_SCENES,
   BUILD_STORY_CHAPTERS,
@@ -259,6 +260,11 @@ export async function POST(request: Request) {
 
   if (jsonRequestContentLengthTooLarge(request.headers)) {
     return json(request, { ok: false }, { status: 413 });
+  }
+
+  // Answer known bots as usual, but don't count them as visitors.
+  if (isKnownBot(request.headers.get("user-agent"))) {
+    return json(request, { ok: true }, { status: 202 });
   }
 
   let limit;

@@ -70,42 +70,6 @@
   width: 100%;
   max-width: 420px;
 }
-.progress {
-  display: flex;
-  align-items: center;
-  gap: 16px;
-  margin-bottom: 36px;
-  font-size: 11px;
-  font-weight: 550;
-  color: #74817b;
-}
-.progress li:not(.progressLine) {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  white-space: nowrap;
-}
-.progress li > span {
-  width: 22px;
-  height: 22px;
-  border-radius: 50%;
-  background: #f0f3f2;
-  display: grid;
-  place-items: center;
-  font-size: 10px;
-}
-.progress li[aria-current] {
-  color: #0c7163;
-}
-.progress li[aria-current] > span {
-  background: #dff4ed;
-  color: #087764;
-}
-.progressLine {
-  height: 1px;
-  width: 40px;
-  background: #e3eae7;
-}
 .formInner h1 {
   font-family: var(--font-dm-sans), sans-serif;
   font-size: clamp(32px, 3vw, 42px);
@@ -303,90 +267,9 @@
   color: #1f4f3c;
   box-shadow: 0 1px 2px #1230231f;
 }
-.changeRole {
-  display: flex;
-  gap: 7px;
-  align-items: center;
-  font-size: 11px;
-  color: #61766d;
-  margin-bottom: 24px;
-}
-.selectedRole {
-  display: flex;
-  gap: 12px;
-  align-items: center;
-  padding: 16px;
-  margin: 26px 0;
-  border: 1px solid #dce8e1;
-  border-radius: 12px;
-  background: #f7fbf8;
-}
-.selectedRole small {
-  font-size: 9px;
-  letter-spacing: 1.1px;
-  color: #698073;
-  display: block;
-  margin-bottom: 4px;
-}
-.selectedRole strong {
-  font-size: 14px;
-  font-weight: 600;
-}
-.selectedRole > svg {
-  margin-left: auto;
-  color: #398e71;
-}
-.emailForm label {
-  display: block;
-  font-weight: 550;
-  font-size: 12px;
-  margin-bottom: 9px;
-}
-.emailForm input {
-  width: 100%;
-  border: 1px solid #cbd9d1;
-  border-radius: 8px;
-  padding: 14px;
-  font-size: 16px;
-  background: white;
-  color: #163833;
-}
-.emailForm input::placeholder {
-  color: #99a39d;
-}
-.emailForm input:focus {
-  outline: 2px solid #0d9488;
-  outline-offset: 2px;
-}
-.disclosure {
-  font-size: 12px;
-  line-height: 1.8;
-  color: #728077;
-  margin: 15px 0 23px;
-}
-.primary {
-  display: inline-flex;
-  justify-content: center;
-  align-items: center;
-  gap: 12px;
-  background: #147d68;
-  color: #fff;
-  border-radius: 8px;
-  padding: 14px 20px;
-  font-size: 13px;
-  font-weight: 550;
-  white-space: nowrap;
-  transition: background 150ms;
-}
-.primary:hover {
-  background: #0c6654;
-}
-.primary:disabled {
-  opacity: 0.65;
-  cursor: default;
-}
-.emailForm .primary {
-  width: 100%;
+.role:disabled {
+  cursor: wait;
+  opacity: 0.7;
 }
 @media (min-width: 1600px) {
   .formPanel {
@@ -444,9 +327,6 @@
   .formInner h1 {
     font-size: 36px;
   }
-  .progress {
-    margin-bottom: 30px;
-  }
   .role {
     padding: 15px;
     gap: 13px;
@@ -471,7 +351,6 @@
 }
 @media (prefers-reduced-motion: reduce) {
   .role,
-  .primary,
   .previewTabs button {
     transition: none;
   }

@@ -19,7 +19,7 @@ test.describe("Hosted build walkthrough regressions", () => {
   });
 
   test("shows a paid first month and the recurring rate before checkout", async ({ page }) => {
-    await page.goto("/start");
+    await page.goto("/start?walkthrough=1");
     await expect(page.getByRole("radio", { name: /monthly/i })).toHaveAttribute("aria-checked", "true");
     const schedule = page.locator("form dl");
     await expect(schedule).toContainText("$0.99");
@@ -31,7 +31,7 @@ test.describe("Hosted build walkthrough regressions", () => {
   });
 
   test("keeps annual billing when navigating back and reloading", async ({ page }) => {
-    await page.goto("/start");
+    await page.goto("/start?walkthrough=1");
     const annual = page.getByRole("radio", { name: /annual/i });
     await annual.click();
     await expect(annual).toHaveAttribute("aria-checked", "true");
@@ -51,7 +51,7 @@ test.describe("Hosted build walkthrough regressions", () => {
   });
 
   test("shows the sample-data notice for clinics outside the US", async ({ page }) => {
-    await page.goto("/start");
+    await page.goto("/start?walkthrough=1");
     const country = page.getByLabel("Clinic country", { exact: true });
     const notice = page.getByRole("note").filter({ hasText: "supported design-partner rollout" });
     await expect(notice).toHaveCount(0);
@@ -64,7 +64,7 @@ test.describe("Hosted build walkthrough regressions", () => {
   test("tells clinics in an unlisted country what they can do", async ({ page }) => {
     let registrations = 0;
     await page.route("**/api/trpc/auth.register**", route => { registrations += 1; return route.abort(); });
-    await page.goto("/start");
+    await page.goto("/start?walkthrough=1");
     await page.getByLabel("Clinic country", { exact: true }).selectOption({ label: "Another country" });
     const note = page.getByRole("note").filter({ hasText: "not available in your country yet" });
     await expect(note.getByRole("link", { name: /demo/i })).toHaveAttribute("href", "https://demo.openvpm.com");

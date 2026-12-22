@@ -4,7 +4,7 @@ import { DEMO_ROLE_OPTIONS } from "../demo-role-switcher";
 
 describe("role-first demo sign-in", () => {
   it.each(DEMO_ROLE_OPTIONS)(
-    "authenticates $value only after the email gate",
+    "authenticates $value only after anonymous access approval",
     async ({ value: role }) => {
       const calls: string[] = [];
       const fetch = vi.fn(async () => {
@@ -16,7 +16,7 @@ describe("role-first demo sign-in", () => {
         return { ok: true };
       });
       await signInToDemo(
-        { email: "  Visitor@Example.test ", role, anonymousId: "anonymous" },
+        { role, anonymousId: "anonymous" },
         { fetch, signIn },
       );
       expect(calls).toEqual(["gate", "signIn"]);
@@ -25,7 +25,6 @@ describe("role-first demo sign-in", () => {
         expect.objectContaining({
           method: "POST",
           body: JSON.stringify({
-            email: "visitor@example.test",
             anonymousId: "anonymous",
           }),
         }),
@@ -41,7 +40,7 @@ describe("role-first demo sign-in", () => {
       const signIn = vi.fn();
       await expect(
         signInToDemo(
-          { email: "visitor@example.test", role: "front_desk" },
+          { role: "front_desk" },
           { fetch, signIn },
         ),
       ).rejects.toThrow(
@@ -58,21 +57,21 @@ describe("role-first demo sign-in", () => {
       const signIn = vi.fn(async () => result);
       await expect(
         signInToDemo(
-          { email: "visitor@example.test", role: "admin" },
+          { role: "admin" },
           { fetch, signIn },
         ),
       ).rejects.toThrow("temporarily unavailable");
     },
   );
 
-  it("rejects malformed email before sending any request", async () => {
+  it("rejects an unknown role before sending any request", async () => {
     const fetch = vi.fn();
     await expect(
       signInToDemo(
-        { email: "invalid", role: "admin" },
+        { role: "invalid" as never },
         { fetch, signIn: vi.fn() },
       ),
-    ).rejects.toThrow("valid email");
+    ).rejects.toThrow("Choose a demo role");
     expect(fetch).not.toHaveBeenCalled();
   });
 
@@ -84,7 +83,7 @@ describe("role-first demo sign-in", () => {
     ]) {
       await expect(
         signInToDemo(
-          { email: "visitor@example.test", role: "admin" },
+          { role: "admin" },
           { fetch, signIn },
         ),
       ).rejects.toThrow("temporarily unavailable");
