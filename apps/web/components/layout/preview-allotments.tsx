@@ -51,7 +51,7 @@ export function StartFreeTrial({
         });
       }}
     >
-      {checkout.isPending ? "Opening checkout…" : "Start free trial"}
+      {checkout.isPending ? "Opening checkout…" : "Subscribe"}
     </Button>
   );
 }
@@ -87,7 +87,7 @@ export function PreviewRefusalAction({ message }: { message: string | null }) {
   return data?.user?.role === "admin" ? (
     <StartFreeTrial />
   ) : (
-    <span>Ask your administrator to start the trial.</span>
+    <span>Ask your administrator to subscribe.</span>
   );
 }
 
@@ -132,7 +132,7 @@ export function PreviewPill({
       </summary>
       <div className="fixed right-3 z-50 mt-2 w-64 space-y-3 rounded-lg border bg-card p-4 shadow-lg sm:absolute sm:right-0">
         {remaining && <PreviewAllotments remaining={remaining} />}
-        <p className="text-xs">No charge today. Everything you set up stays.</p>
+        <p className="text-xs">Monthly plans cost $0.99 for the first month, then $99/month per location. Everything you set up stays.</p>
         <StartFreeTrial />
       </div>
     </details>

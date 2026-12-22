@@ -6,7 +6,6 @@ import Link from "next/link";
 import { CalendarPlus, CreditCard, UserPlus } from "lucide-react";
 import { FirstDayRecommendations } from "@/components/onboarding/first-day-recommendations";
 import { trpc } from "@/lib/trpc";
-import { TRIAL_DAYS } from "@/lib/billing/plans";
 import type { JourneyState, StepHandle } from "../journey-types";
 
 /**
@@ -51,13 +50,13 @@ export function AllSetStep({
               Your clinic is open in preview, with no card on file.
             </p>
             <p className="mt-1">
-              {subscription.data?.previewRemaining ? "Use AI, send visit forms and client emails, and upload patient files during your preview. Your trial keeps your setup and records. No charge today." : `Your preview lets you add real clients and book real visits. Start your ${TRIAL_DAYS}-day free trial to email and text clients, use the AI assistant, and invite your team. No charge until the trial ends, and everything you set up stays.`}
+              Subscribe to keep your setup and records. Monthly plans cost $0.99 per location for the first month, then $99 per month.
             </p>
             {subscription.data?.previewRemaining ? <StartFreeTrial resumeSetup /> : <Link
               href="/settings?tab=billing&from=setup"
               className="mt-2 inline-flex min-h-10 items-center text-sm font-semibold text-primary underline-offset-4 hover:underline"
             >
-              Start my free trial now
+              Choose a plan
             </Link>}
           </div>
         </div>

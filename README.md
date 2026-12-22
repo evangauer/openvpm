@@ -396,14 +396,14 @@ OpenVPM ships with a built-in AI agent that operates on practice data through a 
 
 Self-hosting stays fully unlocked and free. Leave `HOSTED_BILLING_ENABLED` unset and OpenVPM runs without Stripe gates, hosted metering, or paid-plan limits.
 
-OpenVPM Cloud is the hosted service for clinics that do not want to run infrastructure. It includes a 14-day free trial that starts after secure Stripe checkout collects payment details. There is no subscription charge today; billing starts automatically after the trial unless the clinic cancels in Plan & Billing. One simple plan:
+OpenVPM Cloud is the hosted service for clinics that do not want to run infrastructure. Billing starts at secure Stripe checkout and renews automatically until canceled in Plan & Billing.
 
-- $79/month per active, non-deleted location, with unlimited staff (all roles included)
-- $790/year per active location (two months free), with unlimited staff
+- $0.99 for a new clinic's first month on the monthly plan, then $99/month per active, non-deleted location, with unlimited staff (all roles included)
+- $790/year per active location, with unlimited staff
 - Included monthly AI allowance and, for activated texting pilots, an SMS allowance; configured overages use Stripe meters
 - Enterprise deployments are custom/contact-sales
 
-Hosted Stripe setup uses monthly and annual recurring per-location prices in `STRIPE_PRICE_CLOUD_LOCATION` and `STRIPE_PRICE_CLOUD_LOCATION_ANNUAL`. Checkout contains one customer-facing OpenVPM Cloud line item. `STRIPE_PRICE_CLOUD_USER` and `STRIPE_PRICE_CLOUD` are legacy-only for existing subscriptions and are not used for new checkout.
+Hosted Stripe setup uses monthly and annual recurring per-location prices in `STRIPE_PRICE_CLOUD_LOCATION` and `STRIPE_PRICE_CLOUD_LOCATION_ANNUAL`. Set `STRIPE_COUPON_FIRST_MONTH` to a one-time 99% coupon. Checkout contains one customer-facing OpenVPM Cloud line item. `STRIPE_PRICE_CLOUD_USER` and `STRIPE_PRICE_CLOUD` are legacy-only for existing subscriptions and are not used for new checkout.
 
 To run OpenVPM as a hosted service for many clinics, see [docs/production-deployment.md](docs/production-deployment.md).
 

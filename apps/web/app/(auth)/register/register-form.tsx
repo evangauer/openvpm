@@ -679,7 +679,7 @@ function RegisterPageInner({
             </button>
             <div className="flex flex-col items-stretch gap-2 sm:flex-row sm:items-center sm:gap-4">
               <p className="text-center text-xs text-slate-500">
-                {previewFirst ? "No card needed to look around." : cardFirst ? "Card required. No charge today." : hostedBilling ? "No card required." : "Free to self-host."}
+                {previewFirst ? "No card needed to look around." : cardFirst ? "Card required. $0.99 for your first month, then $99/month per location." : hostedBilling ? "No card required." : "Free to self-host."}
               </p>
               <Button
                 type="button"
@@ -722,9 +722,9 @@ function RegisterPageInner({
           <p className="mt-2 text-sm leading-6 text-slate-600">
             Choose your clinic country and create a password.
             {previewFirst
-              ? " Next, explore your workspace with sample data. Add a card when you're ready to start your free trial."
+              ? " Next, explore your workspace with sample data. Subscribe when you're ready."
               : cardFirst
-              ? " Next, add your card securely through Stripe to start your free trial."
+              ? " Next, pay $0.99 securely through Stripe for your first month."
               : hostedBilling
                 ? " Your free trial starts immediately."
                 : " Your self-hosted workspace is free."}
@@ -848,18 +848,18 @@ function RegisterPageInner({
 
             <p className="flex items-center justify-center gap-1.5 text-xs text-slate-500">
               <CheckCircle2 className="h-3.5 w-3.5 text-emerald-600" />
-              {hostedBilling ? `Free for ${trialDays} days.` : "Free, open-source software."}
-              {previewFirst ? " No card needed to look around." : cardFirst ? " Card required. No charge today." : hostedBilling ? " No credit card required." : ""}
+              {hostedBilling && !cardRequired ? `Free for ${trialDays} days.` : hostedBilling ? "" : "Free, open-source software."}
+              {previewFirst ? " No card needed to look around." : cardFirst ? " Card required. $0.99 for your first month, then $99/month per location." : hostedBilling ? " No credit card required." : ""}
             </p>
 
             {cardFirst && (
               <p className="text-center text-xs leading-5 text-slate-500">
-                After your {trialDays}-day trial, ${monthlyPriceUsd} USD/month per
+                After your first month, ${monthlyPriceUsd} USD/month per
                 active location, plus applicable taxes and usage overages.{" "}
                 <a href="https://openvpm.com/pricing" className="underline" target="_blank" rel="noreferrer">
                   View allowances and overage rates
                 </a>. Billing starts automatically. Cancel in Settings → Plan &amp;
-                Billing before the trial ends to avoid a subscription charge.
+                Billing before your next renewal.
               </p>
             )}
 

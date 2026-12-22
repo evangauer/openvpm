@@ -179,11 +179,32 @@ defined in `apps/web/lib/billing/catalog.ts` and `apps/web/lib/billing/plans.ts`
 staff, including 300 AI actions, 300 Scribe minutes, and 1,000 outbound text segments per location per month). Create Stripe prices
 that match what those files show, or change both together.
 
-Signup sends the new owner to Stripe Checkout to collect payment details; the
-14-day trial starts only after the signed subscription webhook confirms
-checkout. `HOSTED_NO_CARD_TRIAL=true` opts into an immediate no-card trial
-instead. If checkout is cancelled, the account is kept without a running trial
-and the owner can resume from **Settings → Plan & Billing**.
+For each subscription account, keep the old monthly price ID in
+`STRIPE_PRICE_CLOUD_LOCATION_PREVIOUS` for webhook and quantity sync. Set
+`STRIPE_PRICE_CLOUD_LOCATION` to a new USD $99 monthly licensed price and
+`STRIPE_COUPON_FIRST_MONTH` to a 99% off coupon with duration `once` covering
+the Cloud product. Use the `STRIPE_OPENVPM_` prefix for the dedicated account.
+Keep `HOSTED_NO_CARD_TRIAL=false`. Leave existing subscriptions in place.
+Verify in a sandbox that the first monthly invoice is $0.99 per location
+before tax and the renewal is $99. Annual checkout charges $790 up front.
+Canceled signups can resume in Settings → Plan & Billing.
+
+Checkout marks these subscriptions with `offer: first_month` in their Stripe
+metadata. While that first month runs:
+
+- The daily `billing-lifecycle` job emails the clinic twice before the first
+  regular charge, a little over a week ahead and again three to four days
+  ahead, with the date, the amount, and how to cancel. If a location is added
+  or closed after a notice, the next run sends the new amount. Visa and
+  Mastercard require notice before a low first period renews at a higher price,
+  so keep this job and email delivery running.
+- The first receipt states the next charge.
+- A location added before the renewal joins the bill at the renewal, with no
+  prorated charge at the regular price.
+
+After any price change, check `/api/health` on the new build before promoting
+it. Billing fails there while a setting signup needs is missing, or while the
+current and previous monthly prices are the same.
 
 ### Release lock
 
@@ -633,19 +654,23 @@ subscriptions to a second account without moving existing clinics or
 clinic-owned client payments. Configure the complete `STRIPE_OPENVPM_*` group
 from `.env.example`, then check it with
 `node apps/web/scripts/verify-openvpm-subscription-account.mjs`, which verifies
-identity, prices, meter tiers, cancellation, and the registered webhook without
-creating a customer or subscription. Add an event destination at
+identity, the first-month coupon, prices, meter tiers, the customer portal, and
+the registered webhook without creating a customer or subscription. The portal
+must cancel at the end of the paid period and must not offer the previous
+monthly price. Add an event destination at
 `https://app.example.com/api/webhooks/stripe-openvpm-subscription` for the same
 six subscription events listed above.
 
 New registrations record the second account once `STRIPE_OPENVPM_ACCOUNT_ID` is
-set; existing clinics keep the original key, prices, portal, meters, and
-webhook. Each handler verifies its own secret and scopes every clinic lookup to
-its account, and unknown account ownership fails closed. Prices, meters, portal
-configuration, tax registrations, and payment-method settings are
-account-specific; never copy IDs between accounts. Once any clinic is assigned
-to the second account, keep its credentials, webhook, and the account-routing
-code in place. To stop new assignments, unset `STRIPE_OPENVPM_ACCOUNT_ID`.
+set. An existing clinic with no Stripe customer or subscription moves to it when
+it opens Checkout; one that has been billed keeps the original key, prices,
+portal, meters, and webhook. Each handler verifies its own secret and scopes
+every clinic lookup to its account, and unknown account ownership fails closed.
+Prices, meters, portal configuration, tax registrations, and payment-method
+settings are account-specific; never copy IDs between accounts. Once any clinic
+is assigned to the second account, keep its credentials, webhook, and the
+account-routing code in place. To stop new assignments, unset
+`STRIPE_OPENVPM_ACCOUNT_ID`.
 
 ## Scheduled Jobs
 
@@ -660,9 +685,9 @@ refuses to run. Hosted-only jobs return early on self-hosted deployments.
 | `backup` | 03:00 daily | Practice backups |
 | `file-replicas` | every 5 minutes | Copy attachments to the replica store |
 | `usage-reconcile` | hourly | Report usage that has not reached Stripe meters yet |
-| `billing-lifecycle` | 14:00 daily | Trial reminders and lapsed-trial handling |
+| `billing-lifecycle` | 14:00 daily | Trial reminders, lapsed-trial handling, and first-month renewal notices |
 | `first-clinic-win` | hourly | First-real-visit email (hosted, default-off) |
-| `setup-recovery` | 15:00 daily | Setup nudges (hosted) |
+| `setup-recovery` | 15:00 daily | Setup nudges during a preview, trial, or first paid month (hosted) |
 | `checkout-recovery` | hourly | Checkout follow-up (hosted, default-off) |
 | `demo-followup` | hourly | Demo visitor follow-up (hosted, default-off) |
 | `build-followup` | hourly | Guided signup follow-up (hosted, default-off) |

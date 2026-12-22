@@ -21,7 +21,7 @@ import { opensClinicBuilder, pageSearchParams } from "@/lib/registration-entry";
 export const metadata: Metadata = {
   title: "Build your clinic - OpenVPM",
   description:
-    "See a day at your clinic on OpenVPM, in your name and colors, before you start your free trial.",
+    "See a day at your clinic on OpenVPM, in your name and colors, before you subscribe.",
 };
 
 // Reads hosted billing configuration at request time, like registration.

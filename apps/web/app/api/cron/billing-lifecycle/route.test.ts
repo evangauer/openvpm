@@ -51,6 +51,14 @@ const mocks = vi.hoisted(() => {
     withSystem: vi.fn(async (_db: unknown, fn: (tx: unknown) => unknown) =>
       fn(db),
     ),
+    sendFirstMonthRenewalNotices: vi.fn(async (_now: Date) => ({
+      candidates: 0,
+      sent: 0,
+      deduped: 0,
+      suppressed: 0,
+      failed: 0,
+      skipped: 0,
+    })),
   };
 });
 
@@ -65,6 +73,10 @@ vi.mock("@/lib/tenant-db", () => ({
 vi.mock("@/lib/billing/plans", () => ({
   billingEnforced: mocks.billingEnforced,
   CLOUD_LOCATION_UNIT_PRICE_MONTHLY_USD: 79,
+}));
+
+vi.mock("@/lib/billing/first-month-renewal-notices", () => ({
+  sendFirstMonthRenewalNotices: mocks.sendFirstMonthRenewalNotices,
 }));
 
 vi.mock("@/lib/cron-auth", () => ({
@@ -171,6 +183,7 @@ describe("billing lifecycle cron", () => {
     });
     expect(mocks.db.select).not.toHaveBeenCalled();
     expect(mocks.sendOptionalPlatformEmail).not.toHaveBeenCalled();
+    expect(mocks.sendFirstMonthRenewalNotices).not.toHaveBeenCalled();
     expect(mocks.reportCronHeartbeat).toHaveBeenCalledWith({
       job: "billing-lifecycle",
       status: "ok",
@@ -238,6 +251,39 @@ describe("billing lifecycle cron", () => {
         skipped: 0,
       },
     });
+  });
+
+  it("sends first-month renewal notices in the same run and counts them", async () => {
+    mocks.selectResults.push([practice()]);
+    mocks.sendFirstMonthRenewalNotices.mockResolvedValueOnce({
+      candidates: 5,
+      sent: 1,
+      deduped: 1,
+      suppressed: 1,
+      failed: 1,
+      skipped: 1,
+    });
+
+    const response = await GET(
+      new Request("https://openvpm.test/api/cron/billing-lifecycle"),
+    );
+
+    await expect(response.json()).resolves.toEqual({
+      sent: 2,
+      deduped: 1,
+      suppressed: 1,
+      failed: 1,
+      skipped: 1,
+    });
+    expect(mocks.sendFirstMonthRenewalNotices).toHaveBeenCalledWith(
+      new Date("2026-07-01T16:00:00Z"),
+    );
+    expect(mocks.reportCronHeartbeat).toHaveBeenCalledWith(
+      expect.objectContaining({
+        status: "degraded",
+        metrics: expect.objectContaining({ candidates: 6, sent: 2, failed: 1 }),
+      }),
+    );
   });
 
   it("dedupes trial-ending emails by the practice-local trial end date", async () => {

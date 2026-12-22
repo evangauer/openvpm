@@ -114,7 +114,7 @@ function PracticeLogin() {
           >
             {checkoutState === "success"
               ? "Checkout completed. Sign in to open your clinic workspace. Your billing status updates after Stripe confirms checkout."
-              : "Your account is saved, but your trial has not started. Sign in to resume secure checkout in Plan & Billing. No subscription charge was made."}
+              : "Your account is saved, but your subscription has not started. Sign in to resume secure checkout in Plan & Billing. No subscription charge was made."}
           </div>
         )}
         <form onSubmit={handleSubmit} className="space-y-4">

@@ -37,11 +37,11 @@ export function allottedPreviewState(
 }
 
 export const TRIAL_ACTION =
-  "Start your free trial to continue. No charge today. Everything you set up stays.";
+  "Subscribe to continue. Monthly plans cost $0.99 for the first month, then $99/month per location. Everything you set up stays.";
 export const PREVIEW_ENDED = `Your preview has ended. ${TRIAL_ACTION}`;
 export const PREVIEW_VERIFY_ADMIN =
   "Verify the registering administrator’s email before sending client email in preview.";
-export const PREVIEW_TRIAL_ONLY = `This tool requires a trial. ${TRIAL_ACTION}`;
+export const PREVIEW_TRIAL_ONLY = `This tool requires a subscription. ${TRIAL_ACTION}`;
 export function previewLimitMessage(resource: PreviewResource) {
   return resource === "uploadBytes"
     ? `This file exceeds your remaining preview upload space. ${TRIAL_ACTION}`
