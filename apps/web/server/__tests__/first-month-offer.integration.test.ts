@@ -145,6 +145,40 @@ integration("first-month offer (PostgreSQL)", () => {
       await expect(savedAccount(clinic.id)).resolves.toBe("openvpm");
     });
 
+    it("gives the offer once a free trial has ended, and not while it runs", async () => {
+      mocks.createSubscriptionCheckoutSession.mockResolvedValue({
+        url: "https://checkout.stripe.com/synthetic",
+      });
+      const ended = await newClinic({
+        billingStatus: "trialing",
+        trialEndsAt: new Date(Date.now() - 30 * DAY),
+      });
+      const running = await newClinic({
+        billingStatus: "trialing",
+        trialEndsAt: new Date(Date.now() + 7 * DAY),
+      });
+
+      await ended.checkout();
+      await running.checkout();
+      const [[first], [second]] = mocks.createSubscriptionCheckoutSession.mock.calls as [
+        [Record<string, unknown>],
+        [Record<string, unknown>],
+      ];
+      expect(first).toMatchObject({
+        practiceId: ended.id,
+        billingAccount: "openvpm",
+        firstMonthOffer: true,
+        trialEnd: null,
+        lineItems: [{ priceId: "price_monthly", quantity: 1 }],
+      });
+      expect(second).toMatchObject({
+        practiceId: running.id,
+        firstMonthOffer: false,
+        trialEnd: expect.any(Date),
+      });
+      await expect(savedAccount(ended.id)).resolves.toBe("openvpm");
+    });
+
     it("leaves a clinic with earlier billing on the account that holds it", async () => {
       const clinic = await newClinic({
         billingStatus: "canceled",

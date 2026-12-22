@@ -903,6 +903,65 @@ describe("lifecycle email branding", () => {
     expect(payload.html).not.toContain("reason=card");
   });
 
+  it("sends the come-back offer in words that fit how far the clinic got", async () => {
+    stubGrowthEmailEnv();
+    const { sendComebackOfferEmail } = await loadEmail();
+    const send = async (
+      overrides: Partial<Parameters<typeof sendComebackOfferEmail>[0]>,
+    ) => {
+      mocks.resendSend.mockClear();
+      await sendComebackOfferEmail({
+        to: "info@example.com",
+        practiceName: "Neighborhood Veterinary",
+        adminName: "Dr. Sam Rivera",
+        audience: "active",
+        when: "last year",
+        newSinceThen: true,
+        idempotencyKey: "lc:comeback-offer:v1:x",
+        ...overrides,
+      });
+      const [payload, options] = mocks.resendSend.mock.calls[0] ?? [];
+      // The words between the tags, as the reader sees them.
+      const text = [...String(payload.html).matchAll(/>([^<>]*)</g)]
+        .map(([, words]) => words)
+        .join("")
+        .replaceAll("&#x27;", "'")
+        .replace(/\s+/g, " ");
+      return { payload, options, text };
+    };
+
+    const active = await send({});
+    expect(active.payload).toMatchObject({
+      to: "info@example.com",
+      from: "Alex at OpenVPM <hello@mail.openvpm.com>",
+      subject: "Another look at OpenVPM for 99 cents?",
+      headers: { "List-Unsubscribe-Post": "List-Unsubscribe=One-Click" },
+    });
+    expect(active.options).toMatchObject({
+      idempotencyKey: "lc:comeback-offer:v1:x",
+    });
+    expect(active.payload.html).toContain("/settings?tab=billing");
+    expect(active.text).toContain("Hi Dr. Rivera,");
+    expect(active.text).toContain("added your own clients and visits");
+    expect(active.text).toContain("Since then, we've added visit forms");
+    expect(active.text).toContain(
+      "your first month back is $0.99 per location. After that it's $99 a month per location",
+    );
+    expect(active.text).toContain("Turn Neighborhood Veterinary back on");
+
+    const tried = await send({ audience: "tried", adminName: "Info" });
+    expect(tried.text).toContain("Hi there,");
+    expect(tried.text).toContain("Everything you set up is still there");
+    expect(tried.text).not.toContain("your own clients and visits");
+
+    const registered = await send({ audience: "registered", newSinceThen: false });
+    expect(registered.text).toContain("didn't get to the last step");
+    expect(registered.text).toContain("OpenVPM now has visit forms");
+    expect(registered.text).toContain("your first month is $0.99 per location");
+    expect(registered.text).toContain("Finish setting up Neighborhood Veterinary");
+    expect(registered.text).not.toContain("month back");
+  });
+
   it("sends an NPS survey with eleven signed score links", async () => {
     stubGrowthEmailEnv();
     const { sendNpsSurveyEmail } = await loadEmail();

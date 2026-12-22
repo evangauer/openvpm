@@ -463,6 +463,17 @@ describe("settings UI states", () => {
     expect(source).not.toContain("trialEnds.getTime() - Date.now()");
   });
 
+  it("shows an ended trial as ended and quotes the price Checkout will charge", () => {
+    expect(source).toContain(
+      'firstActivation && data.billingStatus === "trialing" && !data.hasFullAccess',
+    );
+    expect(source).toContain('? "Trial ended"');
+    expect(source).toContain("firstMonthOffer: data.firstMonthOffer,");
+    expect(source.indexOf('? "Trial ended"')).toBeLessThan(
+      source.indexOf("trial day${daysLeft"),
+    );
+  });
+
   it("keeps staff password copy and submit gating aligned to the shared policy", () => {
     expect(AUTH_PASSWORD_MIN_LENGTH).toBe(8);
     expect(AUTH_PASSWORD_MAX_LENGTH).toBe(128);

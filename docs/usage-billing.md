@@ -13,7 +13,7 @@ The numbers below live in one place in code: `CLOUD_USAGE_PRICING` in
 
 ## What a location includes
 
-New monthly Cloud subscriptions cost $0.99 per location for the first month and $99 per location per month thereafter, or $790 per location per year.
+A clinic's first monthly Cloud subscription costs $0.99 per location for the first month and $99 per location per month thereafter. That includes a clinic whose free trial ended without a subscription. A returning subscriber pays $99 from the start. Annual billing is $790 per location per year.
 A location added during that first month is billed from the first renewal.
 
 | Unit | Included per location, per usage period | Overage | Trial |

@@ -30,7 +30,10 @@ describe("legal pages", () => {
       `renews automatically at $${CLOUD_MONTHLY_PRICE_USD} per location per month`,
     );
     expect(terms).toContain(
-      `already had a free trial or a subscription pay $${CLOUD_MONTHLY_PRICE_USD} from the start`,
+      "So does a clinic whose free trial ended without a subscription.",
+    );
+    expect(terms).toContain(
+      `already had a subscription pay $${CLOUD_MONTHLY_PRICE_USD} from the start`,
     );
   });
 

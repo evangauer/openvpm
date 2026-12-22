@@ -3,7 +3,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import Image from "next/image";
 import { useSearchParams } from "next/navigation";
-import { signIn } from "next-auth/react";
+import { signIn, useSession } from "next-auth/react";
 import {
   ArrowLeft,
   ArrowRight,
@@ -91,6 +91,21 @@ function ProductImage({
   );
 }
 
+/** Shown for the moment it takes to sign in from a link that names a role. */
+function OpeningDemo() {
+  return (
+    <main id="main-content" className={styles.page}>
+      <div className={styles.opening} role="status">
+        <span className={styles.openingMark}>
+          <PawMark className={styles.brandMark} />
+        </span>
+        <h1>Opening the sample clinic…</h1>
+        <p>The pets and people are made up, so click whatever you like.</p>
+      </div>
+    </main>
+  );
+}
+
 export function DemoLogin() {
   const searchParams = useSearchParams();
   const visitorId = useFunnelVisitorId();
@@ -99,20 +114,43 @@ export function DemoLogin() {
     () => demoAttributionFromSearchParams(searchParams),
     [searchParams],
   );
+  // A link can name the role as well as the screen, so one click on a tool
+  // lands on the tool. If that fails, the visitor picks a role here instead.
+  const linkedRole = demoRoles.find(
+    ({ id }) => id === searchParams.get("role"),
+  );
+  const { data: session, status: sessionStatus } = useSession();
+  const linkFollowed = useRef(false);
   const landingTracked = useRef(false);
+  const gateTracked = useRef(false);
   const [previewTab, setPreviewTab] =
     useState<(typeof previewTabs)[number]["id"]>("whiteboard");
   const [error, setError] = useState("");
   const [loading, setLoading] = useState(false);
   const submitting = useRef(false);
+  const opening = Boolean(linkedRole) && !error;
   useEffect(() => {
     if (landingTracked.current) return;
     landingTracked.current = true;
     // The funnel endpoint drops query strings from paths, so where the
     // visitor came from travels as explicit, validated fields.
     trackFunnelEvent(FUNNEL_EVENTS.demoLand, attribution);
-    trackFunnelEvent(FUNNEL_EVENTS.demoGateViewed);
   }, [attribution]);
+  useEffect(() => {
+    if (opening || gateTracked.current) return;
+    gateTracked.current = true;
+    trackFunnelEvent(FUNNEL_EVENTS.demoGateViewed);
+  }, [opening]);
+  useEffect(() => {
+    if (!linkedRole || sessionStatus === "loading" || linkFollowed.current) {
+      return;
+    }
+    linkFollowed.current = true;
+    // Already in as this person. Signing in again would only use up one of the
+    // sign-ins this address gets each hour.
+    if (session?.user.role === linkedRole.id) window.location.replace(nextPath);
+    else void enterDemo(linkedRole);
+  });
 
   async function enterDemo(role: (typeof demoRoles)[number]) {
     if (submitting.current) return;
@@ -127,7 +165,9 @@ export function DemoLogin() {
         },
         { fetch, signIn },
       );
-      window.location.assign(nextPath);
+      // Going back should reach the page with the link, not open the demo again.
+      if (linkedRole) window.location.replace(nextPath);
+      else window.location.assign(nextPath);
     } catch (cause) {
       setError(
         cause instanceof Error
@@ -139,6 +179,7 @@ export function DemoLogin() {
       setLoading(false);
     }
   }
+  if (opening) return <OpeningDemo />;
   return (
     <main id="main-content" className={styles.page}>
       <header className={styles.header}>

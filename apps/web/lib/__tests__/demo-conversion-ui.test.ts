@@ -36,6 +36,13 @@ describe("demo conversion bridge UI", () => {
     expect(login).toContain("Start my clinic");
   });
 
+  it("opens a linked tool with a known role only, and counts the picker only when it shows", () => {
+    expect(login).toContain('({ id }) => id === searchParams.get("role")');
+    expect(login).toContain("if (opening || gateTracked.current) return;");
+    expect(login).toContain("if (linkedRole) window.location.replace(nextPath);");
+    expect(login).toContain("if (session?.user.role === linkedRole.id)");
+  });
+
   it("tracks signup land with acquisition context", () => {
     expect(register).toContain("FUNNEL_EVENTS.signupLand");
     expect(register).toContain("acquisition?.source");
