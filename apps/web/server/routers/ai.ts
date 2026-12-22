@@ -1,3 +1,4 @@
+import { soapProcedure } from "../soap-procedure";
 import { reservePreviewAi } from "@/lib/billing/preview-reservations";
 import { z } from "zod";
 import { eq, and, isNull, lt, gte, lte, sql, desc, inArray } from "drizzle-orm";
@@ -208,7 +209,7 @@ export const aiRouter = createRouter({
    * External AI scribes (Scribenote, VetRec, HappyDoc) POST here
    * to auto-populate SOAP notes for a patient visit.
    */
-  createSoapFromAI: protectedProcedure
+  createSoapFromAI: soapProcedure("ai")
     .use(requireRole("admin", "veterinarian"))
     .input(
       z.object({
@@ -266,8 +267,14 @@ export const aiRouter = createRouter({
             appointmentId: input.appointmentId,
             actor: { id: ctx.user.id, name: ctx.user.name },
             sections: normalizedNote,
+            rejectReviewMarkers: true,
           }),
         );
+        ctx.setSoapAudit(note.id, {
+          patientId: input.patientId,
+          appointmentId: input.appointmentId,
+          noteId: note.id,
+        });
         return { ...note, source };
       } catch (error) {
         if (error instanceof SoapLifecycleError) {
@@ -284,7 +291,7 @@ export const aiRouter = createRouter({
    * editor draft; the clinician reviews, edits, and explicitly finalizes it.
    * Gated like the agent: SOAP-writing roles + the hosted "agent" feature.
    */
-  draftSoapNote: protectedProcedure
+  draftSoapNote: soapProcedure("ai")
     .use(requireRole("admin", "veterinarian"))
     .use(requireFeature("agent"))
     .input(
@@ -390,6 +397,7 @@ export const aiRouter = createRouter({
         },
         { afterCommit: ctx.postCommitEffect },
       );
+      ctx.setSoapAudit(null, { patientId: input.patientId });
       return draft;
     }),
 

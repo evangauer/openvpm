@@ -51,7 +51,7 @@ type UserRole =
   | "front_desk"
   | "viewer";
 
-interface AppSession extends Session {
+export interface AppSession extends Session {
   user: {
     id: string;
     email: string;
@@ -232,7 +232,10 @@ export async function createTRPCContext(opts?: {
   };
 }
 
-const t = initTRPC.context<TRPCContext>().meta<{ platformAdminRead?: boolean }>().create({
+const t = initTRPC.context<TRPCContext>().meta<{
+  platformAdminRead?: boolean;
+  soapAudit?: boolean;
+}>().create({
   transformer: superjson,
   errorFormatter({ shape, error }) {
     return {
@@ -573,7 +576,7 @@ export const protectedProcedure = t.procedure.use(
         });
 
         if (
-          ([
+          (meta?.soapAudit || [
             "patientNotes.create",
             "offline.saveSoapDraft",
             "offlineField.prepare",
@@ -598,8 +601,8 @@ export const protectedProcedure = t.procedure.use(
 
         if (type === "mutation" && result.ok) {
           // Surface deferred clinical invariants while this transaction can
-          // still return a truthful procedure error. The audit is scheduled
-          // only after withTenant confirms the commit succeeded.
+          // still return a truthful procedure error. Only the generic audit
+          // runs after withTenant confirms the commit succeeded.
           await tx.execute(sql`set constraints all immediate`);
         }
 
@@ -630,8 +633,8 @@ export const protectedProcedure = t.procedure.use(
       }
       throw error;
     });
-    // Chart notes and recovered SOAP drafts write a required, content-free
-    // audit in the same transaction. Keep clinical text out of generic audits.
+    // SOAP procedures, chart notes and recovered offline drafts write a
+    // required, content-free audit in the same transaction.
     // Scribe calls carry a visit transcript or recording and write their own
     // content-free entry.
     // Audit other successful mutations after the tenant transaction committed.
@@ -639,6 +642,7 @@ export const protectedProcedure = t.procedure.use(
     if (
       type === "mutation" &&
       result.ok &&
+      !meta?.soapAudit &&
       !["patientNotes.create", "offline.saveSoapDraft", "offlineField.prepare", "offlineField.sync", "scribe.draftFromTranscript", "scribe.transcribeSegment", "scribe.transcribeVisitSegment", "scribe.draftVisitNote"].includes(path) &&
       !path.startsWith("labReports.")
     ) {
