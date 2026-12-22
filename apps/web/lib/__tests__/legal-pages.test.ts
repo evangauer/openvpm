@@ -1,5 +1,9 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
+import {
+  CLOUD_FIRST_MONTH_USD,
+  CLOUD_MONTHLY_PRICE_USD,
+} from "@/lib/billing/catalog";
 
 describe("legal pages", () => {
   it("publishes terms and privacy with the load-bearing commitments", () => {
@@ -14,6 +18,20 @@ describe("legal pages", () => {
     expect(privacy).toContain("We do not sell personal data");
     expect(privacy).toContain("row-level security");
     expect(privacy).toContain("hello@openvpm.com");
+  });
+
+  it("quotes the prices Checkout charges and who gets the first-month price", () => {
+    const terms = readFileSync("app/legal/terms/page.tsx", "utf8").replace(/\s+/g, " ");
+
+    expect(terms).toContain(
+      `new to OpenVPM Cloud pays $${CLOUD_FIRST_MONTH_USD} per active location for its first month`,
+    );
+    expect(terms).toContain(
+      `renews automatically at $${CLOUD_MONTHLY_PRICE_USD} per location per month`,
+    );
+    expect(terms).toContain(
+      `already had a free trial or a subscription pay $${CLOUD_MONTHLY_PRICE_USD} from the start`,
+    );
   });
 
   it("describes the analytics, demo, Scribe, and usage statistics the code runs", () => {

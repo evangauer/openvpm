@@ -6,7 +6,7 @@ export default function TermsPage() {
   return (
     <>
       <h1>Terms of Service</h1>
-      <p>Last updated: July 7, 2026</p>
+      <p>Last updated: December 21, 2026</p>
 
       <p>
         These terms cover OpenVPM Cloud, the hosted veterinary practice
@@ -48,10 +48,12 @@ export default function TermsPage() {
       <h2>Subscription fees</h2>
       <ul>
         <li>
-          New monthly Cloud subscriptions cost $0.99 per active location for the
-          first month and renew automatically at $99 per location per month.
-          Cancel in Plan &amp; Billing before your next renewal to avoid further
-          subscription charges.
+          A clinic that is new to OpenVPM Cloud pays $0.99 per active location
+          for its first month on the monthly plan. The plan then renews
+          automatically at $99 per location per month. Clinics that already had
+          a free trial or a subscription pay $99 from the start. Cancel in Plan
+          &amp; Billing before your next renewal to avoid further subscription
+          charges.
         </li>
         <li>
           Paid plans are billed through Stripe at the prices shown when you

@@ -59,7 +59,7 @@ export function TrialEndingEmail({
       brand={brand}
       preview={
         billingConnected
-          ? `Your OpenVPM trial ends ${whenLabel}. Your billing setup is connected.`
+          ? `Your OpenVPM trial ends ${whenLabel}, and your paid plan starts.`
           : `Your OpenVPM trial ends ${whenLabel}. Add billing and nothing changes.`
       }
       unsubscribeUrl={unsubscribeUrl}
@@ -70,7 +70,7 @@ export function TrialEndingEmail({
         Hi {practiceName}, your OpenVPM trial ends on{" "}
         <strong>{trialEndDate}</strong>.{" "}
         {billingConnected
-          ? "You already completed billing setup, so there is no need to add it again."
+          ? "Your paid plan starts then, and we'll charge the payment method you have on file. You already completed billing setup, so there is no need to add it again."
           : "Add billing now and nothing changes."}{" "}
         Your schedule, records, and everything you&apos;ve set up stay exactly
         as they are.
@@ -103,10 +103,19 @@ export function TrialEndingEmail({
         </Button>
       </Section>
 
-      <Paragraph muted>
-        If your trial lapses, your workspace simply becomes read only. Nothing
-        is deleted, and you can turn it back on anytime by adding a card.
-      </Paragraph>
+      {billingConnected ? (
+        <Paragraph muted>
+          If you cancel before {trialEndDate}, you won&apos;t be charged. Open
+          Plan &amp; Billing, choose Manage billing, and cancel your plan there.
+          Your workspace becomes read only when the trial ends, and nothing is
+          deleted.
+        </Paragraph>
+      ) : (
+        <Paragraph muted>
+          If your trial lapses, your workspace simply becomes read only. Nothing
+          is deleted, and you can turn it back on anytime by adding a card.
+        </Paragraph>
+      )}
     </EmailLayout>
   );
 }

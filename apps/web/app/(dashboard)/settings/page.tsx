@@ -74,7 +74,7 @@ import { useCurrencyFormatter } from "@/lib/locale/useCurrency";
 import { formatDateInputForTimeZone } from "@/lib/date-input";
 import { isSafeCheckoutRedirectUrl } from "@/lib/checkout-redirect";
 import { checkoutReturnFrom, withCheckoutReturn } from "@/lib/checkout-return";
-import { CLOUD_FIRST_MONTH_USD } from "@/lib/billing/catalog";
+import { firstChargeNote } from "@/lib/billing/first-charge-note";
 import { trialCalendarDaysLeft } from "@/lib/billing/trial-days";
 import { CloudBillingCadencePicker } from "@/components/billing/cloud-billing-cadence-picker";
 import { UsageCard } from "@/components/billing/usage-card";
@@ -1124,6 +1124,9 @@ function LocationsTab() {
     phone: "",
     isPrimary: false,
   });
+  const { data: billing } = trpc.subscription.get.useQuery(undefined, {
+    enabled: showAdd,
+  });
   const [editingId, setEditingId] = useState<string | null>(null);
   const [editForm, setEditForm] = useState<LocationForm>({
     name: "",
@@ -1253,6 +1256,12 @@ function LocationsTab() {
             />
             Make this the primary location
           </label>
+          {billing?.billingEnforced && billing.hasSubscription ? (
+            <p className="mt-3 text-sm text-muted-foreground">
+              Your plan is billed per location, so a new location adds to your
+              next bill.
+            </p>
+          ) : null}
           <div className="mt-4 flex gap-2">
             <Button
               size="sm"
@@ -1748,13 +1757,16 @@ function BillingTab() {
                       : `$${data.estimatedMonthlyBase} billed monthly`}
                   </p>
                   <p className="mt-1 text-xs text-muted-foreground">
-                    {pendingActivation
-                      ? selectedCadence === "month"
-                        ? `$${(CLOUD_FIRST_MONTH_USD * Math.max(1, data.locationCount)).toFixed(2)} for your first month, then automatic monthly renewal. Taxes and usage overages are extra.`
-                        : "Billed today and annually thereafter. Taxes and usage overages are extra."
-                      : data.billingStatus === "trialing"
-                      ? `No charge today. ${daysLeft} trial day${daysLeft === 1 ? "" : "s"} remaining.`
-                      : "Stripe securely collects and stores your payment method."}
+                    {firstChargeNote({
+                      newClinic: pendingActivation,
+                      // An ended trial keeps its status, but Checkout charges.
+                      trialDaysLeft:
+                        data.billingStatus === "trialing" && data.hasFullAccess
+                          ? daysLeft
+                          : null,
+                      cadence: selectedCadence,
+                      locationCount: data.locationCount,
+                    })}
                   </p>
                 </div>
                 {data.previewRemaining ? <StartFreeTrial cadence={selectedCadence} disabled={!availableCadences.includes(selectedCadence)} /> : <Button

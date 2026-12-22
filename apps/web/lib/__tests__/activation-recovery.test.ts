@@ -135,6 +135,7 @@ describe("activation recovery", () => {
       setupHelpRequested: false,
       hasVerifiedAdmin: true,
       hasAnyAdmin: true,
+      activated: false,
     };
 
     const cases = [
@@ -208,6 +209,16 @@ describe("activation recovery", () => {
           billingStatus: "active",
           trialState: "no_trial" as const,
           stage: "first_positive_payment" as const,
+        },
+        "Help a paying clinic reach its first real visit",
+      ],
+      [
+        {
+          ...base,
+          billingStatus: "active",
+          trialState: "no_trial" as const,
+          stage: "first_positive_payment" as const,
+          activated: true,
         },
         "Support retention and expansion",
       ],

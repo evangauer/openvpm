@@ -49,6 +49,8 @@ describe("separate subscription Stripe clients", () => {
     expect(params.subscription_data).not.toHaveProperty("trial_period_days");
     expect(params.subscription_data).not.toHaveProperty("trial_end");
     expect(params.line_items).toEqual([{ price: "price_new", quantity: 1 }]);
+    // The renewal notices and first receipt read this from the subscription.
+    expect(params.subscription_data.metadata).toMatchObject({ offer: "first_month" });
     account.coupons.retrieve.mockResolvedValueOnce({ valid: true, duration: "forever", percent_off: 99 });
     await expect(api.createSubscriptionCheckoutSession(data)).rejects.toThrow("Invalid Cloud");
     account.prices.retrieve.mockResolvedValueOnce({ active: true, currency: "usd", unit_amount: 7900, product: "prod_cloud" });
@@ -70,6 +72,7 @@ describe("separate subscription Stripe clients", () => {
       payment_method_collection: "always", mode: "subscription",
       subscription_data: expect.objectContaining({ trial_period_days: 14 }),
     }), expect.objectContaining({ idempotencyKey: expect.any(String) }));
+    expect(dedicated.checkout.sessions.create.mock.calls[0][0].subscription_data.metadata).not.toHaveProperty("offer");
     expect(dedicated.billingPortal.sessions.create).toHaveBeenCalledWith(expect.objectContaining({ customer: "cus_new", configuration: "bpc_openvpm" }));
     expect(legacy.checkout.sessions.create).not.toHaveBeenCalled();
     await api.createSubscriptionCheckoutSession({ ...checkout, customerId: "cus_existing" });
@@ -89,6 +92,14 @@ describe("separate subscription Stripe clients", () => {
     const api = await import("../stripe");
     await expect(api.createSubscriptionCheckoutSession({ ...checkout, billingAccount: "openvpm" })).rejects.toThrow("does not match");
     expect(mocks.clients.get("sk_test_openvpm").checkout.sessions.create).not.toHaveBeenCalled();
+  });
+
+  it("keeps checkout and the portal open for clinics already on the account once new ones stop joining", async () => {
+    vi.stubEnv("STRIPE_OPENVPM_ACCOUNT_ID", "");
+    const api = await import("../stripe");
+    await expect(api.createSubscriptionCheckoutSession({ ...checkout, billingAccount: "openvpm" })).resolves.toEqual({ url: "https://checkout.stripe.com/test" });
+    await expect(api.createBillingPortalSession({ customerId: "cus_new", returnUrl: "https://app.example.com/settings", billingAccount: "openvpm" })).resolves.toEqual({ url: "https://billing.stripe.com/test" });
+    expect(mocks.clients.get("sk_test_legacy").checkout.sessions.create).not.toHaveBeenCalled();
   });
 
   it("verifies each endpoint with its own secret and keeps tax configuration separate", async () => {

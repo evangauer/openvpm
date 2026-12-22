@@ -6,6 +6,7 @@ import {
   renderSetupRecoveryEmail,
   renderTrialEndingEmail,
   renderPaymentReceiptEmail,
+  renderFirstMonthRenewalEmail,
   renderPaymentFailedEmail,
   renderFirstClinicWinEmail,
   renderCheckoutRecoveryEmail,
@@ -22,6 +23,7 @@ import {
   createEmailPreferenceLinks,
   emailPreferenceRecipientHash,
 } from "@/lib/email-preferences";
+import type { RenewalTerms } from "@/lib/billing/first-month-offer";
 import { billingEnforced, TRIAL_DAYS } from "@/lib/billing/plans";
 import { PREVIEW_HOURS } from "@/lib/billing/preview";
 import {
@@ -1102,6 +1104,8 @@ export async function sendPaymentReceiptEmail(data: {
   amount: string;
   periodLabel: string;
   invoiceUrl?: string;
+  /** The first charge at the regular price, on a first-month receipt. */
+  nextCharge?: RenewalTerms;
   idempotencyKey?: string;
 }): Promise<{ success: boolean; id?: string; error?: string }> {
   const brand = openvpmBrand();
@@ -1111,6 +1115,35 @@ export async function sendPaymentReceiptEmail(data: {
     amount: data.amount,
     periodLabel: data.periodLabel,
     invoiceUrl: data.invoiceUrl,
+    billingUrl: `${brand.appUrl}/settings?tab=billing`,
+    nextCharge: data.nextCharge,
+  });
+  return sendEmail({
+    to: data.to,
+    subject,
+    html,
+    replyTo: brand.supportEmail,
+    idempotencyKey: data.idempotencyKey,
+  });
+}
+
+/** Billing notice sent before a low first month renews at the regular price. */
+export async function sendFirstMonthRenewalEmail(data: {
+  to: string;
+  practiceName: string;
+  renewal: RenewalTerms;
+  finalReminder?: boolean;
+  idempotencyKey: string;
+}): Promise<{ success: boolean; id?: string; error?: string }> {
+  const brand = openvpmBrand();
+  const { subject, html } = await renderFirstMonthRenewalEmail({
+    brand,
+    practiceName: data.practiceName,
+    amount: data.renewal.amount,
+    renewalDate: data.renewal.date,
+    breakdown: data.renewal.breakdown,
+    billingUrl: `${brand.appUrl}/settings?tab=billing`,
+    finalReminder: data.finalReminder,
   });
   return sendEmail({
     to: data.to,

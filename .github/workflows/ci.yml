@@ -392,6 +392,14 @@ jobs:
           USAGE_RECONCILE_DB_INTEGRATION: "1"
         run: pnpm --filter @openpims/web exec vitest run server/__tests__/usage-reconcile.integration.test.ts
 
+      # The low first month relies on a row lock at Checkout, two renewal
+      # notices that must go out once each, and setup reminders for clinics
+      # that never had a trial.
+      - name: Verify first-month offer
+        env:
+          FIRST_MONTH_OFFER_DB_INTEGRATION: "1"
+        run: pnpm --filter @openpims/web exec vitest run server/__tests__/first-month-offer.integration.test.ts
+
       # Execute the immutable provider-resolution insert validations and
       # evidence assertions against the fully migrated disposable database.
       - name: Execute SMS provider-resolution database contract

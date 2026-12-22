@@ -1,4 +1,6 @@
 import { readFileSync } from "node:fs";
+import type { SQL } from "drizzle-orm";
+import { PgDialect } from "drizzle-orm/pg-core";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 const mocks = vi.hoisted(() => ({
@@ -88,8 +90,17 @@ function createDb(selectResults: unknown[][]) {
     return builder;
   });
 
+  const updates: { values: unknown; where: SQL }[] = [];
+  const update = vi.fn(() => ({
+    set: (values: unknown) => ({
+      where: async (where: SQL) => void updates.push({ values, where }),
+    }),
+  }));
+
   return {
     select,
+    update,
+    updates,
     execute: vi.fn(async () => undefined),
     transaction: async (fn: (tx: unknown) => unknown) => fn({ select }),
   };
@@ -403,6 +414,26 @@ describe("subscription checkout", () => {
     );
   });
 
+  it("still opens in the last two days of a trial, which Stripe would refuse as too soon", async () => {
+    vi.stubEnv("STRIPE_PRICE_CLOUD_LOCATION", "price_location");
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date("2026-06-27T12:00:00Z"));
+    const trialEndsAt = new Date("2026-06-28T09:30:00Z");
+    const db = createDb([
+      [practice({ billingStatus: "trialing", trialEndsAt })],
+    ]);
+
+    await callerWithDb(db).createCheckout({ tier: "cloud" });
+
+    expect(mocks.createSubscriptionCheckoutSession).toHaveBeenCalledWith(
+      expect.objectContaining({
+        // The next full hour that is safely more than 48 hours away.
+        trialEnd: new Date("2026-06-29T13:00:00Z"),
+        firstMonthOffer: false,
+      })
+    );
+  });
+
   it("does not restart an expired historical trial", async () => {
     vi.stubEnv("STRIPE_PRICE_CLOUD_LOCATION", "price_location");
     vi.useFakeTimers();
@@ -479,7 +510,7 @@ describe("per-clinic subscription account", () => {
     vi.stubEnv("STRIPE_OPENVPM_PRICE_CLOUD_LOCATION", "price_openvpm");
     const db = createDb([
       [practice({ stripeBillingAccount: "openvpm" })],
-      [practice()],
+      [practice({ stripeCustomerId: "cus_legacy" })],
       [practice({ stripeBillingAccount: "openvpm", stripeCustomerId: "cus_openvpm" })],
       [practice({ stripeCustomerId: "cus_legacy" })],
     ]);
@@ -497,6 +528,44 @@ describe("per-clinic subscription account", () => {
     expect(mocks.createSubscriptionCheckoutSession).toHaveBeenNthCalledWith(2, expect.not.objectContaining({ billingAccount: "openvpm" }));
     expect(mocks.createBillingPortalSession).toHaveBeenNthCalledWith(1, expect.objectContaining({ billingAccount: "openvpm", customerId: "cus_openvpm" }));
     expect(mocks.createBillingPortalSession).toHaveBeenNthCalledWith(2, expect.not.objectContaining({ billingAccount: "openvpm" }));
+  });
+
+  it("moves a clinic that was never billed to the new account before opening Checkout", async () => {
+    vi.stubEnv("STRIPE_OPENVPM_ACCOUNT_ID", "acct_openvpm");
+    vi.stubEnv("STRIPE_PRICE_CLOUD_LOCATION", "price_legacy");
+    vi.stubEnv("STRIPE_OPENVPM_PRICE_CLOUD_LOCATION", "price_openvpm");
+    // Billing shows the plan that Checkout will sell, before anything is saved.
+    const before = createDb([[practice()]]);
+    await expect(callerWithDb(before).get()).resolves.toMatchObject({
+      billingOptions: [{ cadence: "month", purchasable: true }, { cadence: "year", purchasable: false }],
+    });
+    expect(before.update).not.toHaveBeenCalled();
+
+    const db = createDb([[practice({ stripeBillingAccount: "openvpm" })]]);
+    await callerWithDb(db).createCheckout({ tier: "cloud" });
+    // Saved ahead of the shared row lock, and only for a clinic with no billing.
+    expect(db.update.mock.invocationCallOrder[0]!).toBeLessThan(db.select.mock.invocationCallOrder[0]!);
+    expect(db.updates).toHaveLength(1);
+    expect(db.updates[0]!.values).toEqual({ stripeBillingAccount: "openvpm" });
+    const where = new PgDialect().sqlToQuery(db.updates[0]!.where);
+    expect(where.params).toEqual([PRACTICE_ID, false]);
+    for (const column of ["deleted_at", "stripe_billing_account", "stripe_customer_id", "stripe_subscription_id"]) {
+      expect(where.sql).toContain(`"practices"."${column}" is null`);
+    }
+    expect(mocks.createSubscriptionCheckoutSession).toHaveBeenCalledWith(expect.objectContaining({
+      billingAccount: "openvpm", lineItems: [{ priceId: "price_openvpm", quantity: 2 }], firstMonthOffer: true,
+    }));
+  });
+
+  it("leaves the account alone when there is only one", async () => {
+    vi.stubEnv("STRIPE_OPENVPM_ACCOUNT_ID", "");
+    vi.stubEnv("STRIPE_PRICE_CLOUD_LOCATION", "price_legacy");
+    const db = createDb([[practice()]]);
+    await callerWithDb(db).createCheckout({ tier: "cloud" });
+    expect(db.update).not.toHaveBeenCalled();
+    expect(mocks.createSubscriptionCheckoutSession).toHaveBeenCalledWith(expect.objectContaining({
+      lineItems: [{ priceId: "price_legacy", quantity: 2 }],
+    }));
   });
 
   it("fails closed for unrecognized account ownership and missing dedicated prices", async () => {
