@@ -28,8 +28,40 @@ integration("Disposable restore drill", () => {
     try {
       process.env.DATABASE_URL = source.appUrl;
       const scenario = await runGoldenClinic(source);
+      // A corrected note and a note with an addendum are each restored through
+      // their own database function.
+      const { recordsRouter } = await import("../routers/records");
+      const records = recordsRouter.createCaller(scenario.context());
+      const corrected = await records.replaceSoapNote({
+        patientId: scenario.patient.id,
+        sourceNoteId: scenario.soap.id,
+        operationId: randomUUID(),
+        reason: "Synthetic correction of the wrong finding",
+        subjective: "Synthetic corrected history",
+        objective: "Synthetic corrected exam",
+        assessment: "Synthetic corrected assessment",
+        plan: "Synthetic corrected plan",
+      });
+      await records.addSoapNoteAddendum({
+        patientId: scenario.patient.id,
+        noteId: corrected.id,
+        operationId: randomUUID(),
+        content: "Synthetic addendum",
+      });
+      const exported = await withTenantReadOnlySnapshot(
+        source.db,
+        scenario.practice.id,
+        (tx) =>
+          exportPracticeData(
+            tx,
+            scenario.practice.id,
+            new Date().toISOString(),
+          ),
+      );
+      expect(exported.soapNoteReplacements).toHaveLength(1);
+      expect(exported.soapNoteAddenda).toHaveLength(1);
       // Exercise the JSON download/upload boundary, including timestamp coercion.
-      const backup = JSON.parse(JSON.stringify(scenario.backup));
+      const backup = JSON.parse(JSON.stringify(exported));
       // Older backups have no visibility marker; those notes must stay private.
       for (const note of backup.clinicalNotes) {
         if (note.id === scenario.internalNote.id) delete note.isChartNote;
@@ -109,6 +141,8 @@ integration("Disposable restore drill", () => {
         "patients",
         "appointments",
         "soapNotes",
+        "soapNoteReplacements",
+        "soapNoteAddenda",
         "vitalSigns",
         "procedures",
         "invoices",
@@ -118,10 +152,19 @@ integration("Disposable restore drill", () => {
         "visitCloseouts",
       ] as const) {
         expect(restored[section].length, section).toBe(
-          scenario.backup[section].length,
+          exported[section].length,
         );
       }
-      expect(restored.soapNotes[0]).toMatchObject({
+      // Everything but the owning practice comes back exactly as it was saved.
+      for (const section of ["soapNoteReplacements", "soapNoteAddenda"] as const) {
+        expect(restored[section], section).toEqual(
+          exported[section].map((row) => ({ ...(row as object), practiceId })),
+        );
+      }
+      const restoredNotes = restored.soapNotes as { id: string }[];
+      expect(
+        restoredNotes.find((note) => note.id === scenario.soap.id),
+      ).toMatchObject({
         id: scenario.soap.id,
         subjective: scenario.soap.subjective,
         status: "finalized",

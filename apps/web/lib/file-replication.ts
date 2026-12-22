@@ -390,10 +390,10 @@ async function claimReplicaRows(input: {
           and (
             r.status <> 'available'
             or r.verified_at is null
-            or r.verified_at < ${input.staleBefore}
+            or r.verified_at < ${input.staleBefore.toISOString()}::timestamptz
             or f.storage_status <> 'available'
             or f.storage_verified_at is null
-            or f.storage_verified_at < ${input.staleBefore}
+            or f.storage_verified_at < ${input.staleBefore.toISOString()}::timestamptz
           )
           and (r.next_attempt_at is null or r.next_attempt_at <= now())
           and (r.lease_token is null or r.lease_expires_at < now())
@@ -502,7 +502,7 @@ async function transitionSignedConsentFileStorage(
       ${input.fileSizeBytes}::integer,
       ${input.expectedStatus}::public.file_storage_status,
       ${input.nextStatus}::public.file_storage_status,
-      ${input.storageVerifiedAt}::timestamptz,
+      ${input.storageVerifiedAt?.toISOString() ?? null}::timestamptz,
       ${input.objectEtag}::text,
       ${input.objectVersionId}::text
     ) as transitioned
@@ -1375,18 +1375,18 @@ export async function getFileReplicaCoverage(
   activeFiles: number;
   coveragePct: number;
 }> {
-  const freshAfter = new Date(Date.now() - VERIFY_AFTER_MS);
+  const freshAfter = new Date(Date.now() - VERIFY_AFTER_MS).toISOString();
   return withSystem(db, async (tx) => {
     const result = await tx.execute(sql`
       select
         count(*) filter (
-          where r.status = 'available' and r.verified_at >= ${freshAfter}
+          where r.status = 'available' and r.verified_at >= ${freshAfter}::timestamptz
         )::int as "available",
         count(*) filter (
           where r.status is null
              or r.status <> 'available'
              or r.verified_at is null
-             or r.verified_at < ${freshAfter}
+             or r.verified_at < ${freshAfter}::timestamptz
         )::int as "backlog",
         count(*)::int as "activeFiles"
       from files f

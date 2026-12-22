@@ -1,4 +1,4 @@
-import { and, desc, eq, inArray, isNull, sql } from "drizzle-orm";
+import { and, desc, eq, gte, inArray, isNull, sql } from "drizzle-orm";
 import {
   communications,
   locationMessaging,
@@ -632,7 +632,7 @@ async function carrierReconciliationEvidence(
           messagingRegistrationEvents.reasonCode,
           "carrier_registration_reconciled",
         ),
-        sql`${messagingRegistrationEvents.createdAt} >= ${cutoff}`,
+        gte(messagingRegistrationEvents.createdAt, cutoff),
         event.a2pBrandId
           ? eq(messagingRegistrationEvents.providerBrandId, event.a2pBrandId)
           : sql`true`,

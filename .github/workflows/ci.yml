@@ -380,6 +380,13 @@ jobs:
           SMS_QUEUE_DB_INTEGRATION: "1"
         run: pnpm --filter @openpims/web exec vitest run lib/messaging/__tests__/sms-operations-queues.integration.test.ts
 
+      # The hourly billing job recovers texts whose usage was never recorded.
+      # Its unit tests mock the database, so run its real queries here.
+      - name: Verify hourly usage reconciliation
+        env:
+          USAGE_RECONCILE_DB_INTEGRATION: "1"
+        run: pnpm --filter @openpims/web exec vitest run server/__tests__/usage-reconcile.integration.test.ts
+
       # Execute the immutable provider-resolution insert validations and
       # evidence assertions against the fully migrated disposable database.
       - name: Execute SMS provider-resolution database contract
