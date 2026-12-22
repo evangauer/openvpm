@@ -16,6 +16,10 @@ export type { DemoFollowupEmailProps } from "./src/templates/DemoFollowupEmail";
 export type { TrialUsage } from "./src/templates/TrialEndingEmail";
 export type { TeamInviteEmailProps } from "./src/templates/TeamInviteEmail";
 export type { TrialWinbackEmailProps } from "./src/templates/TrialWinbackEmail";
+export type {
+  ComebackOfferAudience,
+  ComebackOfferEmailProps,
+} from "./src/templates/ComebackOfferEmail";
 export type { AdoptionEmailProps, AdoptionTip } from "./src/templates/AdoptionEmail";
 export type { NpsSurveyEmailProps } from "./src/templates/NpsSurveyEmail";
 export type { BuildFollowupEmailProps } from "./src/templates/BuildFollowupEmail";

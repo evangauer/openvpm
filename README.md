@@ -398,7 +398,7 @@ Self-hosting stays fully unlocked and free. Leave `HOSTED_BILLING_ENABLED` unset
 
 OpenVPM Cloud is the hosted service for clinics that do not want to run infrastructure. Billing starts at secure Stripe checkout and renews automatically until canceled in Plan & Billing.
 
-- $0.99 for a new clinic's first month on the monthly plan, then $99/month per active, non-deleted location, with unlimited staff (all roles included)
+- $99/month per active, non-deleted location, with unlimited staff (all roles included). A clinic's first monthly subscription starts with a $0.99 first month, also when an earlier free trial has ended
 - $790/year per active location, with unlimited staff
 - Included monthly AI allowance and, for activated texting pilots, an SMS allowance; configured overages use Stripe meters
 - Enterprise deployments are custom/contact-sales
@@ -442,6 +442,7 @@ translated UI or supported card payments.
 Thanks to [everyone who contributes](https://github.com/evangauer/openvpm/graphs/contributors) to OpenVPM, including:
 
 - [@katsushi2441](https://github.com/katsushi2441) — Japan clinic region, locale formatting, and regional defaults ([#343](https://github.com/evangauer/openvpm/pull/343)).
+- [@likrant](https://github.com/likrant) — [Ukrainian terminology for client and patient registration](https://github.com/evangauer/openvpm/issues/544) and [draft translations in four languages](https://github.com/likrant/openvpm/pull/1).
 
 ### Areas Where We Need Help
 

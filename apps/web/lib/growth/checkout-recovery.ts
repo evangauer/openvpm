@@ -133,9 +133,3 @@ export function isStopReason(value: unknown): value is StopReason {
 }
 
 export const STOP_REASON_NOTE_MAX_LENGTH = 500;
-
-/** First word of the admin's name, for a personal greeting. */
-export function greetingName(name: string | null | undefined): string | null {
-  const first = name?.trim().split(/\s+/)[0];
-  return first && first.length <= 40 ? first : null;
-}

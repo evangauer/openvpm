@@ -15,6 +15,51 @@
 .page h1:focus {
   outline: none;
 }
+.opening {
+  min-height: 100svh;
+  padding: 24px;
+  display: grid;
+  place-content: center;
+  justify-items: center;
+  text-align: center;
+}
+.opening h1 {
+  margin-top: 22px;
+  font-family: var(--font-dm-sans), sans-serif;
+  font-size: 28px;
+  font-weight: 600;
+  letter-spacing: -0.9px;
+}
+.opening p {
+  margin-top: 8px;
+  font-size: 14px;
+  color: #64736d;
+}
+.openingMark {
+  width: 56px;
+  height: 56px;
+  border-radius: 17px;
+  display: grid;
+  place-items: center;
+  color: white;
+  background: #0d9488;
+  animation: breathe 1.3s ease-in-out infinite;
+}
+.openingMark .brandMark {
+  width: 32px;
+  height: 32px;
+}
+@keyframes breathe {
+  50% {
+    transform: scale(0.93);
+    opacity: 0.75;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .openingMark {
+    animation: none;
+  }
+}
 .header {
   height: 88px;
   padding: 0 4.2%;
