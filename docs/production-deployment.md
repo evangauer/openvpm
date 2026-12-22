@@ -537,11 +537,12 @@ The come-back offer looks back, so it starts on ISO dates you choose. From
 `COMEBACK_OFFER_ACTIVE_AT` it goes to trial clinics that added their own clients
 and visits, and from `COMEBACK_OFFER_OTHERS_AT` to the rest. Leave the first
 blank to keep it off, or the second blank to hold the rest. Each group closes
-two weeks after its date. It leaves out clinics that were here in the 30 days
-before the first date, chose to self-host, already said why they stopped, were
-told an earlier email was the last one, or signed up with an address nobody
-confirmed. Once the first date is set, every run logs a `[comeback-offer]` line
-with counts of who is waiting, left out, emailed, and subscribed.
+two weeks after its date. At most 40 emails go out a day, so a longer list takes
+several days. It leaves out clinics that were here in the 30 days before the
+first date, chose to self-host, already said why they stopped, were told an
+earlier email was the last one, or signed up with an address nobody confirmed.
+Once the first date is set, every run logs a `[comeback-offer]` line with counts
+of who is waiting, left out, emailed, and subscribed.
 
 Personal follow-ups use `GROWTH_SENDER_NAME` as the display name and
 `GROWTH_SENDER_REPLY_TO` as the reply inbox; `GROWTH_BOOKING_URL` adds an

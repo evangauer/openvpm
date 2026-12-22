@@ -140,11 +140,11 @@ integration("come-back offer (PostgreSQL)", () => {
 
   const signedUpOnly = { billingStatus: "none", trialEndsAt: null, createdAt: SIGNED_UP };
 
-  async function send(now: Date) {
+  async function send(now: Date, limit?: number) {
     const { sendComebackOffers } = await import("@/lib/growth/comeback-offer");
     mocks.sendComebackOfferEmail.mockClear();
     vi.mocked(console.info).mockClear();
-    const tally = await sendComebackOffers(now);
+    const tally = await sendComebackOffers(now, limit);
     const [label, line] = vi.mocked(console.info).mock.calls[0] ?? [];
     return {
       tally,
@@ -309,6 +309,31 @@ integration("come-back offer (PostgreSQL)", () => {
       emailed: ["first@example.com"],
     });
     await expect(db.select().from(communications)).resolves.toHaveLength(1);
+  });
+
+  it("stops at the daily limit and sends the rest the next day", async () => {
+    const left = (day: number) => ({ createdAt: new Date(Date.UTC(2026, 6, day)) });
+    await clinic("first", left(1), { visits: "own" });
+    const answering = await clinic("answering", left(2), { visits: "own" });
+    await clinic("third", left(3), { visits: "own" });
+    await clinic("fourth", left(4), { visits: "own" });
+    mocks.sendComebackOfferEmail.mockImplementation(async (): Promise<SendResult> => {
+      await db
+        .update(practices)
+        .set({ settings: { growthLead: { stopReasonAt: "2027-01-05T16:00:01Z" } } })
+        .where(eq(practices.id, answering));
+      return { success: true, id: "synthetic-email" };
+    });
+
+    // The clinic that answered gets no email, so it doesn't use up the limit.
+    await expect(send(run(5), 2)).resolves.toMatchObject({
+      tally: { ...none, candidates: 4, sent: 2, suppressed: 1 },
+      emailed: ["first@example.com", "third@example.com"],
+    });
+    await expect(send(run(6), 2)).resolves.toMatchObject({
+      tally: { ...none, candidates: 1, sent: 1 },
+      emailed: ["fourth@example.com"],
+    });
   });
 
   it("tries again after an outage, but never an address the provider refused", async () => {
