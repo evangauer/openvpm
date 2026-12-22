@@ -43,8 +43,14 @@ try {
     const meter = await client.billing.meters.retrieve(p.recurring.meter);
     if (meter.status !== "active" || meter.event_name !== expectedEventName || meter.default_aggregation?.formula !== "sum") throw new Error(`Invalid ${name} meter binding.`);
   }
-  const portal = await client.billingPortal.configurations.retrieve(get("BILLING_PORTAL_CONFIGURATION"));
-  if (!portal.active || !portal.features.subscription_cancel.enabled || !portal.features.payment_method_update.enabled) throw new Error("The customer portal must allow cancellation and payment-method updates.");
+  const portal = await client.billingPortal.configurations.retrieve(get("BILLING_PORTAL_CONFIGURATION"), { expand: ["features.subscription_update.products"] });
+  const { subscription_cancel: cancel, subscription_update: update, payment_method_update: paymentMethod } = portal.features;
+  if (!portal.active || !cancel.enabled || !paymentMethod.enabled) throw new Error("The customer portal must allow cancellation and payment-method updates.");
+  // The renewal emails tell a clinic it keeps the month it paid for.
+  if (cancel.mode !== "at_period_end") throw new Error("The customer portal must cancel at the end of the paid period.");
+  const previousPrice = get("PRICE_CLOUD_LOCATION_PREVIOUS");
+  if (previousPrice === get("PRICE_CLOUD_LOCATION")) throw new Error("The current monthly price is still the previous one.");
+  if (previousPrice && update.enabled && update.products?.some((product) => product.prices.includes(previousPrice))) throw new Error("The customer portal still offers the previous monthly price.");
   const events = ["checkout.session.completed", "customer.subscription.created", "customer.subscription.updated", "customer.subscription.deleted", "invoice.payment_succeeded", "invoice.payment_failed"];
   const destination = "https://app.openvpm.com/api/webhooks/stripe-openvpm-subscription";
   let webhookReady = false;

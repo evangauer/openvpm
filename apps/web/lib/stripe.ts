@@ -9,6 +9,7 @@ import {
 } from "@/lib/stripe-config";
 import { envFlagEnabled } from "@/lib/env-bool";
 import { CLOUD_MONTHLY_PRICE_USD, CLOUD_FIRST_MONTH_USD, type BillingCadence } from "@/lib/billing/catalog";
+import { FIRST_MONTH_OFFER } from "@/lib/billing/first-month-offer";
 import { subscriptionBillingAccount, subscriptionBillingEnv, type SubscriptionBillingAccount } from "@/lib/billing/stripe-accounts";
 import {
   supportsInvoiceCardCurrency,
@@ -619,6 +620,8 @@ export function buildSubscriptionCheckoutSessionParams(data: {
     practiceId: data.practiceId,
     billingCadence,
     source: data.source ?? "settings",
+    // Read back from the subscription for the renewal notices and receipt.
+    ...(coupon ? { offer: FIRST_MONTH_OFFER } : {}),
   };
   return {
     mode: "subscription",

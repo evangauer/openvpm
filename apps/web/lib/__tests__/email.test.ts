@@ -736,7 +736,9 @@ describe("lifecycle email branding", () => {
       },
     });
     expect(payload.html).toContain("https://app.openvpm.com/?setup=resume");
-    expect(payload.html).toContain("no call or credit card required");
+    expect(payload.html).toContain("You don&#x27;t need to book a call.");
+    // Monthly plans take a card at signup, so the reminder can't rule one out.
+    expect(payload.html).not.toContain("credit card");
     expect(payload.html).toContain("do not email patient files");
     expect(payload.html).toContain("/email-preferences?token=");
   });
@@ -1140,6 +1142,92 @@ describe("lifecycle email branding", () => {
         replyTo: "support@openvpm.com",
         to: "owner@example.com",
       }),
+    );
+  });
+});
+
+describe("subscription billing email", () => {
+  const text = (html: string) =>
+    html
+      .replace(/<!--.*?-->/g, "")
+      .replace(/<[^>]+>/g, " ")
+      .replaceAll("&#x27;", "'")
+      .replaceAll("&amp;", "&")
+      .replace(/\s+/g, " ");
+  const terms = {
+    amount: "$198.00",
+    date: "January 21, 2027",
+    breakdown: "2 locations × $99.00 a month",
+  };
+
+  async function sentBy(
+    send: (email: typeof import("../email")) => Promise<unknown>,
+  ) {
+    vi.stubEnv("RESEND_API_KEY", "re_test");
+    vi.stubEnv("NEXT_PUBLIC_APP_URL", "https://app.openvpm.com");
+    mocks.resendSend.mockResolvedValue({ data: { id: "email-1" } });
+    await expect(send(await loadEmail())).resolves.toEqual({
+      success: true,
+      id: "email-1",
+    });
+    return mocks.resendSend.mock.calls.at(-1)![0] as {
+      subject: string;
+      html: string;
+      headers?: Record<string, string>;
+    };
+  }
+
+  it("says how to cancel on every receipt, and what comes next in the first month", async () => {
+    const receipt = {
+      to: "owner@example.com",
+      practiceName: "Neighborhood Veterinary",
+      amount: "$1.98",
+      periodLabel: "December 21, 2026 – January 21, 2027",
+    };
+    const regular = await sentBy((email) => email.sendPaymentReceiptEmail(receipt));
+    expect(regular.subject).toBe("Your OpenVPM receipt for $1.98");
+    expect(regular.html).toContain("https://app.openvpm.com/settings?tab=billing");
+    expect(text(regular.html)).toContain(
+      "cancel your plan, open Plan & Billing and choose Manage billing.",
+    );
+    expect(text(regular.html)).not.toContain("Next charge");
+
+    const first = await sentBy((email) =>
+      email.sendPaymentReceiptEmail({ ...receipt, nextCharge: terms }),
+    );
+    expect(text(first.html)).toContain("Next charge $198.00 on January 21, 2027");
+    expect(text(first.html)).toContain(
+      "2 locations × $99.00 a month, plus any tax and extra usage. Your plan renews every month at this price until you cancel.",
+    );
+  });
+
+  it("names the date, the amount and how to cancel before the first regular charge", async () => {
+    const notice = {
+      to: "owner@example.com",
+      practiceName: "Neighborhood Veterinary",
+      renewal: terms,
+      idempotencyKey: "notice-1",
+    };
+    const first = await sentBy((email) => email.sendFirstMonthRenewalEmail(notice));
+    expect(first.subject).toBe(
+      "Your OpenVPM plan renews on January 21, 2027 for $198.00",
+    );
+    // A billing notice goes out whatever the marketing choice, so it must not
+    // offer an unsubscribe that would not stop it.
+    expect(first.headers ?? {}).not.toHaveProperty("List-Unsubscribe");
+    expect(first.html).not.toContain("/email-preferences");
+    expect(first.html).toContain('href="https://app.openvpm.com/settings?tab=billing"');
+    const body = text(first.html);
+    expect(body).toContain("Next charge $198.00 on January 21, 2027");
+    expect(body).toContain("2 locations × $99.00 a month");
+    expect(body).toContain("cancel before January 21, 2027");
+    expect(body).toContain("choose Manage billing, and cancel your plan there");
+
+    const final = await sentBy((email) =>
+      email.sendFirstMonthRenewalEmail({ ...notice, finalReminder: true }),
+    );
+    expect(final.subject).toBe(
+      "Reminder: your OpenVPM plan renews on January 21, 2027 for $198.00",
     );
   });
 });

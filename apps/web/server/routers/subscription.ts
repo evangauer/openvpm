@@ -36,7 +36,12 @@ import {
   type BillingSyncState,
 } from "@/lib/billing/subscription-sync";
 import { appBaseUrl } from "@/lib/app-url";
-import { subscriptionBillingAccount, type SubscriptionBillingAccount } from "@/lib/billing/stripe-accounts";
+import {
+  checkoutBillingAccount,
+  newSubscriptionBillingAccount,
+  subscriptionBillingAccount,
+  type SubscriptionBillingAccount,
+} from "@/lib/billing/stripe-accounts";
 import { billingContactEmail } from "@/lib/billing/contact";
 import { RECOVERY_HOLD_BLOCK_MESSAGE } from "@/lib/recovery-hold";
 
@@ -127,7 +132,7 @@ export const subscriptionRouter = createRouter({
       throw practiceNotFound();
     }
 
-    const billingAccount = subscriptionBillingAccount(practice.stripeBillingAccount);
+    const billingAccount = checkoutBillingAccount(practice);
     const enforced = billingEnforced();
     let counts = await countBillableLocationsAndSeats(ctx.db, ctx.practiceId);
     let billingSync: BillingSyncState | null = await readBillingSyncState(
@@ -240,10 +245,29 @@ export const subscriptionRouter = createRouter({
     )
     .mutation(async ({ ctx, input }) => {
       const plan = PLANS[input.tier];
+      // A clinic that has never been billed joins the account for new clinics.
+      // That account's webhook only accepts clinics saved with it, so save it
+      // before Checkout opens. This runs ahead of the shared lock below, or two
+      // clicks at once would each hold that lock and wait on the other.
+      const newAccount = newSubscriptionBillingAccount();
+      if (newAccount !== "legacy") {
+        await ctx.db
+          .update(practices)
+          .set({ stripeBillingAccount: newAccount })
+          .where(
+            and(
+              activePracticeWhere(ctx.practiceId),
+              isNull(practices.stripeBillingAccount),
+              isNull(practices.stripeCustomerId),
+              isNull(practices.stripeSubscriptionId),
+              eq(practices.recoveryHold, false),
+            ),
+          );
+      }
       const [practice] = await ctx.db
         .select({
           stripeCustomerId: practices.stripeCustomerId,
-        stripeBillingAccount: practices.stripeBillingAccount,
+          stripeBillingAccount: practices.stripeBillingAccount,
           stripeSubscriptionId: practices.stripeSubscriptionId,
           email: practices.email,
           billingStatus: practices.billingStatus,
