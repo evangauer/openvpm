@@ -30,6 +30,16 @@ async function loadEmailBrand() {
   return import("@openpims/email");
 }
 
+/** The words a person reads. React writes `<!-- -->` between joined text. */
+function readable(html: string) {
+  return html
+    .replaceAll("<!-- -->", "")
+    .replace(/<[^>]+>/g, " ")
+    .replaceAll("&#x27;", "'")
+    .replaceAll("&amp;", "&")
+    .replace(/\s+/g, " ");
+}
+
 afterEach(() => {
   vi.useRealTimers();
   vi.clearAllMocks();
@@ -1007,7 +1017,7 @@ describe("lifecycle email branding", () => {
     expect(payload.html).toContain("Review billing");
     expect(payload.html).toContain("no need to add it again");
     // A saved card is charged when the trial ends, so the reminder says so.
-    const body = payload.html.replace(/<!--.*?-->/g, "").replaceAll("&#x27;", "'");
+    const body = readable(payload.html);
     expect(body).toContain("we'll charge the payment method you have on file");
     expect(body).toContain("If you cancel before August 12, 2026, you won't be charged.");
     expect(body).not.toContain("If your trial lapses");
@@ -1152,13 +1162,6 @@ describe("lifecycle email branding", () => {
 });
 
 describe("subscription billing email", () => {
-  const text = (html: string) =>
-    html
-      .replace(/<!--.*?-->/g, "")
-      .replace(/<[^>]+>/g, " ")
-      .replaceAll("&#x27;", "'")
-      .replaceAll("&amp;", "&")
-      .replace(/\s+/g, " ");
   const terms = {
     amount: "$198.00",
     date: "January 21, 2027",
@@ -1192,16 +1195,16 @@ describe("subscription billing email", () => {
     const regular = await sentBy((email) => email.sendPaymentReceiptEmail(receipt));
     expect(regular.subject).toBe("Your OpenVPM receipt for $1.98");
     expect(regular.html).toContain("https://app.openvpm.com/settings?tab=billing");
-    expect(text(regular.html)).toContain(
+    expect(readable(regular.html)).toContain(
       "cancel your plan, open Plan & Billing and choose Manage billing.",
     );
-    expect(text(regular.html)).not.toContain("Next charge");
+    expect(readable(regular.html)).not.toContain("Next charge");
 
     const first = await sentBy((email) =>
       email.sendPaymentReceiptEmail({ ...receipt, nextCharge: terms }),
     );
-    expect(text(first.html)).toContain("Next charge $198.00 on January 21, 2027");
-    expect(text(first.html)).toContain(
+    expect(readable(first.html)).toContain("Next charge $198.00 on January 21, 2027");
+    expect(readable(first.html)).toContain(
       "2 locations × $99.00 a month, plus any tax and extra usage. Your plan renews every month at this price until you cancel.",
     );
   });
@@ -1222,7 +1225,7 @@ describe("subscription billing email", () => {
     expect(first.headers ?? {}).not.toHaveProperty("List-Unsubscribe");
     expect(first.html).not.toContain("/email-preferences");
     expect(first.html).toContain('href="https://app.openvpm.com/settings?tab=billing"');
-    const body = text(first.html);
+    const body = readable(first.html);
     expect(body).toContain("Next charge $198.00 on January 21, 2027");
     expect(body).toContain("2 locations × $99.00 a month");
     expect(body).toContain("cancel before January 21, 2027");
