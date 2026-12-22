@@ -161,6 +161,12 @@ visitor once.
 
 Browser counts can differ from clinic records, because browsers can block them.
 
+Known bots, such as search crawlers, link previews, and page testers, are left
+out by the name they send (`apps/web/lib/known-bots.ts`). Bots that pose as a
+normal browser still count. Visits saved before this check include known bots,
+so visitor counts drop when a deployment picks it up without any people being
+lost.
+
 The clinic report places each registered clinic that is not activated at its
 last recorded step. Clinics with no record of using their workspace are split
 by payment-method evidence; neither group shows why the clinic stopped. The
