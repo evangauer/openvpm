@@ -1,6 +1,7 @@
 "use client";
 
 import { PreviewAllotments, PreviewRefusalAction, StartFreeTrial } from "@/components/layout/preview-allotments";
+import { ClinicRehearsal } from "@/components/settings/clinic-rehearsal";
 import { ImportRowIssues } from "@/components/settings/import-row-issues";
 
 import { useState, useCallback, useEffect, useRef, Suspense } from "react";
@@ -4366,6 +4367,10 @@ function DataTab() {
             Choose the system you are moving from before selecting an import.
           </p>
         )}
+
+        {migrationSource && migrationSource !== "shepherd" ? (
+          <ClinicRehearsal key={migrationSource} />
+        ) : null}
 
         {/* Import mode selector */}
         <div className="flex flex-wrap gap-2 mb-4">

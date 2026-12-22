@@ -20,6 +20,8 @@ jobs:
         include:
           - name: Golden clinic workflow
             test: golden-clinic
+          - name: Clinic CSV migration rehearsal
+            test: clinic-rehearsal
           - name: Disposable restore drill
             test: disposable-restore
           - name: Newsletter consent and delivery
@@ -45,6 +47,7 @@ jobs:
       DATABASE_URL: postgresql://openpims:openpims@localhost:5432/openpims
       OPENPIMS_APP_DB_PASSWORD: openpims_app
       GOLDEN_CLINIC_DB_INTEGRATION: "1"
+      CLINIC_REHEARSAL_DB_TEST: "1"
       DISPOSABLE_RESTORE_DB_INTEGRATION: "1"
       NEWSLETTER_DB_INTEGRATION: "1"
       SCRIBE_DB_INTEGRATION: "1"
