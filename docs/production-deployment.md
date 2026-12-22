@@ -536,15 +536,14 @@ optional scheduling link. Answers to the signed `/feedback/stop-reason` and
 when it is set. Feedback links are signed with `EMAIL_PREFERENCE_SIGNING_SECRET`
 and only preselect an answer, so link scanners never submit one.
 
-Signup experiments are also hosted-only and default to 0%:
-`HOSTED_PREVIEW_PERCENT` sends that share of card-required signups into a 72-hour
-preview on sample data before the card step (email, texting, AI, uploads, and
-payments wait for a card-backed trial), and `HOSTED_BUILDER_PERCENT` gives that
-share the guided `/start` signup instead of the standard form at `/register`.
-Links to either page follow the share, so setting it to 0 and redeploying
-returns every new signup to the standard form; a link that reopens a saved
-walkthrough still works. Assignment is a stable hash of the anonymous funnel
-visitor id. The platform-admin page compares the arms.
+New visitors to `/register` and `/start` get the same single-page signup.
+Hosted clinics can reopen a saved build or use `/start?walkthrough=1` for
+the guided setup. The legacy `HOSTED_BUILDER_PERCENT` setting still affects
+experiment reporting but no longer routes visitors.
+
+`HOSTED_PREVIEW_PERCENT` defaults to 0 and assigns a stable share of
+card-required signups to a 72-hour preview using the anonymous visitor ID.
+Email, texting, AI, uploads, and payments wait for a card-backed trial.
 
 ## Stripe Setup
 
@@ -759,10 +758,9 @@ pnpm db:seed
 ```
 
 The demo login shows one-click role buttons. Never give the demo production
-Stripe, SMS, or email credentials. To hand demo visitors' email addresses to the
-app for follow-up, set the same `LEAD_CAPTURE_SECRET` on the demo and app
-deployments; without it nothing is forwarded. `NEXT_PUBLIC_DEMO_URL` on the app
-points sign-up pages at the demo.
+Stripe, SMS, or email credentials. Visitors choose a role to enter the sample clinic.
+The demo issues a signed cookie after rate limiting and sends no email leads.
+`NEXT_PUBLIC_DEMO_URL` on the app points sign-up pages at the demo.
 
 ## Keeping operator data out of the repository
 

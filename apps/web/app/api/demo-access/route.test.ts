@@ -1,19 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const mocks = vi.hoisted(() => {
-  const onConflictDoUpdate = vi.fn(async () => undefined);
-  const values = vi.fn(() => ({ onConflictDoUpdate }));
-  const insert = vi.fn(() => ({ values }));
-
   return {
-    db: {},
-    tx: { insert },
-    insert,
-    values,
-    onConflictDoUpdate,
-    withSystem: vi.fn(async (_db: unknown, fn: (tx: unknown) => unknown) =>
-      fn({ insert }),
-    ),
     demoModeEnabled: vi.fn(() => true),
     createDemoAccessToken: vi.fn(() => "signed-demo-token"),
     rateLimit: vi.fn(async () => ({
@@ -25,8 +13,6 @@ const mocks = vi.hoisted(() => {
   };
 });
 
-vi.mock("@openpims/db/client", () => ({ db: mocks.db }));
-vi.mock("@/lib/tenant-db", () => ({ withSystem: mocks.withSystem }));
 vi.mock("@/lib/demo-access", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/lib/demo-access")>();
   return {
@@ -76,9 +62,9 @@ afterEach(() => {
 });
 
 describe("POST /api/demo-access", () => {
-  it("captures a normalized lead and returns a signed HttpOnly cookie", async () => {
+  it("admits an anonymous visitor and returns a signed HttpOnly cookie", async () => {
     const response = await POST(
-      request({ email: " Vet@Clinic.COM ", anonymousId: ANONYMOUS_ID }),
+      request({ anonymousId: ANONYMOUS_ID }),
     );
 
     expect(response.status).toBe(200);
@@ -88,17 +74,8 @@ describe("POST /api/demo-access", () => {
       limit: 12,
       windowMs: 60 * 60 * 1000,
     });
-    expect(mocks.rateLimit).toHaveBeenNthCalledWith(2, {
-      key: expect.stringMatching(/^demo-access:email:[a-f0-9]{64}$/),
-      limit: 5,
-      windowMs: 60 * 60 * 1000,
-    });
-    expect(mocks.values).toHaveBeenCalledWith(
-      expect.objectContaining({
-        email: "vet@clinic.com",
-        emailHash: expect.stringMatching(/^[a-f0-9]{64}$/),
-      }),
-    );
+    expect(mocks.rateLimit).toHaveBeenCalledTimes(1);
+    expect(mocks.fetchFunnel).toHaveBeenCalledTimes(1);
     expect(response.headers.get("set-cookie")).toContain(
       "openvpm_demo_access=signed-demo-token",
     );
@@ -138,7 +115,7 @@ describe("POST /api/demo-access", () => {
 
     try {
       const response = await POST(
-        request({ email: "vet@clinic.com", anonymousId: ANONYMOUS_ID }),
+        request({ anonymousId: ANONYMOUS_ID }),
       );
 
       expect(response.status).toBe(200);
@@ -154,115 +131,46 @@ describe("POST /api/demo-access", () => {
     }
   });
 
-  it("forwards the gated email to the app for follow-up when configured", async () => {
-    vi.stubEnv("LEAD_CAPTURE_SECRET", "lead-capture-secret-at-least-32-bytes!");
-    try {
-      const response = await POST(
-        request({ email: " Vet@Clinic.COM ", anonymousId: ANONYMOUS_ID }),
-      );
-
-      expect(response.status).toBe(200);
-      expect(mocks.fetchFunnel).toHaveBeenCalledWith(
-        new URL("https://app.openvpm.com/api/growth/leads"),
-        expect.objectContaining({
-          method: "POST",
-          headers: {
-            "Content-Type": "application/json",
-            Authorization: "Bearer lead-capture-secret-at-least-32-bytes!",
-          },
-        }),
-      );
-      const leadCall = mocks.fetchFunnel.mock.calls.find(
-        (call) => String(call[0]) === "https://app.openvpm.com/api/growth/leads",
-      );
-      expect(JSON.parse(String(leadCall?.[1]?.body))).toEqual({
-        source: "demo",
-        email: "vet@clinic.com",
-        anonymousId: ANONYMOUS_ID,
-        disclosureVersion: "demo-useful-v3",
-      });
-    } finally {
-      vi.unstubAllEnvs();
-    }
-  });
-
-  it("keeps access immediate when lead capture is unavailable", async () => {
-    vi.stubEnv("LEAD_CAPTURE_SECRET", "lead-capture-secret-at-least-32-bytes!");
-    const errorSpy = vi
-      .spyOn(console, "error")
-      .mockImplementation(() => undefined);
-    mocks.fetchFunnel.mockImplementation(async (url: unknown) =>
-      String(url).endsWith("/api/growth/leads")
-        ? new Response("{}", { status: 503 })
-        : new Response("{}", { status: 202 }),
-    );
-    try {
-      const response = await POST(
-        request({ email: "vet@clinic.com", anonymousId: ANONYMOUS_ID }),
-      );
-      expect(response.status).toBe(200);
-      expect(errorSpy).toHaveBeenCalledWith(
-        "[demo-access] lead capture failed:",
-        "lead capture returned 503",
-      );
-    } finally {
-      errorSpy.mockRestore();
-      vi.unstubAllEnvs();
-    }
-  });
-
-  it("does not forward leads when no capture secret is configured", async () => {
-    await POST(request({ email: "vet@clinic.com", anonymousId: ANONYMOUS_ID }));
-    expect(
-      mocks.fetchFunnel.mock.calls.some((call) =>
-        String(call[0]).endsWith("/api/growth/leads"),
-      ),
-    ).toBe(false);
+  it("does not require telemetry or send leads", async () => {
+    expect((await POST(request({}))).status).toBe(200);
+    expect(mocks.fetchFunnel).not.toHaveBeenCalled();
   });
 
   it("does not exist outside the isolated demo deployment", async () => {
     mocks.demoModeEnabled.mockReturnValue(false);
 
-    const response = await POST(request({ email: "vet@clinic.com" }));
+    const response = await POST(request({}));
 
     expect(response.status).toBe(404);
     expect(mocks.rateLimit).not.toHaveBeenCalled();
-    expect(mocks.withSystem).not.toHaveBeenCalled();
     expect(mocks.fetchFunnel).not.toHaveBeenCalled();
   });
 
   it.each([
     { email: "not-an-email" },
     { email: "x".repeat(256) + "@example.com" },
-    { email: "vet@clinic.com", anonymousId: "not-a-uuid" },
+    { anonymousId: "not-a-uuid" },
+    { email: "vet@clinic.com" },
     { unexpected: "field" },
   ])("rejects invalid input before rate limiting", async (body) => {
     const response = await POST(request(body));
 
     expect(response.status).toBe(400);
     expect(mocks.rateLimit).not.toHaveBeenCalled();
-    expect(mocks.withSystem).not.toHaveBeenCalled();
     expect(mocks.fetchFunnel).not.toHaveBeenCalled();
   });
 
-  it("uses the lower email limit in 429 response headers", async () => {
-    mocks.rateLimit
-      .mockResolvedValueOnce({
-        success: true,
-        remaining: 11,
-        resetAt: new Date("2026-08-06T19:00:00Z"),
-      })
-      .mockResolvedValueOnce({
-        success: false,
-        remaining: 0,
-        resetAt: new Date("2026-08-06T19:00:00Z"),
-      });
+  it("reports the IP limit on throttled requests", async () => {
+    mocks.rateLimit.mockResolvedValueOnce({
+      success: false,
+      remaining: 0,
+      resetAt: new Date("2026-08-06T19:00:00Z"),
+    });
 
-    const response = await POST(request({ email: "vet@clinic.com" }));
+    const response = await POST(request({}));
 
     expect(response.status).toBe(429);
-    expect(response.headers.get("x-ratelimit-limit")).toBe("5");
-    expect(mocks.withSystem).not.toHaveBeenCalled();
+    expect(response.headers.get("x-ratelimit-limit")).toBe("12");
     expect(mocks.fetchFunnel).not.toHaveBeenCalled();
   });
 
@@ -273,10 +181,9 @@ describe("POST /api/demo-access", () => {
     mocks.rateLimit.mockRejectedValueOnce(new Error("database unavailable"));
 
     try {
-      const response = await POST(request({ email: "vet@clinic.com" }));
+      const response = await POST(request({}));
 
       expect(response.status).toBe(503);
-      expect(mocks.withSystem).not.toHaveBeenCalled();
       expect(mocks.fetchFunnel).not.toHaveBeenCalled();
     } finally {
       errorSpy.mockRestore();
@@ -287,11 +194,10 @@ describe("POST /api/demo-access", () => {
     mocks.createDemoAccessToken.mockReturnValueOnce(null as never);
 
     const response = await POST(
-      request({ email: "vet@clinic.com", anonymousId: ANONYMOUS_ID }),
+      request({ anonymousId: ANONYMOUS_ID }),
     );
 
     expect(response.status).toBe(503);
-    expect(mocks.onConflictDoUpdate).toHaveBeenCalledTimes(1);
     expect(mocks.fetchFunnel).not.toHaveBeenCalled();
   });
 });

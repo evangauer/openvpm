@@ -69,12 +69,11 @@ export default function PrivacyPage() {
           saved with your new practice.
         </li>
         <li>
-          <strong>Demo visitors:</strong> to enter the hosted demo you give an
-          email address. We keep it with when you visited and which parts of
-          the demo you opened, to block spam and repeat abuse and, as the demo
-          page says, to send a few follow-up emails (at most four, within
-          about three weeks). Every one of those emails lets you opt out, and
-          the demo itself contains only made-up clinic data.
+          <strong>Demo visitors:</strong> choose a role to explore a shared
+          clinic with sample data. No email is required. We use a signed
+          access cookie and limit requests to prevent abuse. If you previously
+          provided an email at demo entry, you may still receive the follow-up
+          emails described at the time. Each includes an unsubscribe link.
         </li>
         <li>
           <strong>Scribe recordings:</strong> if your clinic turns on Scribe,
