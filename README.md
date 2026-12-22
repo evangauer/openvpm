@@ -442,6 +442,7 @@ translated UI or supported card payments.
 Thanks to [everyone who contributes](https://github.com/evangauer/openvpm/graphs/contributors) to OpenVPM, including:
 
 - [@katsushi2441](https://github.com/katsushi2441) — Japan clinic region, locale formatting, and regional defaults ([#343](https://github.com/evangauer/openvpm/pull/343)).
+- [@likrant](https://github.com/likrant) — [Ukrainian terminology for client and patient registration](https://github.com/evangauer/openvpm/issues/544) and [draft translations in four languages](https://github.com/likrant/openvpm/pull/1).
 
 ### Areas Where We Need Help
 
