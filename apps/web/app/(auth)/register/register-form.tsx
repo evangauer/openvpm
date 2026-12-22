@@ -114,6 +114,19 @@ function RegisterPageInner({
   const cardFirst = cardRequired && !previewFirst;
   const [yearly, setYearly] = useState(false);
   const annual = cardFirst && annualPriceUsd !== null && yearly;
+  const form = useRef<HTMLFormElement>(null);
+  // The fields show before this page finishes loading, so a visitor on a slow
+  // connection, or their browser, may have filled some in. Keep those answers.
+  useEffect(() => {
+    if (!form.current) return;
+    const filled = new FormData(form.current);
+    const answer = (name: string) => String(filled.get(name) ?? "");
+    setPracticeName(answer("practiceName"));
+    setEmail(answer("email"));
+    setCountry(answer("country") as RegistrationCountry);
+    setPassword(answer("password"));
+    setYearly(answer("cadence") === "year");
+  }, []);
   const reportedArm: SignupArm =
     cardRequired && previewPercent > 0 ? previewArm : "unassigned";
 
@@ -182,9 +195,9 @@ function RegisterPageInner({
       return "Add your practice name to continue.";
     if (practiceName.trim().length > AUTH_PRACTICE_NAME_MAX_LENGTH)
       return `Practice name must be at most ${AUTH_PRACTICE_NAME_MAX_LENGTH} characters.`;
+    if (!isValidEmail(email)) return "Add a valid work email.";
     if (!isAuthEmailLengthValid(email))
       return `Email must be at most ${AUTH_EMAIL_MAX_LENGTH} characters.`;
-    if (!isValidEmail(email)) return "Add a valid work email.";
     if (!country) return "Choose your clinic country.";
     if (country === "OTHER")
       return "Hosted workspaces are not available in your country yet.";
@@ -263,7 +276,7 @@ function RegisterPageInner({
                 : " Your self-hosted workspace is free."}
           </p>
 
-          <form onSubmit={handleSubmit} className="mt-8 grid min-w-0 gap-4">
+          <form ref={form} onSubmit={handleSubmit} className="mt-8 grid min-w-0 gap-4">
             {error ? (
               <div role="alert" className="rounded-md border border-destructive/20 bg-destructive/10 p-3 text-sm text-destructive">
                 {error}
@@ -369,11 +382,11 @@ function RegisterPageInner({
               <fieldset className="grid gap-2 text-sm">
                 <legend className="mb-2 font-medium">Billing per active location</legend>
                 <label className="flex items-center gap-2">
-                  <input type="radio" name="cadence" checked={!yearly} onChange={() => setYearly(false)} />
+                  <input type="radio" name="cadence" value="month" className="accent-primary" checked={!yearly} onChange={() => setYearly(false)} />
                   Monthly · $0.99 first month, then ${monthlyPriceUsd}/month
                 </label>
                 <label className="flex items-center gap-2">
-                  <input type="radio" name="cadence" checked={yearly} onChange={() => setYearly(true)} />
+                  <input type="radio" name="cadence" value="year" className="accent-primary" checked={yearly} onChange={() => setYearly(true)} />
                   Annual · ${annualPriceUsd}/year
                 </label>
               </fieldset>
