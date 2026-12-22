@@ -17,6 +17,7 @@ import {
   renderAdoptionEmail,
   renderNpsSurveyEmail,
   renderBuildFollowupEmail,
+  renderToolUpdateEmail,
   type AdoptionTip,
   type ComebackOfferAudience,
   type TrialUsage,
@@ -1466,6 +1467,23 @@ export async function sendNewsletterEmail(data: {
   const sender = growthSender(brand.supportEmail);
   const rendered = await renderNewsletterEmail({ brand, step: data.step, interest: data.interest,
     senderName: sender.name, actionUrl: url.toString(), unsubscribeUrl: preferenceLinks.preferencesUrl });
+  return sendGrowthNote(data, rendered, preferenceLinks, sender);
+}
+
+/** News of a new tool, to someone who asked on the website to hear about them. */
+export async function sendToolUpdateEmail(data: {
+  to: string;
+  idempotencyKey: string;
+}): Promise<SendOutcome> {
+  const brand = openvpmBrand();
+  const preferenceLinks = recipientPreferenceLinks(data.to);
+  if (!preferenceLinks) return PREFERENCES_UNAVAILABLE;
+  const sender = growthSender(brand.supportEmail);
+  const rendered = await renderToolUpdateEmail({
+    brand,
+    senderName: sender.name,
+    unsubscribeUrl: preferenceLinks.preferencesUrl,
+  });
   return sendGrowthNote(data, rendered, preferenceLinks, sender);
 }
 

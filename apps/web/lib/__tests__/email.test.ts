@@ -1278,20 +1278,41 @@ describe("lifecycle email branding", () => {
 });
 
 describe("new tools email", () => {
-  it("sends every link to a counted page and says how to leave", async () => {
-    const { openvpmBrand, renderToolUpdateEmail } = await loadEmailBrand();
-    const unsubscribeUrl = "https://app.openvpm.com/email-preferences?token=t";
-    const { subject, html } = await renderToolUpdateEmail({
-      brand: { ...openvpmBrand(), companyAddress: "1 Example St, Springfield" },
-      senderName: "Alex",
-      unsubscribeUrl,
+  it("comes from a person, counts its links, and says how to leave", async () => {
+    vi.stubEnv("RESEND_API_KEY", "re_test");
+    vi.stubEnv("EMAIL_PREFERENCE_IDENTITY_SECRET", "i".repeat(40));
+    vi.stubEnv("EMAIL_PREFERENCE_SIGNING_SECRET", "s".repeat(40));
+    vi.stubEnv("EMAIL_PREFERENCE_BASE_URL", "https://app.openvpm.com");
+    vi.stubEnv("NEXT_PUBLIC_APP_URL", "https://app.openvpm.com");
+    vi.stubEnv("EMAIL_FROM", "OpenVPM <mail@example.com>");
+    vi.stubEnv("EMAIL_COMPANY_ADDRESS", "1 Example St, Springfield");
+    vi.stubEnv("GROWTH_SENDER_NAME", "Alex");
+    vi.stubEnv("GROWTH_SENDER_REPLY_TO", "alex@example.com");
+    mocks.resendSend.mockResolvedValue({ data: { id: "email-tool" } });
+    const { sendToolUpdateEmail } = await loadEmail();
+    await expect(
+      sendToolUpdateEmail({ to: "vet@example.com", idempotencyKey: "tool:1" }),
+    ).resolves.toEqual({ success: true, id: "email-tool" });
+
+    const [payload, options] = mocks.resendSend.mock.calls[0] ?? [];
+    expect(payload).toMatchObject({
+      to: "vet@example.com",
+      from: "Alex at OpenVPM <mail@example.com>",
+      replyTo: "alex@example.com",
+      subject: "New client forms, filled in before the visit",
+      headers: {
+        "List-Unsubscribe": expect.stringContaining(
+          "https://app.openvpm.com/api/email-preferences/unsubscribe?token=",
+        ),
+        "List-Unsubscribe-Post": "List-Unsubscribe=One-Click",
+      },
     });
-    const links = [...html.matchAll(/<a [^>]*?href="([^"]+)"/g)].map(
-      ([, href]) => new URL(href!.replaceAll("&amp;", "&")),
+    expect(options).toMatchObject({ idempotencyKey: "tool:1" });
+
+    const links = [...payload.html.matchAll(/<a [^>]*?href="([^"]+)"/g)].map(
+      ([, href]) => new URL(href.replaceAll("&amp;", "&")),
     );
     const pages = links.filter(({ host }) => host === "openvpm.com");
-
-    expect(subject).toBe("New client forms, filled in before the visit");
     expect(pages.map(({ pathname, hash }) => pathname + hash)).toEqual([
       "/tools/visit-forms#tool-demo",
       "/tools/visit-forms#tool-demo",
@@ -1304,9 +1325,15 @@ describe("new tools email", () => {
         "?utm_source=email&utm_medium=email&utm_campaign=tool_update_visit_forms",
       ]),
     );
-    expect(links.at(-1)?.href).toBe(unsubscribeUrl);
-    expect(readable(html)).toMatch(/1 Example St, Springfield .* Unsubscribe/);
-    expect(html).toMatch(/<img alt="A pet owner[^"]+"[^>]*email-visit-forms\.jpg/);
+    expect(links.at(-1)?.href).toContain(
+      "https://app.openvpm.com/email-preferences?token=",
+    );
+    expect(readable(payload.html)).toMatch(
+      /Alex OpenVPM .* 1 Example St, Springfield .* Unsubscribe/,
+    );
+    expect(payload.html).toMatch(
+      /<img alt="A pet owner[^"]+" src="https:\/\/app\.openvpm\.com\/email-visit-forms\.jpg"/,
+    );
   });
 });
 

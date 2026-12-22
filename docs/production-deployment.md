@@ -516,7 +516,7 @@ Store this endpoint secret as `RESEND_WEBHOOK_SECRET`.
 
 The hosted build includes several default-off email programs for clinics that
 sign up but have not finished setting up. None run on self-hosted deployments.
-All but the come-back offer are prospective: set the `*_ENABLED` flag and an
+All but the come-back offer and the tool update are prospective: set the `*_ENABLED` flag and an
 exact ISO `*_ROLLOUT_AT` timestamp, and only clinics or leads whose trigger
 happens after that time are eligible. Every send goes through the shared preference and
 suppression gate with a versioned idempotency key, re-checks eligibility under
@@ -532,6 +532,7 @@ the send lock, and never includes patient data.
 | Demo follow-up | `DEMO_FOLLOWUP_ENABLED`, `DEMO_FOLLOWUP_ROLLOUT_AT`, `LEAD_CAPTURE_SECRET` | Up to four notes to demo visitors who gave an email, never more than the demo gate disclosed |
 | Build follow-up | `BUILD_FOLLOWUP_ENABLED`, `BUILD_FOLLOWUP_ROLLOUT_AT` | A resume link and one offer of help after someone saves a guided signup by email |
 | Newsletter | `NEWSLETTER_SIGNUP_ENABLED`, `NEWSLETTER_FOLLOWUP_ENABLED`, `NEWSLETTER_FOLLOWUP_ROLLOUT_AT` | Confirmed newsletter signup and paced welcome email; see [newsletter-subscriptions.md](newsletter-subscriptions.md) |
+| Tool update | `TOOL_UPDATE_AT`, `TOOL_UPDATE_PREVIEW_TO`, `LEAD_CAPTURE_SECRET` | News of a new tool, once, to people who left their email on the website to hear about them |
 
 The come-back offer looks back, so it starts on ISO dates you choose. From
 `COMEBACK_OFFER_ACTIVE_AT` it goes to trial clinics that added their own clients
@@ -543,6 +544,16 @@ first date, chose to self-host, already said why they stopped, were told an
 earlier email was the last one, or signed up with an address nobody confirmed.
 Once the first date is set, every run logs a `[comeback-offer]` line with counts
 of who is waiting, left out, emailed, and subscribed.
+
+The tool update goes to people who asked for it. The website sends each address
+to `/api/growth/leads` with `LEAD_CAPTURE_SECRET`, and the app keeps when they
+asked and which promise they saw. Set `TOOL_UPDATE_AT` to the ISO time the email
+should start going out. Everyone who asked before then gets it once, at most 40
+a day, within two weeks. It leaves out anyone who unsubscribed or already has an
+account. `TOOL_UPDATE_PREVIEW_TO` gets the same email within an hour of the
+deployment, whatever the date. Every run logs a `[tool-update]` line with counts
+of who is waiting and emailed. For the next tool, write its email in
+`packages/email` and change the tool name in `apps/web/lib/growth/tool-update.ts`.
 
 Personal follow-ups use `GROWTH_SENDER_NAME` as the display name and
 `GROWTH_SENDER_REPLY_TO` as the reply inbox; `GROWTH_BOOKING_URL` adds an
@@ -707,6 +718,7 @@ refuses to run. Hosted-only jobs return early on self-hosted deployments.
 | `build-followup` | hourly | Guided signup follow-up (hosted, default-off) |
 | `customer-lifecycle` | 16:00 daily | Lifecycle email (hosted, default-off) |
 | `newsletter-followup` | hourly | Newsletter welcome email (default-off) |
+| `tool-update` | hourly | News of a new tool to people who asked (hosted, default-off) |
 | `wellness-billing` | 05:00 daily | Wellness plan billing |
 | `rate-limit-cleanup` | 04:30 daily | Expire rate-limit rows and Scribe transcripts, and delete form uploads never sent |
 | `auth-cleanup` | 04:45 daily | Expire auth tokens |
@@ -743,6 +755,7 @@ job-specific URLs (`CRON_HEARTBEAT_REMINDERS_URL`,
 `CRON_HEARTBEAT_CUSTOMER_LIFECYCLE_URL`,
 `CRON_HEARTBEAT_BUILD_FOLLOWUP_URL`,
 `CRON_HEARTBEAT_NEWSLETTER_FOLLOWUP_URL`,
+`CRON_HEARTBEAT_TOOL_UPDATE_URL`,
 `CRON_HEARTBEAT_WELLNESS_BILLING_URL`,
 `CRON_HEARTBEAT_RATE_LIMIT_CLEANUP_URL`,
 `CRON_HEARTBEAT_AUTH_CLEANUP_URL`,
