@@ -10,6 +10,11 @@ drill pass.
 ## What gets backed up
 
 - **When:** daily at 3:00 AM UTC (`/api/cron/backup`, see `apps/web/vercel.json`).
+- **Pace:** four practices are backed up at a time, in an order that changes
+  every night. The run stops starting new practices after 200 seconds so it
+  can always report. Practices it did not get to are counted as `notReached`,
+  raise an ops alert, and mark the run `degraded`. Investigate the first time
+  this happens: those practices have no new backup until the next night.
 - **Database snapshot:** each practice export runs in its own read-only
   `REPEATABLE READ` transaction so every section and canonical count describes
   one consistent point-in-time view.
@@ -74,6 +79,14 @@ drill pass.
   Backup heartbeat metrics distinguish `oversized` exports from
   `otherFailed`, count exports at or above 80% of the cap as `nearLimit`, and
   report `maxExportBytes` against `backupMaxBytes` for capacity planning.
+- **Copies that need repair:** every export is checked against the restore
+  rules. If a record breaks one, the backup is still saved and verified, but
+  it counts as `needsRepair`, raises a "Practice backup needs repair" alert
+  that names the record, and marks the run `degraded`. A restore refuses that
+  file as it is. Fix the cause in the live practice so the next backup is
+  clean, without rewriting signed records. If the live data is already gone,
+  keep the original file and repair a copy of it. Never loosen the restore
+  check to get a file through.
 
 Admins can also download the identical payload on demand:
 **Settings → Data → Export Database Backup**.
