@@ -1,3 +1,4 @@
+import { wellnessCollectionReserved } from "@/lib/wellness/collection-guard";
 import { NextRequest, NextResponse } from "next/server";
 import { eq, and, isNull, sql } from "drizzle-orm";
 import { z } from "zod";
@@ -209,6 +210,7 @@ export async function POST(req: NextRequest) {
       const [invoice] = await tx
         .select({
           id: invoices.id,
+          reserved: wellnessCollectionReserved(),
           total: invoices.total,
           paidAmount: invoices.paidAmount,
           status: invoices.status,
@@ -239,6 +241,12 @@ export async function POST(req: NextRequest) {
         );
       }
 
+      if (invoice.reserved) {
+        return NextResponse.json(
+          { error: "An automatic payment is pending. Check Wellness payments before paying this invoice." },
+          { status: 409 },
+        );
+      }
       if (invoice.status === "paid") {
         return NextResponse.json(
           { error: "Invoice is already paid" },

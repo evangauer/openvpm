@@ -70,7 +70,7 @@ DECLARE
     'recent_clinical_items','recurring_series','rooms','services','sms_consent_events','sms_send_attempt_events','sms_send_attempts','sms_suppressions','soap_note_addenda','soap_note_replacements','soap_notes','staff_schedules','suppliers',
     'treatment_plans','treatment_templates','usage_records','users','vaccination_records',
     'visit_treatment_plan_presentations','visit_treatment_plan_response_lines','visit_treatment_plan_responses','visit_treatment_plan_revision_lines','visit_treatment_plan_revisions','visit_treatment_plans',
-    'visit_closeouts','visit_work_items','vital_signs','webhooks','wellness_enrollments','wellness_plans'
+    'visit_closeouts','visit_work_items','vital_signs','webhooks','wellness_enrollments','wellness_plans','wellness_payment_authorizations','wellness_collections'
   ];
 BEGIN
   FOREACH t IN ARRAY tbls LOOP

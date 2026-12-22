@@ -1,3 +1,4 @@
+import { revokeWellnessSetup } from "@/lib/wellness/authorizations";
 import { z } from "zod";
 import { eq, and, isNull, lte, desc, sql, type SQL } from "drizzle-orm";
 import { TRPCError } from "@trpc/server";
@@ -460,8 +461,8 @@ export const wellnessRouter = createRouter({
 
   /**
    * Generate real invoices for due memberships and advance their invoice schedule.
-   * This is not a card-on-file Stripe subscription flow; generated invoices are
-   * payable through the existing staff/portal Stripe checkout paths.
+   * Explicitly authorized enrollments enqueue collection separately; invoice
+   * generation never means a successful card payment.
    */
   generateDueInvoices: protectedProcedure
     .use(manageRole)
@@ -566,6 +567,7 @@ export const wellnessRouter = createRouter({
     .input(z.object({ enrollmentId: z.string().guid() }))
     .mutation(async ({ ctx, input }) => {
       await assertActivePractice(ctx.db, ctx.practiceId);
+      await revokeWellnessSetup(ctx.db, ctx.practiceId, input.enrollmentId);
       const [updated] = await ctx.db
         .update(wellnessEnrollments)
         .set({ status: "cancelled", cancelledAt: new Date() })

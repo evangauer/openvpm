@@ -91,6 +91,7 @@ export function PortalShell({ children }: { children: ReactNode }) {
         </div>
       </header>
       <main id="main-content" className="mx-auto max-w-4xl px-4 py-6">
+        <a href="/portal/wellness" className="mb-4 inline-block text-sm underline">Wellness payments</a>
         {children}
       </main>
       <footer className="mt-12 border-t border-gray-100">
