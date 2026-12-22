@@ -4114,7 +4114,7 @@ async function restorePracticeDataRows(
       select result_id, was_inserted
       from public.restore_soap_note_addendum(
       ${row.id}::uuid,
-      ${row.createdAt},
+      ${row.createdAt.toISOString()}::timestamptz,
       ${practiceId}::uuid,
       ${row.soapNoteId}::uuid,
       ${row.authorId}::uuid,
@@ -4154,7 +4154,7 @@ async function restorePracticeDataRows(
       select result_id, was_inserted
       from public.restore_soap_note_replacement(
         ${row.id}::uuid,
-        ${row.createdAt},
+        ${row.createdAt.toISOString()}::timestamptz,
         ${practiceId}::uuid,
         ${row.correctionId}::uuid,
         ${row.sourceSoapNoteId}::uuid,

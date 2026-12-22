@@ -204,7 +204,7 @@ function firstClinicWinEligibility(rolloutAt: Date, now: Date): SQL {
       where vc.practice_id = ${practices.id}
         and vc.status = 'completed'
         and vc.deleted_at is null
-        and vc.completed_at >= ${rolloutAt}
+        and vc.completed_at >= ${rolloutAt.toISOString()}::timestamptz
         and not (
           coalesce(${practices.settings} -> 'demoData' -> 'appointmentIds', '[]'::jsonb)
             @> to_jsonb(a.id::text)
