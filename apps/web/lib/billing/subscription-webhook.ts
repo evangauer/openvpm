@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
-import { and, eq, isNull, or } from "drizzle-orm";
+import { and, eq, inArray, isNull, or } from "drizzle-orm";
 import type Stripe from "stripe";
 import { db } from "@openpims/db/client";
 import { practices } from "@openpims/db";
@@ -321,7 +321,15 @@ export function createSubscriptionWebhookHandler(account: SubscriptionBillingAcc
                 ? await practiceById(tx, practiceId)
                 : null;
               const to = billingContactEmail(practice?.email);
-              if (practice && to && authoritativeStatus === "past_due") {
+              // Stripe reports a failed bank payment just before it marks the
+              // subscription past due. While it still reads as active, the
+              // invoice says whether the payment is still owed.
+              const stillOwed =
+                authoritativeStatus === "past_due" ||
+                (authoritativeStatus === "active" &&
+                  !!inv.id &&
+                  (await stripe.invoices.retrieve(inv.id)).status === "open");
+              if (practice && to && stillOwed) {
                 const practiceName = practice.name ?? "your practice";
                 const dedupeKey = `lc:dunning:${inv.id}:${inv.attempt_count ?? 0}`;
                 postCommitEffects.push(() =>
@@ -338,7 +346,10 @@ export function createSubscriptionWebhookHandler(account: SubscriptionBillingAcc
                         .where(
                           and(
                             eq(practices.id, practice.id),
-                            eq(practices.billingStatus, "past_due"),
+                            inArray(practices.billingStatus, [
+                              authoritativeStatus,
+                              "past_due",
+                            ]),
                             eq(practices.stripeSubscriptionId, subscriptionId),
                             isNull(practices.deletedAt), accountWhere,
                           ),

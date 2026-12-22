@@ -39,6 +39,7 @@ const mocks = vi.hoisted(() => {
     retrieveOpenvpmSubscription: vi.fn(),
     constructSubscriptionWebhookEvent: vi.fn(),
     retrieveSubscription: vi.fn(),
+    retrieveInvoice: vi.fn(),
     claimStripeEvent: vi.fn(async () => true),
     attachStripeEventPractice: vi.fn(async () => undefined),
     projectStripeConversionMilestonesForEvent: vi.fn(async () => 1),
@@ -69,6 +70,9 @@ vi.mock("@/lib/stripe", () => ({
   stripe: {
     subscriptions: {
       retrieve: mocks.retrieveSubscription,
+    },
+    invoices: {
+      retrieve: mocks.retrieveInvoice,
     },
   },
 }));
@@ -1005,6 +1009,62 @@ describe("Stripe subscription webhook", () => {
     expect(mocks.sendLifecycleEmail).toHaveBeenCalledWith(
       expect.objectContaining({ stillEligible: expect.any(Function) }),
     );
+    expect(mocks.sendPaymentFailedEmail).not.toHaveBeenCalled();
+  });
+
+  // Stripe reports a failed bank payment about a second before it marks the
+  // subscription past due, so the subscription still reads as active.
+  function failedBankPayment(invoiceStatus: "open" | "paid") {
+    const event = invoicePaymentFailedEvent();
+    Object.assign(event.data.object, {
+      amount_due: 99,
+      attempt_count: 0,
+      next_payment_attempt: null,
+    });
+    mocks.constructSubscriptionWebhookEvent.mockResolvedValue(event);
+    mocks.retrieveSubscription.mockResolvedValueOnce(
+      stripeSubscription("active"),
+    );
+    mocks.retrieveInvoice.mockResolvedValueOnce({
+      id: "in_failed",
+      status: invoiceStatus,
+    });
+    mocks.updateReturns.push([{ id: PRACTICE_ID }]);
+    const practice = {
+      id: PRACTICE_ID,
+      email: "owner@example.com",
+      name: "Westside Vet",
+      timezone: "UTC",
+    };
+    mocks.selectResults.push([practice]);
+    return practice;
+  }
+
+  it("emails a clinic whose bank payment failed before Stripe marks it past due", async () => {
+    const practice = failedBankPayment("open");
+    mocks.selectResults.push([practice]);
+    invokeLifecycleSendOnce();
+
+    const response = await POST(stripeRequest());
+
+    expect(response.status).toBe(200);
+    expect(mocks.retrieveInvoice).toHaveBeenCalledWith("in_failed");
+    expect(mocks.sendPaymentFailedEmail).toHaveBeenCalledWith({
+      to: "owner@example.com",
+      practiceName: "Westside Vet",
+      amount: "$0.99",
+      nextRetryDate: undefined,
+      idempotencyKey: "lc:dunning:in_failed:0",
+    });
+  });
+
+  it("does not email about a failed payment that has since been paid", async () => {
+    failedBankPayment("paid");
+
+    const response = await POST(stripeRequest());
+
+    expect(response.status).toBe(200);
+    expect(mocks.sendLifecycleEmail).not.toHaveBeenCalled();
     expect(mocks.sendPaymentFailedEmail).not.toHaveBeenCalled();
   });
 
