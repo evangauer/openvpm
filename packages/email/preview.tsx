@@ -15,6 +15,7 @@ import {
   renderDemoFollowupEmail,
   renderTeamInviteEmail,
   renderTrialWinbackEmail,
+  renderComebackOfferEmail,
   renderAdoptionEmail,
   renderNpsSurveyEmail,
   renderBuildFollowupEmail,
@@ -88,6 +89,26 @@ async function main() {
             unsubscribeUrl: `${brand.appUrl}/email-preferences?token=preview`,
           }),
         ]),
+      ),
+    ),
+    ...Object.fromEntries<RenderedEmail>(
+      await Promise.all(
+        (["active", "tried", "registered"] as const).map(
+          async (audience): Promise<[string, RenderedEmail]> => [
+            `comeback-offer-${audience}`,
+            await renderComebackOfferEmail({
+              brand,
+              audience,
+              practiceName,
+              greetingName: "Sam",
+              senderName: "Alex",
+              when: "last year",
+              newSinceThen: true,
+              billingUrl,
+              unsubscribeUrl: `${brand.appUrl}/email-preferences?token=preview`,
+            }),
+          ],
+        ),
       ),
     ),
     adoption: await renderAdoptionEmail({

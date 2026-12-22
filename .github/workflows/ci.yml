@@ -441,6 +441,13 @@ jobs:
           FIRST_MONTH_OFFER_DB_INTEGRATION: "1"
         run: pnpm --filter @openpims/web exec vitest run server/__tests__/first-month-offer.integration.test.ts
 
+      # A one-time email looks back at clinics that already left. Which clinics
+      # get it, and that none gets it twice, depends on the real queries.
+      - name: Verify come-back offer
+        env:
+          COMEBACK_OFFER_DB_INTEGRATION: "1"
+        run: pnpm --filter @openpims/web exec vitest run server/__tests__/comeback-offer.integration.test.ts
+
       - name: Prove tenant/RLS pool-reuse isolation
         run: pnpm --filter @openpims/db db:rls:test
 
