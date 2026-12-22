@@ -922,7 +922,7 @@ export default function AdminPage() {
           <span className="text-sm">Demo leads</span>
         </div>
         <p className="mt-2 text-xs text-muted-foreground">
-          People who passed the hosted-demo email gate, most recent first.
+          Historical demo contacts, most recent first. New demo visits are anonymous.
           Follow-up stops when they create an account or when you pause them
           here to reply personally.
         </p>

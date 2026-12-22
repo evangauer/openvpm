@@ -26,7 +26,7 @@ test.describe("Demo and trial entry", () => {
     });
   });
 
-  test("offers roles before email, recovers from rate limiting, and signs in as the selected role", async ({
+  test("offers roles without email, recovers from rate limiting, and signs in as the selected role", async ({
     page,
     baseURL,
   }) => {
@@ -46,29 +46,16 @@ test.describe("Demo and trial entry", () => {
       "Technician",
       "Front Desk",
     ]) {
-      await page.getByRole("button", { name: new RegExp(`^${role}`) }).click();
-      await expect(page.getByText(role, { exact: true })).toBeVisible();
-      await page
-        .getByRole("button", { name: "Choose a different role" })
-        .click();
+      await expect(page.getByRole("button", { name: new RegExp(`^${role}`) })).toBeVisible();
     }
     await page.getByRole("button", { name: /^Front Desk/ }).click();
-    await page.getByLabel("Email address").fill("invalid");
-    await page
-      .getByRole("button", { name: "Enter the demo", exact: true })
-      .click();
-    expect(calls).toEqual([]);
-    await page.getByLabel("Email address").fill("review@example.test");
-    await page
-      .getByRole("button", { name: "Enter the demo", exact: true })
-      .click();
     await expect(
       page.getByRole("alert").filter({ hasText: "Please wait" }),
     ).toBeVisible();
     await page.unroute("**/api/demo-access");
     await page.route("**/api/demo-access", (route) => {
       calls.push("accepted");
-      expect(route.request().postDataJSON().email).toBe("review@example.test");
+      expect(route.request().postDataJSON()).not.toHaveProperty("email");
       return route.fulfill({ json: { ok: true } });
     });
     await page.route("**/api/auth/providers", (route) =>
@@ -101,40 +88,19 @@ test.describe("Demo and trial entry", () => {
       }),
     );
     await page
-      .getByRole("button", { name: "Enter the demo", exact: true })
+      .getByRole("button", { name: /^Front Desk/ })
       .click();
     await expect(page).toHaveURL(/\/demo-start/);
     expect(calls).toEqual(["rejected", "accepted", "sign-in"]);
   });
 
-  test("never paints the older registration form while resolving the builder route", async ({
-    page,
-  }) => {
-    await page.addInitScript(() => {
-      const state = window as typeof window & { oldRegistrationSeen: boolean };
-      state.oldRegistrationSeen = false;
-      new MutationObserver(() => {
-        if (
-          document.body?.textContent?.includes(
-            "A platform truly built for your clinic.",
-          )
-        )
-          state.oldRegistrationSeen = true;
-      }).observe(document, { childList: true, subtree: true });
-    });
-    for (const query of [
-      "source=qa&intent=cloud&funnel_id=b85f9426-5b40-45e3-93a5-5bae6d5c3029",
-      "source=qa&intent=cloud",
-    ]) {
-      await page.goto(`/register?${query}`);
-      await expect(page).toHaveURL(/\/start\?/);
-      expect(
-        await page.evaluate(
-          () =>
-            (window as typeof window & { oldRegistrationSeen: boolean })
-              .oldRegistrationSeen,
-        ),
-      ).toBe(false);
+  test("both signup links open one form with attribution intact", async ({ page }) => {
+    for (const path of ["/start", "/register"]) {
+      await page.goto(path + "?source=qa&intent=cloud");
+      await expect(page).toHaveURL(/\/register\?/);
+      for (const id of ["practiceName", "email", "country", "password"]) {
+        await expect(page.locator("#" + id)).toBeVisible();
+      }
       expect(new URL(page.url()).searchParams.get("source")).toBe("qa");
     }
   });

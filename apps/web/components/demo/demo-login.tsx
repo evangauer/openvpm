@@ -1,26 +1,22 @@
 "use client";
 
-import { useEffect, useMemo, useRef, useState, type FormEvent } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import Image from "next/image";
-import { useRouter, useSearchParams } from "next/navigation";
+import { useSearchParams } from "next/navigation";
 import { signIn } from "next-auth/react";
 import {
   ArrowLeft,
   ArrowRight,
   Check,
-  CheckCircle2,
   HeartPulse,
-  LockKeyhole,
   Phone,
   ShieldCheck,
   Stethoscope,
 } from "lucide-react";
 import { PawMark } from "@/components/brand/paw-mark";
 import { DEMO_ROLE_OPTIONS } from "@/lib/demo-role-switcher";
-import { AUTH_EMAIL_MAX_LENGTH } from "@/lib/auth-input-policy";
 import { safeAuthNextPath } from "@/lib/auth-redirect";
 import { signInToDemo } from "@/lib/demo-sign-in";
-import { CURRENT_DEMO_DISCLOSURE_TEXT } from "@/lib/growth/demo-disclosure";
 import {
   buildDemoLoginSignupUrl,
   cloudSignupAppOrigin,
@@ -96,7 +92,6 @@ function ProductImage({
 }
 
 export function DemoLogin() {
-  const router = useRouter();
   const searchParams = useSearchParams();
   const visitorId = useFunnelVisitorId();
   const nextPath = safeAuthNextPath(searchParams.get("next"), "/demo-start");
@@ -105,16 +100,11 @@ export function DemoLogin() {
     [searchParams],
   );
   const landingTracked = useRef(false);
-  const [role, setRole] = useState<(typeof demoRoles)[number] | null>(null);
-  const [step, setStep] = useState<"role" | "email">("role");
-  const [email, setEmail] = useState("");
   const [previewTab, setPreviewTab] =
     useState<(typeof previewTabs)[number]["id"]>("whiteboard");
   const [error, setError] = useState("");
   const [loading, setLoading] = useState(false);
   const submitting = useRef(false);
-  const heading = useRef<HTMLHeadingElement>(null);
-
   useEffect(() => {
     if (landingTracked.current) return;
     landingTracked.current = true;
@@ -123,34 +113,21 @@ export function DemoLogin() {
     trackFunnelEvent(FUNNEL_EVENTS.demoLand, attribution);
     trackFunnelEvent(FUNNEL_EVENTS.demoGateViewed);
   }, [attribution]);
-  useEffect(() => {
-    heading.current?.focus({ preventScroll: true });
-  }, [step]);
 
-  function chooseRole(selected: (typeof demoRoles)[number]) {
-    setRole(selected);
-    setError("");
-    setStep("email");
-  }
-
-  async function enterDemo(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault();
-    if (!role || submitting.current) return;
+  async function enterDemo(role: (typeof demoRoles)[number]) {
+    if (submitting.current) return;
     submitting.current = true;
     setLoading(true);
     setError("");
     try {
       await signInToDemo(
         {
-          email,
           role: role.id,
           anonymousId: visitorId ?? getFunnelVisitorId() ?? undefined,
         },
         { fetch, signIn },
       );
-      setEmail("");
-      router.push(nextPath);
-      router.refresh();
+      window.location.assign(nextPath);
     } catch (cause) {
       setError(
         cause instanceof Error
@@ -162,8 +139,6 @@ export function DemoLogin() {
       setLoading(false);
     }
   }
-  const RoleIcon = role?.icon ?? ShieldCheck;
-
   return (
     <main id="main-content" className={styles.page}>
       <header className={styles.header}>
@@ -184,142 +159,49 @@ export function DemoLogin() {
       <div className={styles.split}>
         <section className={styles.formPanel} aria-label="Demo setup">
           <div className={styles.formInner}>
-            <ol className={styles.progress} aria-label="Your demo setup">
-              <li aria-current={step === "role" ? "step" : undefined}>
-                <span>
-                  {step === "email" ? (
-                    <Check size={13} aria-hidden="true" />
-                  ) : (
-                    "1"
-                  )}
-                </span>
-                Choose a role
-              </li>
-              <li className={styles.progressLine} aria-hidden="true" />
-              <li aria-current={step === "email" ? "step" : undefined}>
-                <span>2</span>Your email
-              </li>
-            </ol>
-
-            {step === "role" ? (
-              <>
-                <h1 ref={heading} tabIndex={-1}>
-                  A day in your shoes.
-                </h1>
-                <p className={styles.intro}>
-                  Walk through OpenVPM with a clinic full of sample data. Who
-                  would you like to be?
-                </p>
-                <div className={styles.roles}>
-                  {demoRoles.map((item) => {
-                    const Icon = item.icon;
-                    return (
-                      <button
-                        key={item.id}
-                        className={styles.role}
-                        onClick={() => chooseRole(item)}
-                      >
-                        <span className={styles.roleIcon}>
-                          <Icon
-                            size={22}
-                            strokeWidth={1.7}
-                            aria-hidden="true"
-                          />
-                        </span>
-                        <span>
-                          <strong>{item.label}</strong>
-                          <span className={styles.roleDescription}>
-                            {item.description}
-                          </span>
-                        </span>
-                        <ArrowRight
-                          size={18}
-                          className={styles.roleArrow}
-                          aria-hidden="true"
-                        />
-                      </button>
-                    );
-                  })}
-                </div>
-                <p className={styles.reassurance}>
-                  <Check size={15} aria-hidden="true" />
-                  No setup. No credit card. Just explore.
-                </p>
-              </>
-            ) : (
-              <>
-                <button
-                  className={styles.changeRole}
-                  disabled={loading}
-                  onClick={() => {
-                    setError("");
-                    setStep("role");
-                  }}
-                >
-                  <ArrowLeft size={15} aria-hidden="true" />
-                  Choose a different role
-                </button>
-                <h1 ref={heading} tabIndex={-1}>
-                  One last thing.
-                  <br />
-                  Drop your email.
-                </h1>
-                <p className={styles.intro}>
-                  Your sample clinic is ready. Let’s get you in.
-                </p>
-                <div className={styles.selectedRole}>
-                  <span className={styles.roleIcon}>
-                    <RoleIcon size={22} aria-hidden="true" />
-                  </span>
-                  <div>
-                    <small>YOU’RE EXPLORING AS</small>
-                    <strong>{role?.label}</strong>
-                  </div>
-                  <CheckCircle2 size={19} aria-hidden="true" />
-                </div>
-                <form
-                  onSubmit={enterDemo}
-                  className={styles.emailForm}
-                  aria-busy={loading}
-                >
-                  {error && (
-                    <p role="alert" className={styles.error}>
-                      {error}
-                    </p>
-                  )}
-                  <label htmlFor="demo-email">Email address</label>
-                  <input
-                    id="demo-email"
-                    type="email"
-                    name="email"
-                    required
-                    maxLength={AUTH_EMAIL_MAX_LENGTH}
-                    disabled={loading}
-                    autoComplete="email"
-                    inputMode="email"
-                    placeholder="you@yourclinic.com"
-                    value={email}
-                    onChange={(event) => setEmail(event.target.value)}
-                    aria-describedby="email-purpose"
-                  />
-                  <p id="email-purpose" className={styles.disclosure}>
-                    {CURRENT_DEMO_DISCLOSURE_TEXT}
-                  </p>
+            <h1>A day in your shoes.</h1>
+            <p className={styles.intro}>
+              Walk through OpenVPM with a clinic full of sample data. Who
+              would you like to be?
+            </p>
+            <div className={styles.roles}>
+              {demoRoles.map((item) => {
+                const Icon = item.icon;
+                return (
                   <button
-                    className={styles.primary}
-                    type="submit"
+                    key={item.id}
+                    className={styles.role}
                     disabled={loading}
+                    onClick={() => void enterDemo(item)}
                   >
-                    {loading ? "Opening demo…" : "Enter the demo"}
-                    <ArrowRight size={18} aria-hidden="true" />
+                    <span className={styles.roleIcon}>
+                      <Icon
+                        size={22}
+                        strokeWidth={1.7}
+                        aria-hidden="true"
+                      />
+                    </span>
+                    <span>
+                      <strong>{item.label}</strong>
+                      <span className={styles.roleDescription}>
+                        {item.description}
+                      </span>
+                    </span>
+                    <ArrowRight
+                      size={18}
+                      className={styles.roleArrow}
+                      aria-hidden="true"
+                    />
                   </button>
-                </form>
-                <p className={styles.reassurance}>
-                  <LockKeyhole size={14} aria-hidden="true" />
-                  No password or credit card needed.
-                </p>
-              </>
-            )}
+                );
+              })}
+            </div>
+            <p className={styles.reassurance}>
+              <Check size={15} aria-hidden="true" />
+              No email or credit card required.
+            </p>
+            {loading && <p role="status">Opening demo…</p>}
+            {error && <p role="alert" className={styles.error}>{error}</p>}
             <p className={styles.startClinic}>
               Ready for your own workspace?{" "}
               <a
