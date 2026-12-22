@@ -273,7 +273,7 @@ describe("subscription checkout", () => {
     expect(mocks.createBillingPortalSession).not.toHaveBeenCalled();
   });
 
-  it("offers the discounted first month for practices without a prior trial", async () => {
+  it("offers the discounted first month to a new clinic", async () => {
     vi.stubEnv("STRIPE_PRICE_CLOUD_LOCATION", "price_location");
 
     const db = createDb([[practice()]]);
@@ -434,29 +434,90 @@ describe("subscription checkout", () => {
     );
   });
 
-  it("does not restart an expired historical trial", async () => {
+  it("gives an ended trial the first-month price instead of a second trial", async () => {
     vi.stubEnv("STRIPE_PRICE_CLOUD_LOCATION", "price_location");
+    vi.stubEnv("STRIPE_PRICE_CLOUD_LOCATION_ANNUAL", "price_annual");
     vi.useFakeTimers();
     vi.setSystemTime(new Date("2026-06-27T12:00:00Z"));
-    const db = createDb([
-      [
-        practice({
-          billingStatus: "trialing",
-          trialEndsAt: new Date("2026-06-01T12:00:00Z"),
-        }),
-      ],
-    ]);
+    const ended = practice({
+      billingStatus: "trialing",
+      trialEndsAt: new Date("2026-06-01T12:00:00Z"),
+    });
+    const caller = callerWithDb(createDb([[ended], [ended]]));
 
-    await expect(
-      callerWithDb(db).createCheckout({ tier: "cloud" })
-    ).resolves.toEqual({ url: "https://checkout.stripe.com/subscription-checkout" });
+    await expect(caller.createCheckout({ tier: "cloud" })).resolves.toEqual({
+      url: "https://checkout.stripe.com/subscription-checkout",
+    });
+    await caller.createCheckout({ tier: "cloud", billingCadence: "year" });
 
-    expect(mocks.createSubscriptionCheckoutSession).toHaveBeenCalledWith(
+    expect(mocks.createSubscriptionCheckoutSession).toHaveBeenNthCalledWith(
+      1,
       expect.objectContaining({
+        lineItems: [{ priceId: "price_location", quantity: 2 }],
+        trialEnd: null,
+        firstMonthOffer: true,
+      }),
+    );
+    // The offer is a monthly price, so annual billing starts at full price.
+    expect(mocks.createSubscriptionCheckoutSession).toHaveBeenNthCalledWith(
+      2,
+      expect.objectContaining({
+        lineItems: [{ priceId: "price_annual", quantity: 2 }],
         trialEnd: null,
         firstMonthOffer: false,
-      })
+      }),
     );
+  });
+
+  it("never combines a trial with the offer, even as the trial ends", async () => {
+    vi.stubEnv("STRIPE_PRICE_CLOUD_LOCATION", "price_location");
+    vi.useFakeTimers();
+    const trialEndsAt = new Date("2026-06-27T12:00:00Z");
+    const caller = callerWithDb(
+      createDb(
+        Array.from({ length: 3 }, () => [
+          practice({ billingStatus: "trialing", trialEndsAt }),
+        ]),
+      ),
+    );
+    for (const fromEnd of [-1, 0, 1]) {
+      vi.setSystemTime(new Date(trialEndsAt.getTime() + fromEnd));
+      await caller.createCheckout({ tier: "cloud" });
+    }
+    const calls = mocks.createSubscriptionCheckoutSession.mock
+      .calls as unknown as [{ trialEnd: Date | null; firstMonthOffer: boolean }][];
+    expect(calls.map(([data]) => [!!data.trialEnd, data.firstMonthOffer])).toEqual([
+      [true, false],
+      [false, true],
+      [false, true],
+    ]);
+  });
+
+  it("tells the billing page the same first price that Checkout charges", async () => {
+    vi.stubEnv("HOSTED_BILLING_ENABLED", "true");
+    vi.stubEnv("STRIPE_PRICE_CLOUD_LOCATION", "price_location");
+    const past = new Date(Date.now() - 60_000);
+    const future = new Date(Date.now() + 7 * 24 * 60 * 60 * 1000);
+    for (const [clinic, offered] of [
+      [practice(), true],
+      [practice({ billingStatus: "trialing", trialEndsAt: past }), true],
+      [practice({ billingStatus: "trialing", trialEndsAt: future }), false],
+      [practice({ billingStatus: "canceled", stripeCustomerId: "cus_1" }), false],
+    ] as const) {
+      mocks.createSubscriptionCheckoutSession.mockClear();
+      const caller = callerWithDb(createDb([[clinic], [clinic]]));
+      await expect(caller.get()).resolves.toMatchObject({ firstMonthOffer: offered });
+      await caller.createCheckout({ tier: "cloud" });
+      expect(mocks.createSubscriptionCheckoutSession).toHaveBeenCalledWith(
+        expect.objectContaining({ firstMonthOffer: offered }),
+      );
+    }
+
+    // Self-hosted clinics have no subscription to discount.
+    vi.stubEnv("HOSTED_BILLING_ENABLED", "false");
+    await expect(
+      callerWithDb(createDb([[practice()]])).get(),
+    ).resolves.toMatchObject({ firstMonthOffer: false });
   });
 
   it("fails closed when Stripe does not return a hosted checkout URL", async () => {

@@ -189,8 +189,11 @@ Verify in a sandbox that the first monthly invoice is $0.99 per location
 before tax and the renewal is $99. Annual checkout charges $790 up front.
 Canceled signups can resume in Settings → Plan & Billing.
 
-Checkout marks these subscriptions with `offer: first_month` in their Stripe
-metadata. While that first month runs:
+The first-month price is for a clinic's first subscription: a new clinic, or one
+whose free trial ended without one. `firstMonthOfferAvailable` in
+`apps/web/lib/billing/first-month-offer.ts` holds that rule for both Checkout and
+the billing page. Checkout marks these subscriptions with `offer: first_month` in
+their Stripe metadata. While that first month runs:
 
 - The daily `billing-lifecycle` job emails the clinic twice before the first
   regular charge, a little over a week ahead and again three to four days
