@@ -21,10 +21,13 @@ export default defineConfig({
   webServer: {
     command: webServerCommand,
     url: baseURL,
-    // The ambulatory acceptance spec mutates a disposable clinical record and
-    // must never attach to a pre-existing server with an unknown DATABASE_URL.
+    // Suites that write disposable data must never attach to an existing
+    // server with an unknown DATABASE_URL.
     reuseExistingServer:
-      (process.env.AMBULATORY_E2E === "1" || process.env.PATIENT_DOCUMENTS_E2E === "1") ? false : !process.env.CI,
+      !process.env.CI &&
+      process.env.AMBULATORY_E2E !== "1" &&
+      process.env.PATIENT_DOCUMENTS_E2E !== "1" &&
+      process.env.COMMUNITY_CHECKIN_E2E !== "1",
     timeout: 30000,
   },
 });

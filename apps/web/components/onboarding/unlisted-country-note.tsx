@@ -1,3 +1,4 @@
+import { COMMUNITY_URL } from "@/lib/community/options";
 import { cn } from "@/lib/utils";
 
 /**
@@ -27,6 +28,15 @@ export function UnlistedCountryNote({ className }: { className?: string }) {
         className="font-medium text-primary underline underline-offset-2"
       >
         self-hosted project
+      </a>
+      . You can also{" "}
+      <a
+        href={COMMUNITY_URL}
+        target="_blank"
+        rel="noopener noreferrer"
+        className="font-medium text-primary underline underline-offset-2"
+      >
+        share your country with the community
       </a>
       .
     </div>
