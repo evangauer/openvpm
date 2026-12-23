@@ -3,6 +3,7 @@ import { unstable_noStore as noStore } from "next/cache";
 import { db } from "@openpims/db/client";
 import { createRouter, protectedProcedure } from "../trpc";
 import { isPlatformAdmin } from "@/lib/platform-admin";
+import { loadCommunityCheckins } from "@/lib/community/checkins";
 import { loadPlatformActivity } from "@/lib/admin/platform-activity";
 import { loadSelfHostedInstanceSummary } from "@/lib/admin/self-hosted-instances";
 
@@ -32,6 +33,12 @@ export const platformActivityRouter = createRouter({
   activity: operatorReadProcedure.query(() => {
     noStore();
     return loadPlatformActivity(db);
+  }),
+
+  /** Voluntary responses, independent of installation statistics. */
+  communityCheckins: operatorReadProcedure.query(() => {
+    noStore();
+    return loadCommunityCheckins(db);
   }),
 
   /** Opted-in self-hosted installations seen in the last 30 days. */

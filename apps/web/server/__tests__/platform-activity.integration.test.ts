@@ -7,6 +7,7 @@ import { eq, sql } from "drizzle-orm";
 import { describe, expect, it, vi } from "vitest";
 import * as schema from "@openpims/db";
 import type { Database } from "@openpims/db/client";
+import { loadCommunityCheckins, saveCheckin } from "@/lib/community/checkins";
 import { recordActivity } from "@/lib/activity/user-activity";
 import { loadPlatformActivity } from "@/lib/admin/platform-activity";
 import { loadSelfHostedInstanceSummary } from "@/lib/admin/self-hosted-instances";
@@ -53,6 +54,36 @@ integration("adoption reporting and anonymous usage statistics (PostgreSQL)", ()
       client = postgres(url.toString(), { max: 4, prepare: false });
       const db = drizzle(client, { schema }) as unknown as Database;
       const now = new Date();
+
+      // Anonymous check-ins have no dependency on accounts or clinic records.
+      const entry = {
+        action: "submit", code: randomUUID(), country: "AR",
+        activity: "building", mapConsent: false,
+      } as const;
+      const consented = { ...entry, code: randomUUID(), activity: "running", mapConsent: true } as const;
+      expect(await Promise.all([saveCheckin(db, entry), saveCheckin(db, entry)])).toEqual([true, true]);
+      expect(await saveCheckin(db, { ...entry, mapConsent: true })).toBe(false);
+      expect(await saveCheckin(db, consented)).toBe(true);
+      expect(await loadCommunityCheckins(db)).toEqual([{
+        country: "AR", exploring: 0, building: 1, piloting: 0, running: 1, mapPermissions: 1,
+      }]);
+      const remove = { action: "withdraw", code: consented.code } as const;
+      expect(await saveCheckin(db, remove)).toBe(true);
+      expect(await saveCheckin(db, remove)).toBe(true);
+      expect(await saveCheckin(db, consented)).toBe(false);
+      expect(await loadCommunityCheckins(db)).toEqual([{
+        country: "AR", exploring: 0, building: 1, piloting: 0, running: 0, mapPermissions: 0,
+      }]);
+      expect(await saveCheckin(db, { ...remove, code: entry.code })).toBe(true);
+      expect(await loadCommunityCheckins(db)).toEqual([]);
+      const receipts = await db.select().from(schema.communityCheckins);
+      expect(receipts).toHaveLength(2);
+      for (const row of receipts) {
+        expect(row).toEqual({
+          receiptHash: expect.stringMatching(/^[a-f0-9]{64}$/),
+          country: null, activity: null, mapConsent: false,
+        });
+      }
 
       const [gb, unconfirmed, excluded, deleted] = await db
         .insert(schema.practices)

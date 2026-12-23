@@ -153,6 +153,7 @@ import {
   isSupportedPracticeTimezone,
 } from "@/lib/settings-policy";
 import { downloadCsv, recordsToCsv } from "@/lib/csv/serialize";
+import { CommunityInvite } from "@/components/onboarding/community-invite";
 import { UsageStatisticsSettings } from "@/components/settings/usage-statistics-settings";
 
 // ── Types ───────────────────────────────────────────────────
@@ -4620,6 +4621,7 @@ function DataTab() {
       </div>
 
       <UsageStatisticsSettings />
+      <CommunityInvite />
     </div>
   );
 }
