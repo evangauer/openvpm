@@ -11,6 +11,7 @@
 <p align="center">
   <a href="https://demo.openvpm.com/login">Live Demo</a> &middot;
   <a href="https://openvpm.com">Website</a> &middot;
+  <a href="https://app.openvpm.com/community">Put yourself on the map</a> &middot;
   <a href="https://docs.openvpm.com">Guides</a> &middot;
   <a href="#features">Features</a> &middot;
   <a href="#quick-start">Quick Start</a> &middot;
@@ -423,6 +424,8 @@ Open source changes the equation:
 We believe the best software for veterinary medicine should be built _with_ the veterinary community, not sold _to_ it.
 
 ## Contributing
+
+Exploring OpenVPM, building a fork, or using it in a clinic? [Put yourself on the map](https://app.openvpm.com/community). Share your country and how you use OpenVPM in a one-time check-in. You choose whether your country can appear on the [community globe](https://openvpm.com/#community). [How it works and how to remove a response](docs/community-map.md).
 
 We welcome contributions from developers, veterinary professionals, and anyone who believes in open-source healthcare software.
 

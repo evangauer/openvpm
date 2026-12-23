@@ -883,6 +883,13 @@
       "when": 1797970097933,
       "tag": "0125_website_updates_requests",
       "breakpoints": true
+    },
+    {
+      "idx": 126,
+      "version": "7",
+      "when": 1797991064855,
+      "tag": "0126_community_checkins",
+      "breakpoints": true
     }
   ]
 }

@@ -24,6 +24,7 @@ import { PageLoading } from "@/components/common/loading";
 import { SmsRecoveryConsole } from "@/components/admin/sms-recovery-console";
 import { ClinicPilotConsole } from "@/components/admin/clinic-pilot-console";
 import { PlatformActivityPanel } from "@/components/admin/platform-activity-panel";
+import { CommunityCheckinsPanel } from "@/components/admin/community-checkins-panel";
 import { SelfHostedInstancesPanel } from "@/components/admin/self-hosted-instances-panel";
 import { UsageBillingPanel } from "@/components/admin/usage-billing-panel";
 import { BUILD_SCENE_LABELS } from "@/lib/build/catalog";
@@ -345,6 +346,7 @@ export default function AdminPage() {
 
       <PlatformActivityPanel />
       <SelfHostedInstancesPanel />
+      <CommunityCheckinsPanel />
       <UsageBillingPanel />
 
       <ClinicPilotConsole practices={data.practices} />

@@ -1,5 +1,6 @@
 "use client";
 
+import { usePathname } from "next/navigation";
 import { useState } from "react";
 import { QueryClientProvider } from "@tanstack/react-query";
 import { httpBatchLink, splitLink } from "@trpc/client";
@@ -21,6 +22,7 @@ export function Providers({
   children: React.ReactNode;
   analyticsEnabled?: boolean;
 }) {
+  const pathname = usePathname();
   const [queryClient] = useState(() => {
     let signingOut = false;
     return createAppQueryClient({
@@ -65,6 +67,9 @@ export function Providers({
       ],
     }),
   );
+
+  // This public form never needs a session lookup or an analytics script.
+  if (pathname === "/community") return <>{children}</>;
 
   return (
     <trpc.Provider client={trpcClient} queryClient={queryClient}>

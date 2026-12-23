@@ -8,6 +8,17 @@ is set, and none may point at a real clinic's data.
 
 Reports and traces go to the repository's git-ignored `outputs/` directory.
 
+## Community check-in
+
+Use a new local database with migrations and RLS applied. Set `DATABASE_URL` to that disposable app database, set a local `NEXTAUTH_SECRET`, and leave demo mode off. Use a free loopback port for the example below. The test submits and withdraws two synthetic answers.
+
+```sh
+HOSTED_BILLING_ENABLED=true COMMUNITY_CHECKIN_E2E=1 \
+  PLAYWRIGHT_BASE_URL=http://127.0.0.1:3139 \
+  PLAYWRIGHT_WEB_SERVER_COMMAND="pnpm --filter @openpims/web exec next dev -H 127.0.0.1 -p 3139" \
+  pnpm exec playwright test e2e/community-check-in.spec.ts
+```
+
 ## Offline workspace
 
 ```sh
