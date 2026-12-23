@@ -1,4 +1,5 @@
 import { readFileSync } from "node:fs";
+import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 import {
   APPOINTMENT_DURATION_MAX_MINUTES,
@@ -17,6 +18,123 @@ import {
   isAppointmentRecurrenceIntervalInputValid,
   isAppointmentRecurrenceOccurrencesInputValid,
 } from "../scheduling/appointment-policy";
+import {
+  buildAppointmentMoveInput,
+  dropStartMinutes,
+  formatMinutesAsTimeInput,
+  snapStartMinutes,
+} from "../scheduling/calendar-drag";
+
+describe("schedule drag-to-reschedule on the day calendar", () => {
+  const grid = { hourHeight: 60, startHour: 8, endHour: 18 };
+
+  it("maps a drop to a 30-minute slot, keeping the grab offset", () => {
+    // Block grabbed 10px below its top edge, dropped at y=190px (11:10 raw).
+    // Top edge = 180px = 11:00.
+    expect(
+      dropStartMinutes({ ...grid, dropY: 190, grabOffsetY: 10, durationMinutes: 30 })
+    ).toBe(11 * 60);
+    // Top edge = 200px = 11:20, which rounds to 11:30.
+    expect(
+      dropStartMinutes({ ...grid, dropY: 210, grabOffsetY: 10, durationMinutes: 30 })
+    ).toBe(11 * 60 + 30);
+    expect(formatMinutesAsTimeInput(11 * 60 + 30)).toBe("11:30");
+  });
+
+  it("clamps drops so the block stays inside the visible hours", () => {
+    // Above the first hour clamps to 08:00.
+    expect(
+      dropStartMinutes({ ...grid, dropY: -200, grabOffsetY: 0, durationMinutes: 30 })
+    ).toBe(8 * 60);
+    // A 60-minute block must end by 18:00, so it cannot start after 17:00.
+    expect(
+      dropStartMinutes({ ...grid, dropY: 2000, grabOffsetY: 0, durationMinutes: 60 })
+    ).toBe(17 * 60);
+  });
+
+  it("keeps an off-grid block that is dropped in place on its own slot", () => {
+    // A 10:15 block (135px below 08:00), 30 minutes long, grabbed 5px down.
+    // Dropping it where it was must snap to the same slot as its current
+    // start, so the page sees no move and fires no reschedule.
+    const currentMinutes = 10 * 60 + 15;
+    const currentSlot = snapStartMinutes(currentMinutes, {
+      startHour: 8,
+      endHour: 18,
+      durationMinutes: 30,
+    });
+    const dropInPlace = dropStartMinutes({
+      ...grid,
+      dropY: 135 + 5,
+      grabOffsetY: 5,
+      durationMinutes: 30,
+    });
+    expect(currentSlot).toBe(10 * 60 + 30);
+    expect(dropInPlace).toBe(currentSlot);
+  });
+
+  it("builds the reschedule input in the practice timezone, keeping duration and resources", () => {
+    // 2026-12-23 10:00-10:45 in New York (EST, UTC-5).
+    const input = buildAppointmentMoveInput({
+      appointment: {
+        id: "appt-1",
+        startTime: "2026-12-23T15:00:00.000Z",
+        endTime: "2026-12-23T15:45:00.000Z",
+        locationId: "loc-1",
+        doctorId: "doc-1",
+        roomId: "room-1",
+      },
+      startTime: "11:30",
+      timeZone: "America/New_York",
+    });
+    expect(input).toEqual({
+      id: "appt-1",
+      startTime: "2026-12-23T16:30:00.000Z",
+      endTime: "2026-12-23T17:15:00.000Z",
+      locationId: "loc-1",
+      doctorId: "doc-1",
+      roomId: "room-1",
+    });
+  });
+
+  it("takes the day from the practice timezone, not UTC", () => {
+    // 2026-12-22 23:30 in New York is 2026-12-23 04:30 UTC.
+    const input = buildAppointmentMoveInput({
+      appointment: {
+        id: "appt-2",
+        startTime: "2026-12-23T04:30:00.000Z",
+        endTime: "2026-12-23T05:00:00.000Z",
+        locationId: null,
+        doctorId: null,
+        roomId: null,
+      },
+      startTime: "09:00",
+      timeZone: "America/New_York",
+    });
+    expect(input.startTime).toBe("2026-12-22T14:00:00.000Z");
+    expect(input.endTime).toBe("2026-12-22T14:30:00.000Z");
+    expect(input.locationId).toBeUndefined();
+    expect(input.doctorId).toBeNull();
+    expect(input.roomId).toBeNull();
+  });
+
+  it("wires drag and drop to the existing reschedule mutation", () => {
+    // Resolve the page from this test file, so the check does not depend on
+    // the working directory vitest was started from.
+    const source = readFileSync(
+      fileURLToPath(
+        new URL("../../app/(dashboard)/schedule/page.tsx", import.meta.url)
+      ),
+      "utf8"
+    );
+
+    expect(source).toContain("draggable={draggable}");
+    expect(source).toContain("onAppointmentMove={");
+    expect(source).toContain("trpc.appointments.reschedule.useMutation");
+    expect(source).toMatch(
+      /rescheduleAppointment\.mutate\(\s*buildAppointmentMoveInput\(/
+    );
+  });
+});
 
 describe("schedule appointment form UX", () => {
   it("offers a direct handoff from a saved appointment into the visit workflow", () => {

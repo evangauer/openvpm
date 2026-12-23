@@ -66,6 +66,12 @@ import {
   layoutOverlaps,
   type OverlapPosition,
 } from "@/lib/scheduling/overlap-layout";
+import {
+  buildAppointmentMoveInput,
+  dropStartMinutes,
+  formatMinutesAsTimeInput,
+  snapStartMinutes,
+} from "@/lib/scheduling/calendar-drag";
 
 // --- Constants ---
 
@@ -446,16 +452,20 @@ function GridLines() {
   return <>{lines}</>;
 }
 
+const APPOINTMENT_DRAG_MIME = "application/x-openvpm-appointment";
+
 function AppointmentBlock({
   appointment,
   timeZone,
   onClick,
   position,
+  draggable = false,
 }: {
   appointment: Appointment;
   timeZone?: string | null;
   onClick: () => void;
   position?: OverlapPosition;
+  draggable?: boolean;
 }) {
   const start = new Date(appointment.startTime);
   const end = new Date(appointment.endTime);
@@ -470,6 +480,24 @@ function AppointmentBlock({
     <button
       type="button"
       onClick={onClick}
+      draggable={draggable}
+      onDragStart={
+        draggable
+          ? (event) => {
+              // Remember where inside the block the pointer grabbed it, so
+              // the drop position maps to the block's top edge.
+              const rect = event.currentTarget.getBoundingClientRect();
+              event.dataTransfer.setData(
+                APPOINTMENT_DRAG_MIME,
+                JSON.stringify({
+                  id: appointment.id,
+                  grabOffsetY: event.clientY - rect.top,
+                })
+              );
+              event.dataTransfer.effectAllowed = "move";
+            }
+          : undefined
+      }
       className="absolute rounded-md px-2 py-1 text-left text-xs overflow-hidden cursor-pointer transition-opacity hover:opacity-90 focus:outline-none focus:ring-2 focus:ring-ring focus:ring-offset-1"
       style={{
         top,
@@ -502,6 +530,7 @@ function DayCalendar({
   nowTop,
   onSlotClick,
   onAppointmentClick,
+  onAppointmentMove,
 }: {
   appointments: Appointment[];
   timeZone?: string | null;
@@ -509,6 +538,8 @@ function DayCalendar({
   nowTop: number;
   onSlotClick?: (y: number) => void;
   onAppointmentClick: (appointment: Appointment) => void;
+  /** Called with the new start time (HH:MM, practice timezone) after a drag. */
+  onAppointmentMove?: (appointment: Appointment, startTime: string) => void;
 }) {
   // A real clinic day: one lane per doctor (plus a Team lane for
   // unassigned/tech work). With one provider or none it stays the single
@@ -518,6 +549,45 @@ function DayCalendar({
 
   const laneColumn = (laneAppointments: Appointment[], key: string) => {
     const layout = buildOverlapLayout(laneAppointments);
+    // Drag moves stay within the lane (doctor) the block already belongs to.
+    const handleDrop = (event: React.DragEvent<HTMLDivElement>) => {
+      if (!onAppointmentMove) return;
+      const raw = event.dataTransfer.getData(APPOINTMENT_DRAG_MIME);
+      if (!raw) return;
+      event.preventDefault();
+      let payload: { id: unknown; grabOffsetY: unknown };
+      try {
+        payload = JSON.parse(raw);
+      } catch {
+        return;
+      }
+      const appointment = laneAppointments.find((a) => a.id === payload.id);
+      if (!appointment || typeof payload.grabOffsetY !== "number") return;
+      const start = new Date(appointment.startTime);
+      const end = new Date(appointment.endTime);
+      const rect = event.currentTarget.getBoundingClientRect();
+      const newStart = dropStartMinutes({
+        dropY: event.clientY - rect.top,
+        grabOffsetY: payload.grabOffsetY,
+        hourHeight: HOUR_HEIGHT,
+        startHour: START_HOUR,
+        endHour: END_HOUR,
+        durationMinutes: appointmentDurationMinutes(start, end),
+      });
+      // Compare on the same snapped grid: an off-grid block dropped in place
+      // must not look like a move.
+      const currentStart = getZonedHourMinute(start, timeZone);
+      const currentSlot = snapStartMinutes(
+        currentStart.hour * 60 + currentStart.minute,
+        {
+          startHour: START_HOUR,
+          endHour: END_HOUR,
+          durationMinutes: appointmentDurationMinutes(start, end),
+        }
+      );
+      if (newStart === currentSlot) return;
+      onAppointmentMove(appointment, formatMinutesAsTimeInput(newStart));
+    };
     return (
       <div
         key={key}
@@ -532,6 +602,16 @@ function DayCalendar({
           const rect = e.currentTarget.getBoundingClientRect();
           onSlotClick(e.clientY - rect.top);
         }}
+        onDragOver={
+          onAppointmentMove
+            ? (event) => {
+                if (!event.dataTransfer.types.includes(APPOINTMENT_DRAG_MIME)) return;
+                event.preventDefault();
+                event.dataTransfer.dropEffect = "move";
+              }
+            : undefined
+        }
+        onDrop={onAppointmentMove ? handleDrop : undefined}
       >
         <GridLines />
 
@@ -552,6 +632,7 @@ function DayCalendar({
             timeZone={timeZone}
             onClick={() => onAppointmentClick(appt)}
             position={layout.get(appt.id)}
+            draggable={Boolean(onAppointmentMove)}
           />
         ))}
       </div>
@@ -2764,6 +2845,20 @@ function SchedulePageContent() {
     rescheduleAppointment.mutate(input);
   };
 
+  // Drag-to-reschedule keeps the block's day, doctor, room and location and
+  // only changes its start time. Conflicts come back through the mutation's
+  // error toast, and the block stays where it was because nothing is
+  // optimistically moved.
+  const handleAppointmentMove = (appointment: Appointment, startTime: string) => {
+    rescheduleAppointment.mutate(
+      buildAppointmentMoveInput({
+        appointment,
+        startTime,
+        timeZone: calendarTimeZone,
+      })
+    );
+  };
+
   const handleCancelRecurringSeries = (seriesId: string) => {
     if (
       !window.confirm(
@@ -3102,6 +3197,11 @@ function SchedulePageContent() {
               : undefined
           }
           onAppointmentClick={setSelectedAppointment}
+          onAppointmentMove={
+            canUseScheduleInteractions && !rescheduleAppointment.isPending
+              ? handleAppointmentMove
+              : undefined
+          }
         />
           )}
           </div>
