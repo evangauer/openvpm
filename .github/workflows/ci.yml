@@ -310,6 +310,12 @@ jobs:
       - name: Execute demo schema reconciliation contract
         run: pnpm --filter @openpims/db db:demo-schema-reconciliation:test
 
+      # The nightly demo refresh deletes rows for good. Prove that it clears every
+      # table a demo visitor can write to, and leaves other clinics, open
+      # sessions, and the rules that protect records as they were.
+      - name: Execute demo refresh contract
+        run: pnpm --filter @openpims/db db:refresh-demo:test
+
       # Exercise the clinic-facing patient + owner search through the real
       # router and least-privilege RLS role. The fixture proves literal LIKE
       # escaping, deterministic bounds, context cleanup, and cross-tenant deny.

@@ -11,6 +11,7 @@
     "db:generate": "pnpm --filter @openpims/db db:generate",
     "db:migrate": "pnpm --filter @openpims/db db:migrate",
     "db:seed": "pnpm --filter @openpims/db db:seed",
+    "db:refresh-demo": "pnpm --filter @openpims/db db:refresh-demo",
     "db:reset": "pnpm --filter @openpims/db db:reset",
     "db:rls": "pnpm --filter @openpims/db db:rls",
     "db:rls:preflight": "pnpm --filter @openpims/db db:rls:preflight",
