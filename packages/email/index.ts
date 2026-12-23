@@ -23,3 +23,4 @@ export type {
 export type { AdoptionEmailProps, AdoptionTip } from "./src/templates/AdoptionEmail";
 export type { NpsSurveyEmailProps } from "./src/templates/NpsSurveyEmail";
 export type { BuildFollowupEmailProps } from "./src/templates/BuildFollowupEmail";
+export type { ToolUpdateEmailProps } from "./src/templates/ToolUpdateEmail";

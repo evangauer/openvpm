@@ -67,6 +67,11 @@ import {
   demoFollowupSubject,
   type DemoFollowupEmailProps,
 } from "./templates/DemoFollowupEmail";
+import {
+  ToolUpdateEmail,
+  toolUpdateSubject,
+  type ToolUpdateEmailProps,
+} from "./templates/ToolUpdateEmail";
 
 export interface RenderedEmail {
   subject: string;
@@ -214,4 +219,13 @@ export async function renderBuildFollowupEmail(
 
 export async function renderNewsletterEmail(p: NewsletterEmailProps): Promise<RenderedEmail> {
   return { subject: newsletterSubject(p.step), html: await render(<NewsletterEmail {...p} />) };
+}
+
+export async function renderToolUpdateEmail(
+  p: ToolUpdateEmailProps,
+): Promise<RenderedEmail> {
+  return {
+    subject: toolUpdateSubject(),
+    html: await render(<ToolUpdateEmail {...p} />),
+  };
 }
