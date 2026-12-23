@@ -84,6 +84,8 @@ export type ObjectReadResult =
       contentType?: string;
       etag?: string;
       versionId?: string;
+      /** When storage says these bytes were saved. */
+      lastModified?: Date;
     }
   | { status: "missing" }
   | { status: "failed" };
@@ -483,6 +485,7 @@ async function readObject(
         contentType: res.blob.contentType,
         etag: res.blob.etag,
         ...(responseVersionId ? { versionId: responseVersionId } : {}),
+        ...(res.blob.uploadedAt ? { lastModified: res.blob.uploadedAt } : {}),
       };
     }
 
@@ -520,6 +523,7 @@ async function readObject(
       ...(res.ContentType ? { contentType: res.ContentType } : {}),
       ...(res.ETag ? { etag: res.ETag } : {}),
       ...(responseVersionId ? { versionId: responseVersionId } : {}),
+      ...(res.LastModified ? { lastModified: res.LastModified } : {}),
     };
   } catch (error) {
     return {

@@ -890,6 +890,13 @@
       "when": 1797991064855,
       "tag": "0126_community_checkins",
       "breakpoints": true
+    },
+    {
+      "idx": 127,
+      "version": "7",
+      "when": 1797999101151,
+      "tag": "0127_record_legacy_signed_consents",
+      "breakpoints": true
     }
   ]
 }
