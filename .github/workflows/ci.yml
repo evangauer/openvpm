@@ -79,6 +79,11 @@ jobs:
         env:
           DEMO_FOLLOWUP_DB_INTEGRATION: "1"
         run: pnpm --filter @openpims/web exec vitest run server/__tests__/demo-followup.integration.test.ts
+      - name: Verify tool update
+        if: matrix.test == 'newsletter'
+        env:
+          TOOL_UPDATE_DB_INTEGRATION: "1"
+        run: pnpm --filter @openpims/web exec vitest run server/__tests__/tool-update.integration.test.ts
 
       - name: Verify lab report intake and recovery
         if: matrix.test == 'golden-clinic'
