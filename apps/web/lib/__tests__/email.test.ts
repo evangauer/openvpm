@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const mocks = vi.hoisted(() => {
   const resendSend = vi.fn();
@@ -1273,6 +1273,100 @@ describe("lifecycle email branding", () => {
         replyTo: "support@openvpm.com",
         to: "owner@example.com",
       }),
+    );
+  });
+});
+
+describe("new tools email", () => {
+  beforeEach(() => {
+    vi.stubEnv("RESEND_API_KEY", "re_test");
+    vi.stubEnv("EMAIL_PREFERENCE_IDENTITY_SECRET", "i".repeat(40));
+    vi.stubEnv("EMAIL_PREFERENCE_SIGNING_SECRET", "s".repeat(40));
+    vi.stubEnv("EMAIL_PREFERENCE_BASE_URL", "https://app.openvpm.com");
+    vi.stubEnv("NEXT_PUBLIC_APP_URL", "https://app.openvpm.com");
+    vi.stubEnv("EMAIL_FROM", "OpenVPM <mail@example.com>");
+    vi.stubEnv("EMAIL_COMPANY_ADDRESS", "1 Example St, Springfield");
+    vi.stubEnv("GROWTH_SENDER_NAME", "Alex");
+    vi.stubEnv("GROWTH_SENDER_REPLY_TO", "alex@example.com");
+    mocks.resendSend.mockResolvedValue({ data: { id: "email-tool" } });
+  });
+
+  it("is identical when tried again, so nobody is sent two", async () => {
+    const { sendComebackOfferEmail, sendToolUpdateEmail } = await loadEmail();
+    vi.useFakeTimers({ toFake: ["Date"] });
+    for (const time of ["2027-01-12T15:05:00Z", "2027-01-12T16:05:00Z"]) {
+      vi.setSystemTime(new Date(time));
+      await sendToolUpdateEmail({
+        to: "vet@example.com",
+        idempotencyKey: "tool:1",
+      });
+      await sendComebackOfferEmail({
+        to: "vet@example.com",
+        practiceName: "Neighborhood Veterinary",
+        adminName: "Dr. Sam Rivera",
+        audience: "active",
+        when: "last year",
+        newSinceThen: true,
+        idempotencyKey: "comeback:1",
+      });
+    }
+    const [tool, comeback, toolAgain, comebackAgain] =
+      mocks.resendSend.mock.calls.map(([payload]) => payload);
+    expect(toolAgain).toEqual(tool);
+    expect(comebackAgain).toEqual(comeback);
+
+    const link = /<(.+)>/.exec(tool.headers["List-Unsubscribe"])![1]!;
+    const { verifyEmailPreferenceToken } = await import("../email-preferences");
+    expect(
+      verifyEmailPreferenceToken(new URL(link).searchParams.get("token")),
+    ).toMatchObject({ purpose: "unsubscribe_marketing" });
+  });
+
+  it("comes from a person, counts its links, and says how to leave", async () => {
+    const { sendToolUpdateEmail } = await loadEmail();
+    await expect(
+      sendToolUpdateEmail({ to: "vet@example.com", idempotencyKey: "tool:1" }),
+    ).resolves.toEqual({ success: true, id: "email-tool" });
+
+    const [payload, options] = mocks.resendSend.mock.calls[0] ?? [];
+    expect(payload).toMatchObject({
+      to: "vet@example.com",
+      from: "Alex at OpenVPM <mail@example.com>",
+      replyTo: "alex@example.com",
+      subject: "New client forms, filled in before the visit",
+      headers: {
+        "List-Unsubscribe": expect.stringContaining(
+          "https://app.openvpm.com/api/email-preferences/unsubscribe?token=",
+        ),
+        "List-Unsubscribe-Post": "List-Unsubscribe=One-Click",
+      },
+    });
+    expect(options).toMatchObject({ idempotencyKey: "tool:1" });
+
+    const links = [...payload.html.matchAll(/<a [^>]*?href="([^"]+)"/g)].map(
+      ([, href]) => new URL(href.replaceAll("&amp;", "&")),
+    );
+    const pages = links.filter(({ host }) => host === "openvpm.com");
+    expect(pages.map(({ pathname, hash }) => pathname + hash)).toEqual([
+      "/tools/visit-forms#tool-demo",
+      "/tools/visit-forms#tool-demo",
+      "/pricing",
+      "/resources/visit-form-maker.html",
+      "/#scribe-demo",
+    ]);
+    expect(new Set(pages.map(({ search }) => search))).toEqual(
+      new Set([
+        "?utm_source=email&utm_medium=email&utm_campaign=tool_update_visit_forms",
+      ]),
+    );
+    expect(links.at(-1)?.href).toContain(
+      "https://app.openvpm.com/email-preferences?token=",
+    );
+    expect(readable(payload.html)).toMatch(
+      /Alex OpenVPM .* 1 Example St, Springfield .* Unsubscribe/,
+    );
+    expect(payload.html).toMatch(
+      /<img alt="A pet owner[^"]+" src="https:\/\/app\.openvpm\.com\/email-visit-forms\.jpg"/,
     );
   });
 });

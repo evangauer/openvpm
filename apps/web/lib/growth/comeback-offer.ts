@@ -33,8 +33,12 @@ const DAY_MS = 24 * 60 * 60 * 1000;
 const MIN_DAYS_AWAY = 30;
 /** Each group's email goes out in the two weeks after its date, never later. */
 const SEND_WINDOW_DAYS = 14;
-const RUN_LIMIT = 100;
-/** Stay under the email provider's two requests a second. */
+/**
+ * The job runs once a day, so a long list goes out over several days. Email
+ * providers can cap an account's daily sends, and password resets need room too.
+ */
+const RUN_LIMIT = 40;
+/** A short pause between sends, to stay under the provider's rate limit. */
 const SEND_GAP_MS = 600;
 
 /** The role guides came first, then visit forms. Both are new to earlier clinics. */
@@ -228,7 +232,7 @@ function countBy(values: string[]): Record<string, number> {
   return counts;
 }
 
-export async function sendComebackOffers(now: Date) {
+export async function sendComebackOffers(now: Date, limit = RUN_LIMIT) {
   const tally = {
     candidates: 0,
     sent: 0,
@@ -251,12 +255,14 @@ export async function sendComebackOffers(now: Date) {
     else eligible.push(clinic);
   }
   const waiting = await withAudience(eligible);
-  const due = waiting
-    .filter(({ audience }) => comebackOfferSending(audience, config, now))
-    .slice(0, RUN_LIMIT);
+  const due = waiting.filter(({ audience }) =>
+    comebackOfferSending(audience, config, now),
+  );
   tally.candidates = due.length;
 
   for (const [index, { clinic, audience }] of due.entries()) {
+    // Only real attempts count, so people who opted out never hold up the rest.
+    if (tally.sent + tally.failed >= limit) break;
     if (index > 0) {
       await new Promise((resolve) => setTimeout(resolve, SEND_GAP_MS));
     }

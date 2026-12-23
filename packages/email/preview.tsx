@@ -19,6 +19,7 @@ import {
   renderAdoptionEmail,
   renderNpsSurveyEmail,
   renderBuildFollowupEmail,
+  renderToolUpdateEmail,
   type RenderedEmail,
 } from "./src/render";
 
@@ -150,6 +151,11 @@ async function main() {
         ]),
       ),
     ),
+    "tool-update": await renderToolUpdateEmail({
+      brand,
+      senderName: "Alex",
+      unsubscribeUrl: `${brand.appUrl}/email-preferences?token=preview`,
+    }),
     nps: await renderNpsSurveyEmail({
       brand,
       practiceName,

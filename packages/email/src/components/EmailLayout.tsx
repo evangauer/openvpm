@@ -9,11 +9,26 @@ import {
   Column,
   Text,
   Img,
+  Link,
   Preview,
 } from "@react-email/components";
 import { theme } from "../theme";
 import type { Brand } from "../brand";
 import { Footer } from "./Footer";
+
+/** A picture that fills the top of the card and links where the button does. */
+export interface EmailHero {
+  src: string;
+  /** Also shown in its place when a mail app blocks pictures. */
+  alt: string;
+  href: string;
+}
+
+const card: React.CSSProperties = {
+  backgroundColor: theme.card,
+  borderRadius: `${theme.radiusLg}px`,
+  border: `1px solid ${theme.border}`,
+};
 
 /**
  * The single branded shell every OpenVPM email uses: soft slate page, a brand
@@ -23,19 +38,29 @@ import { Footer } from "./Footer";
 export function EmailLayout({
   brand,
   preview,
+  hero,
   unsubscribeUrl,
+  unsubscribeLabel,
   recipientReason,
   children,
 }: {
   brand: Brand;
   preview: string;
+  hero?: EmailHero;
   unsubscribeUrl?: string;
+  unsubscribeLabel?: string;
   recipientReason?: string;
   children: React.ReactNode;
 }) {
   return (
     <Html lang="en">
-      <Head />
+      <Head>
+        {hero ? (
+          <style>
+            {"@media (max-width:480px){.hero-body{padding:26px 22px 28px !important}}"}
+          </style>
+        ) : null}
+      </Head>
       <Preview>{preview}</Preview>
       <Body
         style={{
@@ -101,21 +126,42 @@ export function EmailLayout({
           </Section>
 
           {/* Body card */}
-          <Section
-            style={{
-              backgroundColor: theme.card,
-              borderRadius: `${theme.radiusLg}px`,
-              border: `1px solid ${theme.border}`,
-              padding: "40px",
-            }}
-          >
-            {children}
-          </Section>
+          {hero ? (
+            <Section style={card}>
+              <Link href={hero.href} style={{ display: "block" }}>
+                <Img
+                  src={hero.src}
+                  alt={hero.alt}
+                  width="568"
+                  style={{
+                    display: "block",
+                    width: "100%",
+                    height: "auto",
+                    borderRadius: `${theme.radiusLg - 1}px ${theme.radiusLg - 1}px 0 0`,
+                    backgroundColor: theme.brand,
+                    color: "#ffffff",
+                    fontFamily: theme.fontBody,
+                    fontSize: "14px",
+                    lineHeight: "1.5",
+                  }}
+                />
+              </Link>
+              {/* On the cell, because Outlook ignores padding on a table. */}
+              <Row>
+                <Column className="hero-body" style={{ padding: "32px 40px 40px" }}>
+                  {children}
+                </Column>
+              </Row>
+            </Section>
+          ) : (
+            <Section style={{ ...card, padding: "40px" }}>{children}</Section>
+          )}
 
           {/* Footer */}
           <Footer
             brand={brand}
             unsubscribeUrl={unsubscribeUrl}
+            unsubscribeLabel={unsubscribeLabel}
             recipientReason={recipientReason}
           />
         </Container>

@@ -1,6 +1,7 @@
 import { createHash, timingSafeEqual } from "node:crypto";
 import { sql } from "drizzle-orm";
 import type { Database } from "@openpims/db/client";
+import { rowsFromExecute } from "@/lib/db/execute-rows";
 import type { DemoDisclosureVersion } from "@/lib/growth/demo-disclosure";
 
 export const LEAD_CAPTURE_SECRET_ENV = "LEAD_CAPTURE_SECRET";
@@ -40,12 +41,6 @@ export function leadCaptureAuthorized(
   return timingSafeEqual(presented, expected);
 }
 
-function rowsFromExecute<T>(result: unknown): T[] {
-  if (Array.isArray(result)) return result as T[];
-  const rows = (result as { rows?: unknown[] } | null)?.rows;
-  return Array.isArray(rows) ? (rows as T[]) : [];
-}
-
 /**
  * Insert or refresh a lead. A returning visitor keeps their first-seen time,
  * adopts the newest anonymous id, and moves to the disclosure they saw last.
@@ -80,4 +75,52 @@ export async function upsertGrowthLead(
     returning id, (xmax = 0) as created
   `);
   return rowsFromExecute<{ id: string; created: boolean }>(result)[0] ?? null;
+}
+
+/**
+ * The promises shown beside the website's email fields, for its tool offers,
+ * its articles, and the pop-up that came before them. The wording lives there.
+ */
+export const UPDATES_DISCLOSURES = [
+  "tool-updates-v1",
+  "blog-updates-v1",
+  "site-updates-v1",
+] as const;
+
+export type UpdatesDisclosure = (typeof UPDATES_DISCLOSURES)[number];
+
+/**
+ * Remember that someone asked on the website to hear about new tools. Their
+ * first request stands, and whatever they agreed to elsewhere is left alone.
+ */
+export async function requestUpdates(
+  tx: Database,
+  input: {
+    email: string;
+    anonymousId: string | null;
+    disclosureVersion: UpdatesDisclosure;
+    requestedAt: Date;
+  },
+): Promise<{ created: boolean }> {
+  const email = normalizeLeadEmail(input.email);
+  const at = input.requestedAt.toISOString();
+  const result = await tx.execute(sql`
+    insert into growth_leads (
+      email, email_hash, source, anonymous_id, disclosure_version,
+      first_seen_at, last_seen_at, updates_requested_at, updates_disclosure
+    ) values (
+      ${email}, ${leadEmailHash(email)}, 'newsletter', ${input.anonymousId},
+      ${input.disclosureVersion}, ${at}::timestamptz, ${at}::timestamptz,
+      ${at}::timestamptz, ${input.disclosureVersion}
+    )
+    on conflict (email_hash) do update set
+      last_seen_at = greatest(growth_leads.last_seen_at, excluded.last_seen_at),
+      anonymous_id = coalesce(excluded.anonymous_id, growth_leads.anonymous_id),
+      updates_requested_at = excluded.updates_requested_at,
+      updates_disclosure = excluded.updates_disclosure,
+      updated_at = now()
+    where growth_leads.updates_requested_at is null
+    returning (xmax = 0) as created
+  `);
+  return rowsFromExecute<{ created: boolean }>(result)[0] ?? { created: false };
 }
