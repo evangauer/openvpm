@@ -64,6 +64,21 @@ describe("repository promotion controls", () => {
     expect(demo).toContain("github.event_name == 'push'");
   });
 
+  it("refreshes only the demo database, and rehearses when started by hand", () => {
+    const workflow = repoFile(".github/workflows/refresh-demo.yml");
+    const secrets = [...workflow.matchAll(/secrets\.([A-Z_]+)/g)].map(
+      ([, name]) => name,
+    );
+
+    expect(new Set(secrets)).toEqual(new Set(["DEMO_DATABASE_URL"]));
+    expect(workflow).toContain("if: github.ref == 'refs/heads/main'\n");
+    expect(workflow).toContain("group: apply-migrations-demo\n");
+    expect(workflow).toMatch(/\n {6}apply:\n(?: {8}.*\n)* {8}default: false\n/);
+    expect(workflow).toContain(
+      "APPLY: ${{ github.event_name == 'schedule' || inputs.apply }}",
+    );
+  });
+
   it("keeps demo on main and migrates staging only from the staging branch", () => {
     const workflow = repoFile(".github/workflows/migrate.yml");
     const production = workflowJob(workflow, "production");

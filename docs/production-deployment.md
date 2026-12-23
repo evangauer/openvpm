@@ -790,6 +790,20 @@ Stripe, SMS, or email credentials. Visitors choose a role to enter the sample cl
 The demo issues a signed cookie after rate limiting and sends no email leads.
 `NEXT_PUBLIC_DEMO_URL` on the app points sign-up pages at the demo.
 
+All visitors share the one sample clinic, so whatever they enter stays until you
+clear it:
+
+```sh
+pnpm db:refresh-demo            # rehearse every step, then undo it
+pnpm db:refresh-demo --apply    # keep the result
+```
+
+This deletes everything entered in the sample clinic for good and fills in the
+sample data again, with visits from a week ago to a week ahead. It only touches
+the clinic whose staff use the sample `@neighborhoodvet.example.com` addresses,
+and refuses one with a subscription. Once the `DEMO_DATABASE_URL` repository
+secret is set, the `Refresh demo` workflow does this every night.
+
 ## Keeping operator data out of the repository
 
 Safe to commit: application code, hosted feature flags, generic billing

@@ -1,8 +1,11 @@
 import { config } from "dotenv";
 config({ path: "../../.env" });
 import crypto from "crypto";
-import { eq } from "drizzle-orm";
-import { db } from "./client";
+import { realpathSync } from "fs";
+import { fileURLToPath } from "url";
+import { eq, getTableColumns, sql, type SQL } from "drizzle-orm";
+import type { PgTable } from "drizzle-orm/pg-core";
+import { db as defaultDb, type Database } from "./client";
 import {
   practices,
   locations,
@@ -78,10 +81,48 @@ function pickN<T>(arr: T[], n: number): T[] {
   return shuffled.slice(0, n);
 }
 
+/**
+ * For the row that already has this id: put back every column, including the
+ * ones the sample data leaves to their defaults, so nothing changed since the
+ * last seed survives. `keep` names the columns to leave alone.
+ */
+function restoreExisting(table: PgTable, keep: string[]): Record<string, SQL> {
+  return Object.fromEntries(
+    Object.entries(getTableColumns(table))
+      .filter(([key]) => key !== "id" && !keep.includes(key))
+      .map(([key, column]) => [key, sql.raw(`excluded."${column.name}"`)]),
+  );
+}
+
+export type SampleClinicOptions = {
+  /**
+   * Rows to fill in again instead of creating new ones. A shared demo keeps
+   * its clinic, location, and staff ids so open sessions and links still work
+   * after a refresh.
+   */
+  existing?: {
+    practiceId: string;
+    locationId?: string;
+    userIdByEmail: ReadonlyMap<string, string>;
+  };
+  /** Book visits on weekends and into next week, so no day opens empty. */
+  everyDay?: boolean;
+  /**
+   * How far today's visits have progressed, as an hour of the day. Defaults to
+   * now. A demo that is refilled overnight passes a mid-morning hour, and every
+   * vet then has patients in at that hour, so its whiteboard is never empty.
+   */
+  dayProgressHour?: number;
+};
+
 // ---------------------------------------------------------------------------
 // Main seed function
 // ---------------------------------------------------------------------------
-async function seed() {
+export async function seedSampleClinic(
+  db: Pick<Database, "insert" | "update">,
+  options: SampleClinicOptions = {},
+) {
+  const { existing } = options;
   console.log("Seeding database...\n");
 
   // =========================================================================
@@ -90,6 +131,7 @@ async function seed() {
   const [practice] = await db
     .insert(practices)
     .values({
+      ...(existing ? { id: existing.practiceId } : {}),
       name: "Neighborhood Veterinary",
       address: "320 Elm Street, Suite 101, Maplewood, NJ 07040",
       phone: "(555) 867-5309",
@@ -99,7 +141,14 @@ async function seed() {
       subscriptionTier: "cloud",
       // The demo practice is a fully set-up clinic; the first-run wizard
       // must not greet it like a new signup.
-      settings: { onboardingCompletedAt: new Date().toISOString() },
+      settings: {
+        onboardingCompletedAt: new Date().toISOString(),
+        onboardingState: { setupDismissed: true },
+      },
+    })
+    .onConflictDoUpdate({
+      target: practices.id,
+      set: restoreExisting(practices, ["createdAt"]),
     })
     .returning();
   console.log(`Practice: ${practice!.name} (${practice!.id})`);
@@ -111,11 +160,16 @@ async function seed() {
   const [location] = await db
     .insert(locations)
     .values({
+      ...(existing?.locationId ? { id: existing.locationId } : {}),
       practiceId,
       name: "Main Clinic",
       address: "320 Elm Street, Suite 101, Maplewood, NJ 07040",
       phone: "(555) 867-5309",
       isPrimary: true,
+    })
+    .onConflictDoUpdate({
+      target: locations.id,
+      set: restoreExisting(locations, ["createdAt"]),
     })
     .returning();
   console.log(`Location: ${location!.name}`);
@@ -186,14 +240,23 @@ async function seed() {
   const insertedUsers = await db
     .insert(users)
     .values(
-      usersData.map((u) => ({
-        ...u,
-        isVeterinarian: u.role === "veterinarian",
-        passwordHash: PASSWORD_HASH,
-        practiceId,
-        locationId,
-      }))
+      usersData.map((u) => {
+        const id = existing?.userIdByEmail.get(u.email);
+        return {
+          ...(id ? { id } : {}),
+          ...u,
+          isVeterinarian: u.role === "veterinarian",
+          passwordHash: PASSWORD_HASH,
+          practiceId,
+          locationId,
+        };
+      })
     )
+    .onConflictDoUpdate({
+      target: users.id,
+      // The session version stays, so people who are signed in stay signed in.
+      set: restoreExisting(users, ["createdAt", "sessionVersion"]),
+    })
     .returning();
   console.log(`Users: ${insertedUsers.length} created`);
 
@@ -375,7 +438,8 @@ async function seed() {
 
   // =========================================================================
   // 8. Appointments — 2 weeks (past week + current week)
-  //    ~5-8 per day per vet, Mon-Fri, 9am-5pm
+  //    ~5-8 per day per vet, Mon-Fri, 9am-5pm. With everyDay: a week back to a
+  //    week ahead, weekends included.
   // =========================================================================
   const appointmentValues: {
     practiceId: string;
@@ -395,7 +459,7 @@ async function seed() {
   const currentDow = today.getDay(); // 0=Sun
 
   // Generate 10 weekdays: 5 from last week (Mon-Fri) + 5 from this week
-  const weekdays: Date[] = [];
+  let scheduleDays: Date[] = [];
   // Last Monday = today - currentDow - 6 (if currentDow is e.g. 3/Wed, last Mon = -8)
   // More robust: last week Mon = this week Mon - 7
   const thisMonday = new Date(today);
@@ -408,8 +472,11 @@ async function seed() {
     for (let d = 0; d < 5; d++) {
       const day = new Date(weekStart);
       day.setDate(weekStart.getDate() + d);
-      weekdays.push(day);
+      scheduleDays.push(day);
     }
+  }
+  if (options.everyDay) {
+    scheduleDays = Array.from({ length: 15 }, (_, i) => daysFromNow(i - 7));
   }
 
   const timeSlots = [
@@ -437,19 +504,30 @@ async function seed() {
 
   const futureStatuses: ("scheduled" | "confirmed")[] = ["scheduled", "confirmed", "confirmed"];
 
-  for (const day of weekdays) {
+  for (const day of scheduleDays) {
     const isPast = day < today && day.toDateString() !== today.toDateString();
     const isToday = day.toDateString() === today.toDateString();
+    // Drawn without repeats: a pet can't be with two vets at the same time.
+    const patientsForDay = pickN(insertedPatients, insertedPatients.length);
 
     for (const vet of vets) {
       // 5-8 appointments per day per vet
       const numAppts = 5 + Math.floor(Math.random() * 4);
-      const daySlots = pickN(timeSlots, numAppts);
+      const inNow = isToday
+        ? timeSlots.filter((slot) => slot.hour === options.dayProgressHour)
+        : [];
+      const daySlots = [
+        ...inNow,
+        ...pickN(
+          timeSlots.filter((slot) => !inNow.includes(slot)),
+          numAppts - inNow.length,
+        ),
+      ];
       daySlots.sort((a, b) => a.hour * 60 + a.min - (b.hour * 60 + b.min));
 
       for (const slot of daySlots) {
         const apptType = pickRandom(insertedApptTypes);
-        const patient = pickRandom(insertedPatients);
+        const patient = patientsForDay.pop()!;
         // The appointment's client MUST be the patient's actual owner. The
         // schedule/dashboard patient-name join requires
         // patient.clientId === appointment.clientId, so a mismatched client
@@ -464,7 +542,7 @@ async function seed() {
         if (isPast) {
           status = pickRandom(pastStatuses);
         } else if (isToday) {
-          const nowHour = today.getHours();
+          const nowHour = options.dayProgressHour ?? today.getHours();
           if (slot.hour < nowHour) {
             status = pickRandom(["checked_out", "checked_out", "checked_out", "no_show"] as const);
           } else if (slot.hour === nowHour) {
@@ -1808,13 +1886,18 @@ Summary:
   - ${insertedServices.length} services
   - ${insertedProducts.length} products
   `);
+
+  return { locationId, userIds: insertedUsers.map((user) => user.id) };
 }
 
-seed()
-  .then(() => {
-    process.exit(0);
-  })
-  .catch((err) => {
-    console.error("Seed failed:", err);
-    process.exit(1);
-  });
+// Only when this file is the command being run, not when it's imported.
+if (process.argv[1] && realpathSync(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  seedSampleClinic(defaultDb)
+    .then(() => {
+      process.exit(0);
+    })
+    .catch((err) => {
+      console.error("Seed failed:", err);
+      process.exit(1);
+    });
+}
