@@ -206,6 +206,7 @@ const resolutionGlobalDelivery = randomUUID();
 const resolutionGlobalDeliveryOperation = randomUUID();
 const resolutionOccurredAt = new Date(Date.now() - 5 * 60 * 1000);
 const funnelEventId = randomUUID();
+const checkinHash = randomUUID().replaceAll("-", "").repeat(2);
 const telemetryInstanceId = randomUUID();
 const platformEmailPreferenceId = randomUUID();
 const systemUpsertPlatformEmailPreferenceId = randomUUID();
@@ -684,6 +685,8 @@ try {
     (${bMigrationRun}, ${bId}, ${bUser}, 'clients', 'other', ${"b".repeat(64)}, ${"d".repeat(64)}, 10, now() + interval '1 day')`;
   await owner`insert into funnel_events (id, event_name, practice_id)
     values (${funnelEventId}, 'registration', ${aId})`;
+  await owner`insert into community_checkins (receipt_hash, country, activity)
+    values (${checkinHash}, 'AR', 'building')`;
   await owner`insert into telemetry_instances
     (instance_id, schema_version, app_version, country)
     values (${telemetryInstanceId}, 1, '0.1.0', 'GB')`;
@@ -3748,6 +3751,32 @@ try {
     "system context reads received usage statistics",
     systemTelemetryRows.length === 1 && systemTelemetryRows[0]?.country === "GB",
   );
+  const tenantCheckins = await appTransaction(async (tx) => {
+    await tx`select set_config('app.current_practice_id', ${aId}, true)`;
+    const rows = await tx`select country from community_checkins`;
+    const changed = await tx`update community_checkins set map_consent = true
+      where receipt_hash = ${checkinHash} returning country`;
+    return rows.length + changed.length;
+  });
+  check("tenant cannot read or publish check-ins", tenantCheckins === 0);
+  let tenantCannotInsertCheckin = false;
+  try {
+    await appTransaction(async (tx) => {
+      await tx`select set_config('app.current_practice_id', ${aId}, true)`;
+      await tx`insert into community_checkins (receipt_hash, country, activity)
+        values (${checkinHash.slice(1)}, 'DZ', 'running')`;
+    });
+  } catch {
+    tenantCannotInsertCheckin = true;
+  }
+  check("tenant cannot submit directly to community check-ins", tenantCannotInsertCheckin);
+  const cleared = await appTransaction(async (tx) => {
+    await tx`select set_config('app.rls_bypass', 'on', true)`;
+    return tx`update community_checkins set country = null, activity = null
+      where receipt_hash = ${checkinHash} and map_consent = false returning country`;
+  });
+  check("system can withdraw a check-in", cleared.length === 1 && cleared[0]?.country === null);
+
   let appCannotDeleteTelemetry = false;
   try {
     await appTransaction(async (tx) => {
@@ -4814,6 +4843,7 @@ try {
     await cleanup`delete from prescription_events where id in (${aPrescriptionEvent}, ${bPrescriptionEvent})`;
     await cleanup`delete from visit_closeouts where id in (${aCloseout}, ${bCloseout})`;
     await cleanup`delete from funnel_events where id = ${funnelEventId}`;
+    await cleanup`delete from community_checkins where receipt_hash in (${checkinHash}, ${checkinHash.slice(1)})`;
     await cleanup`delete from telemetry_instances where instance_id = ${telemetryInstanceId}`;
     await cleanup`delete from practice_conversion_milestones where practice_id in (${aId}, ${bId})`;
     await cleanup`delete from clinic_pilot_events where id = ${clinicPilotEventId}`;
