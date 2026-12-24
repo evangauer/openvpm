@@ -1,5 +1,6 @@
 import { sql } from "drizzle-orm";
 import type { Database } from "@openpims/db/client";
+import { activationAppointments } from "@/lib/activation-evidence";
 import { withSystem } from "@/lib/tenant-db";
 
 /**
@@ -12,8 +13,8 @@ import { withSystem } from "@/lib/tenant-db";
  *   setup wizard, a real client or appointment, or activation; all of them
  *   need access, so a clinic that stopped at the card never counts.
  *   Registration alone does not.
- * - activated: exact, repairable milestone projected from the first real
- *   client and first real appointment creation timestamps.
+ * - activated: exact, repairable milestone projected from the first non-sample
+ *   appointment linked to its patient and matching client.
  * - first visit completed: a real appointment has a completed visit_closeout.
  *   This is the durable clinic-use signal because closeout constraints require
  *   finalized clinical handoff plus an attributable charge disposition.
@@ -321,9 +322,7 @@ export async function computeActivationFunnel(
                 @> to_jsonb(c.id::text))
           ) as has_client,
           exists (
-            select 1 from appointments a where a.practice_id = s.id
-              and not (coalesce(s.settings -> 'demoData' -> 'appointmentIds', '[]'::jsonb)
-                @> to_jsonb(a.id::text))
+            ${activationAppointments(sql`s.id`, sql`s.settings`)}
           ) as has_appointment
         from signups s
       ), workspace_use as (
@@ -422,19 +421,7 @@ export async function computeActivationFunnel(
         select p.id
         from cohort p
         where exists (
-          select 1 from clients c
-          where c.practice_id = p.id
-            and not (
-              coalesce(p.settings -> 'demoData' -> 'clientIds', '[]'::jsonb)
-                @> to_jsonb(c.id::text)
-            )
-        ) and exists (
-          select 1 from appointments a
-          where a.practice_id = p.id
-            and not (
-              coalesce(p.settings -> 'demoData' -> 'appointmentIds', '[]'::jsonb)
-                @> to_jsonb(a.id::text)
-            )
+          ${activationAppointments(sql`p.id`, sql`p.settings`)}
         )
       )
       select

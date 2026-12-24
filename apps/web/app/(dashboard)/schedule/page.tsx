@@ -20,6 +20,7 @@ import {
   MapPin,
 } from "lucide-react";
 import { toast } from "sonner";
+import { isUuid } from "@/lib/compat/shared/validation";
 import { trpc } from "@/lib/trpc";
 import { FUNNEL_EVENTS } from "@/lib/funnel-analytics";
 import { trackFunnelEvent } from "@/lib/track-funnel-event";
@@ -1866,6 +1867,8 @@ function BookingForm({
   defaultDate,
   defaultTime,
   defaultLocationId,
+  firstVisit,
+  setupPatientId,
   defaultPatientSearch,
   timeZone,
 }: {
@@ -1873,6 +1876,8 @@ function BookingForm({
   defaultDate: Date;
   defaultTime?: string;
   defaultLocationId?: string;
+  firstVisit: boolean;
+  setupPatientId?: string;
   defaultPatientSearch?: string;
   timeZone?: string | null;
 }) {
@@ -1881,13 +1886,29 @@ function BookingForm({
 
   // Form state
   const [patientSearch, setPatientSearch] = useState(defaultPatientSearch ?? "");
-  const [selectedPatient, setSelectedPatient] = useState<{
+  // A name is only search text. Only the exact saved patient or an explicit
+  // choice in this form can supply the appointment's identity.
+  const [patientChoice, setSelectedPatient] = useState<{
     id: string;
     name: string;
     species: string | null;
     clientFirstName: string | null;
     clientLastName: string | null;
-  } | null>(null);
+  } | null>();
+  const handoff = trpc.patients.getById.useQuery(
+    { id: setupPatientId ?? "" },
+    { enabled: !!setupPatientId && patientChoice === undefined, retry: false },
+  );
+  // undefined = untouched, null = explicitly cleared. A late response must
+  // never overwrite a manual selection or reselect a cleared patient.
+  const useHandoff = !!setupPatientId && patientChoice === undefined;
+  const selectedPatient = useHandoff
+    ? !handoff.error && handoff.data?.id === setupPatientId &&
+      handoff.data.status === "active" && handoff.data.clientId
+      ? handoff.data
+      : null
+    : patientChoice;
+  const loadingPatient = useHandoff && handoff.isLoading;
   const [showPatientDropdown, setShowPatientDropdown] = useState(false);
   const [typeId, setTypeId] = useState("");
   const [doctorId, setDoctorId] = useState("");
@@ -1974,16 +1995,18 @@ function BookingForm({
     Boolean(locationsQuery.error) ||
     locationsMissing;
 
+  function finishFirstVisit() {
+    if (!firstVisit) return;
+    trackFunnelEvent(FUNNEL_EVENTS.firstVisitStepCompleted, { step: "appointment" });
+    // Don't reopen the same patient for a subsequent unrelated booking.
+    const url = new URL(window.location.href);
+    for (const key of ["setup", "patient", "patientId"]) url.searchParams.delete(key);
+    window.history.replaceState(null, "", url);
+  }
+
   const createAppointment = trpc.appointments.create.useMutation({
     onSuccess: (appointment) => {
-      if (
-        new URLSearchParams(window.location.search).get("setup") ===
-        "first-visit"
-      ) {
-        trackFunnelEvent(FUNNEL_EVENTS.firstVisitStepCompleted, {
-          step: "appointment",
-        });
-      }
+      finishFirstVisit();
       toast.success("Appointment created", {
         action: {
           label: "Open visit",
@@ -2001,6 +2024,7 @@ function BookingForm({
 
   const createRecurringAppointment = trpc.appointments.createRecurring.useMutation({
     onSuccess: (result) => {
+      if (result.created > 0) finishFirstVisit();
       const skippedMessage =
         result.skipped > 0 ? `; skipped ${result.skipped} conflicts` : "";
       toast.success(
@@ -2020,6 +2044,8 @@ function BookingForm({
     hasValidDuration &&
     hasValidNotes &&
     hasRecurringPatient &&
+    (!firstVisit || Boolean(selectedPatient?.id)) &&
+    !hasPatientSearch &&
     (!isRecurring ||
       (hasValidRecurrenceInterval && hasValidRecurrenceOccurrences)) &&
     !createAppointment.isPending &&
@@ -2165,7 +2191,9 @@ function BookingForm({
           {/* Patient search */}
           <div>
             <label htmlFor="new-appointment-patient" className="text-xs font-medium text-muted-foreground">Patient</label>
-            {selectedPatient ? (
+            {loadingPatient ? (
+              <p role="status" className="text-sm">Loading patient…</p>
+            ) : selectedPatient ? (
               <div className="mt-1 flex items-center gap-2 rounded-md border border-input bg-muted/50 px-3 py-2 text-sm">
                 <output id="new-appointment-patient" className="flex-1">
                   {selectedPatient.name}
@@ -2194,6 +2222,7 @@ function BookingForm({
                   maxLength={APPOINTMENT_PATIENT_SEARCH_MAX_LENGTH}
                   aria-invalid={!canSearchPatients}
                   onChange={(e) => {
+                    setSelectedPatient(null);
                     setPatientSearch(e.target.value);
                     setShowPatientDropdown(true);
                   }}
@@ -2246,6 +2275,14 @@ function BookingForm({
                   </div>
                 )}
               </div>
+            )}
+            {!loadingPatient && !selectedPatient && (firstVisit || hasPatientSearch) && (
+              <p role="status" className="mt-1 text-xs text-muted-foreground">
+                {useHandoff ? "Couldn’t load the saved patient. " : ""}
+                {firstVisit
+                  ? "Select a patient and confirm the owner before booking."
+                  : "Choose a patient from the results or clear the search to book without one."}
+              </p>
             )}
             {clientName && (
               <p className="mt-1 text-xs text-muted-foreground">Client: {clientName}</p>
@@ -2545,7 +2582,9 @@ function SchedulePageContent() {
   const [bookingDefaultTime, setBookingDefaultTime] = useState<string | undefined>(undefined);
   const setupBookingOpened = useRef(false);
   const firstClinicDay = searchParams.get("setup") === "first-visit";
-  const requestedPatientSearch = searchParams.get("patient")?.trim() ?? "";
+  const patientId = firstClinicDay ? searchParams.get("patientId") : null;
+  const setupPatientId = patientId && isUuid(patientId) ? patientId : undefined;
+  const requestedPatientSearch = patientId ? "" : searchParams.get("patient")?.trim() ?? "";
   const setupPatientSearch = isAppointmentPatientSearchInputValid(
     requestedPatientSearch
   )
@@ -3108,6 +3147,8 @@ function SchedulePageContent() {
                   ? scheduleLocations[0]!.id
                   : undefined
             }
+            firstVisit={firstClinicDay}
+            setupPatientId={setupPatientId}
             defaultPatientSearch={setupPatientSearch || undefined}
             timeZone={verifiedCalendarSettings.timezone}
           />

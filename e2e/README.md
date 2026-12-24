@@ -8,6 +8,21 @@ is set, and none may point at a real clinic's data.
 
 Reports and traces go to the repository's git-ignored `outputs/` directory.
 
+## First clinic appointment
+
+Use a new loopback database with migrations and RLS applied whose name starts
+with `openvpm_workflow_e2e_`. Set `DATABASE_URL` for the restricted app role, a local `NEXTAUTH_SECRET`,
+`NEXTAUTH_URL` and `NEXT_PUBLIC_APP_URL` for this test instance. Leave mail and
+payment credentials unset. The test registers a synthetic preview clinic, books
+a patient named like a sample pet, and checks selection and clearing behavior.
+
+```sh
+HOSTED_BILLING_ENABLED=true HOSTED_PREVIEW_PERCENT=100 FIRST_VISIT_E2E=1 \
+  PLAYWRIGHT_BASE_URL=http://localhost:3000 \
+  PLAYWRIGHT_WEB_SERVER_COMMAND="pnpm --filter @openpims/web exec next dev -H 127.0.0.1 -p 3000" \
+  pnpm exec playwright test e2e/first-visit.spec.ts
+```
+
 ## Community check-in
 
 Use a new local database with migrations and RLS applied. Set `DATABASE_URL` to that disposable app database, set a local `NEXTAUTH_SECRET`, and leave demo mode off. Use a free loopback port for the example below. The test submits and withdraws two synthetic answers.
