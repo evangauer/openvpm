@@ -290,6 +290,13 @@ for a provider operation that already started, and no provider operation can
 start after the hold commits. Local usage evidence and authenticated inbound
 Stripe facts remain durable for later reconciliation.
 
+The booking page and its appointment slots are unavailable during a hold.
+Existing client portal sessions can read messages until they expire. The
+portal pauses appointment requests, new messages, read receipts and session
+renewal. Public booking and portal writes already in progress finish before
+the hold takes effect. After release, clients with expired sessions need a
+fresh sign-in.
+
 Intentional exceptions are narrow: password-reset and verification email stay
 available so authorized staff can recover access; read-only provider searches
 and operator reconciliation reads may inspect authoritative state but may not

@@ -1,8 +1,9 @@
-import { eq } from "drizzle-orm";
+import { and, eq } from "drizzle-orm";
 import { expect } from "vitest";
 import {
   appointmentTypes,
   bookingPages,
+  communications,
   portalSessions,
   practices,
 } from "@openpims/db";
@@ -46,12 +47,51 @@ export async function runPublicRecoveryRegression(
     },
   });
   const portalSessionToken = generatePortalSessionToken();
-  await ownerDb.insert(portalSessions).values({
-    practiceId,
-    clientId: clinic.client.id,
-    tokenHash: hashPortalSessionToken(portalSessionToken),
-    expiresAt: new Date(Date.now() + 3600000),
-  });
+  const lastSeenAt = new Date(Date.now() - 10 * 60_000);
+  const [session] = await ownerDb
+    .insert(portalSessions)
+    .values({
+      practiceId,
+      clientId: clinic.client.id,
+      tokenHash: hashPortalSessionToken(portalSessionToken),
+      lastSeenAt,
+      expiresAt: new Date(Date.now() + 3600000),
+    })
+    .returning({ id: portalSessions.id });
+  const [message] = await ownerDb
+    .insert(communications)
+    .values({
+      practiceId,
+      clientId: clinic.client.id,
+      channel: "portal",
+      direction: "outbound",
+      content: "Synthetic clinic message",
+      status: "sent",
+    })
+    .returning({ id: communications.id });
+  const portalState = async () => {
+    const [state] = await ownerDb
+      .select({
+        lastSeenAt: portalSessions.lastSeenAt,
+        status: communications.status,
+        readAt: communications.readAt,
+      })
+      .from(portalSessions)
+      .innerJoin(
+        communications,
+        and(
+          eq(communications.practiceId, portalSessions.practiceId),
+          eq(communications.clientId, portalSessions.clientId),
+        ),
+      )
+      .where(
+        and(
+          eq(portalSessions.id, session!.id),
+          eq(communications.id, message!.id),
+        ),
+      );
+    return state!;
+  };
   const context: TRPCContext = { db, session: null, ip: "198.51.100.6" };
   const booking = bookingRouter.createCaller(context);
   const portal = portalRouter.createCaller({ ...context, portalSessionToken });
@@ -113,6 +153,11 @@ export async function runPublicRecoveryRegression(
   await expect(portal.markMessagesRead({})).rejects.toMatchObject(paused);
   await expect(portal.getMessages({})).resolves.toHaveProperty("items");
   expect(await counts()).toEqual(before);
+  expect(await portalState()).toMatchObject({
+    lastSeenAt,
+    status: "sent",
+    readAt: null,
+  });
 
   await ownerDb
     .update(practices)
@@ -121,6 +166,13 @@ export async function runPublicRecoveryRegression(
       recoveryHoldReleasedAt: new Date(),
     })
     .where(eq(practices.id, practiceId));
+  await expect(portal.markMessagesRead({})).resolves.toMatchObject({
+    updated: 1,
+  });
+  const resumed = await portalState();
+  expect(resumed.lastSeenAt.getTime()).toBeGreaterThan(lastSeenAt.getTime());
+  expect(resumed.status).toBe("read");
+  expect(resumed.readAt).toBeInstanceOf(Date);
   // Leave each write transaction open while a separate connection tries to
   // acquire the lock a hold update needs. NO KEY UPDATE is compatible with
   // ordinary foreign-key locks, so those alone cannot make this test pass.
