@@ -27,7 +27,7 @@ const webhookUrlInput = z
   .url("Webhook URL must be a valid URL.")
   .refine(
     isWebhookDeliveryUrl,
-    "Webhook URL must use the HTTP or HTTPS scheme."
+    "Enter a public HTTP or HTTPS webhook URL without embedded credentials."
   );
 
 function hasUniqueItems<T>(items: T[]): boolean {

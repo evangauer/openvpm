@@ -149,6 +149,13 @@ describe("settings security stale target safety", () => {
 
     await expect(
       webhooks.create({
+        url: "https://192.168.0.10/hook",
+        events: ["appointment.created"],
+      })
+    ).rejects.toMatchObject({ code: "BAD_REQUEST" });
+
+    await expect(
+      webhooks.create({
         url: `https://example.com/${"a".repeat(WEBHOOK_URL_MAX_LENGTH)}`,
         events: ["appointment.created"],
       })
