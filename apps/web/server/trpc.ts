@@ -11,6 +11,7 @@ import { recordAuditLog } from "@/lib/audit";
 import { db } from "@openpims/db/client";
 import type { Database } from "@openpims/db/client";
 import { withTenant, withSystem } from "@/lib/tenant-db";
+import { lockPracticeForExternalSideEffects } from "@/lib/recovery-hold";
 import { assertHostedRlsRoleOnce } from "@/lib/rls-assertion";
 import {
   clientIpFromRequest,
@@ -440,6 +441,17 @@ export const portalProcedure = publicProcedure.use(
       ctx.requestOrigin !== ctx.requestUrlOrigin
     ) {
       throw new TRPCError({ code: "FORBIDDEN", message: "Invalid request origin" });
+    }
+    // Use the session's practice inside publicProcedure's transaction. The
+    // shared lock orders every portal mutation against a recovery hold.
+    if (
+      type === "mutation" &&
+      !(await lockPracticeForExternalSideEffects(ctx.db, portalSession.client.practiceId))
+    ) {
+      throw new TRPCError({
+        code: "FORBIDDEN",
+        message: "Changes are temporarily paused. Please contact the clinic.",
+      });
     }
     return next({
       ctx: {

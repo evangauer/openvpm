@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 const mocks = vi.hoisted(() => ({
+  lockPractice: vi.fn(async () => true),
   rateLimit: vi.fn(async () => ({
     success: true,
     remaining: 4,
@@ -17,6 +18,10 @@ const mocks = vi.hoisted(() => ({
       windows: Array<{ start: Date; end: Date }>;
     }> => ({ configured: false, windows: [] }),
   ),
+}));
+
+vi.mock("@/lib/recovery-hold", () => ({
+  lockPracticeForExternalSideEffects: mocks.lockPractice,
 }));
 
 vi.mock("@/lib/rate-limit", () => ({
@@ -441,6 +446,17 @@ describe("public booking", () => {
       ...overrides,
     };
   }
+
+  it("stops before writes when a hold starts after the page lookup", async () => {
+    const { db, insert } = createDb({ selectResults: [[pageRow()]] });
+    mocks.lockPractice.mockResolvedValueOnce(false);
+    await expect(publicCaller(db).book(bookInput())).rejects.toMatchObject({
+      code: "NOT_FOUND",
+    });
+    expect(mocks.lockPractice).toHaveBeenCalledWith(db, PRACTICE_ID);
+    expect(insert).not.toHaveBeenCalled();
+    expect(mocks.dispatchWebhookEvent).not.toHaveBeenCalled();
+  });
 
   it("silently accepts honeypot submissions without touching the database", async () => {
     const { db, select, insert } = createDb();
