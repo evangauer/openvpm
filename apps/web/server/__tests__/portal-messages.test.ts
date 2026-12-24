@@ -2,6 +2,7 @@ import { readFileSync } from "node:fs";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 const mocks = vi.hoisted(() => ({
+  lockPractice: vi.fn(async () => true),
   rateLimit: vi.fn(async () => ({
     success: true,
     remaining: 4,
@@ -9,6 +10,10 @@ const mocks = vi.hoisted(() => ({
   })),
   billingEnforced: vi.fn(() => false),
   hasHostedFullAccess: vi.fn(() => true),
+}));
+
+vi.mock("@/lib/recovery-hold", () => ({
+  lockPracticeForExternalSideEffects: mocks.lockPractice,
 }));
 
 vi.mock("@/lib/rate-limit", () => ({
@@ -155,6 +160,17 @@ afterEach(() => {
 });
 
 describe("portal messages", () => {
+  it("guards messages and read receipts with the session practice lock", async () => {
+    const { db, insert, updateSet } = createDb();
+    const caller = callerWithDb(db);
+    mocks.lockPractice.mockResolvedValueOnce(false).mockResolvedValueOnce(false);
+    await expect(caller.createMessage({ content: "Hello" })).rejects.toMatchObject({ code: "FORBIDDEN" });
+    await expect(caller.markMessagesRead({})).rejects.toMatchObject({ code: "FORBIDDEN" });
+    expect(mocks.lockPractice).toHaveBeenCalledWith(db, PRACTICE_ID);
+    expect(insert).not.toHaveBeenCalled();
+    expect(updateSet).not.toHaveBeenCalled();
+  });
+
   it("rejects invalid message input before rate limits or DB work", async () => {
     const { db, select, insert } = createDb();
 
