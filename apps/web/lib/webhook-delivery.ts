@@ -1,7 +1,7 @@
 import { lookup } from "node:dns";
 import { request as httpRequest } from "node:http";
 import { request as httpsRequest } from "node:https";
-import type { LookupFunction } from "node:net";
+import { isIPv4, type LookupFunction } from "node:net";
 import {
   isPublicWebhookAddress,
   parseWebhookDeliveryUrl,
@@ -24,6 +24,25 @@ const publicLookup: LookupFunction = (host, options, done) => {
     done(null, first.address, first.family);
   });
 };
+
+// Give the admin feedback before saving or re-enabling a subscription. Never
+// send a test payload or reuse these DNS answers for a later delivery.
+export async function canEnableWebhook(destination: string): Promise<boolean> {
+  const url = parseWebhookDeliveryUrl(destination);
+  if (!url) return false;
+  // URL parsing already checked IP literals (IPv6 hostnames include brackets).
+  if (isIPv4(url.hostname) || url.hostname.startsWith("[")) return true;
+
+  // Bound the wait inside the admin transaction. Late DNS results have no
+  // side effects and cannot enable a subscription after the timeout.
+  return new Promise((resolve) => {
+    const timeout = setTimeout(() => resolve(false), 2500);
+    publicLookup(url.hostname, { all: true }, (error) => {
+      clearTimeout(timeout);
+      resolve(!error);
+    });
+  });
+}
 
 export async function postWebhook(
   destination: string,

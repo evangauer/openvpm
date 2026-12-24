@@ -1,4 +1,5 @@
-import { describe, it, vi } from "vitest";
+import { describe, expect, it, vi } from "vitest";
+import { webhooks } from "@openpims/db";
 import { disposableClinic } from "./helpers/disposable-clinic";
 import { runCollectionRegression } from "./helpers/collection-regression";
 import { runPublicRecoveryRegression } from "./helpers/public-recovery-regression";
@@ -17,6 +18,27 @@ integration("Golden clinic workflow on disposable PostgreSQL", () => {
     try {
       const clinic = await runGoldenClinic(fixture);
       await runCollectionRegression(clinic);
+
+      // Legacy destinations must stay manageable without a DNS or HTTP call.
+      const { webhooksRouter } = await import("../routers/webhooks");
+      const admin = webhooksRouter.createCaller(clinic.context());
+      const other = webhooksRouter.createCaller(clinic.context(clinic.foreignDoctor));
+      const [legacy] = await fixture.ownerDb
+        .insert(webhooks)
+        .values({
+          practiceId: clinic.practice.id,
+          url: "http://localhost/old",
+          events: ["appointment.created"],
+          secret: "synthetic-webhook-placeholder",
+          active: true,
+        })
+        .returning({ id: webhooks.id });
+      await expect(other.toggle(legacy!)).rejects.toMatchObject({ code: "NOT_FOUND" });
+      await expect(admin.toggle(legacy!)).resolves.toMatchObject({ active: false });
+      await expect(admin.toggle(legacy!)).rejects.toMatchObject({ code: "BAD_REQUEST" });
+      expect((await admin.list()).find((row) => row.id === legacy!.id)?.active).toBe(false);
+      await expect(admin.delete(legacy!)).resolves.toEqual({ success: true });
+
       await runPublicRecoveryRegression(fixture, clinic);
     } finally {
       process.env.DATABASE_URL = originalUrl;

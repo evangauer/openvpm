@@ -2,7 +2,7 @@ import { EventEmitter } from "node:events";
 import type { LookupAddress } from "node:dns";
 import type { RequestOptions } from "node:http";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { postWebhook } from "../webhook-delivery";
+import { canEnableWebhook, postWebhook } from "../webhook-delivery";
 
 const mocks = vi.hoisted(() => ({
   lookup: vi.fn(),
@@ -55,7 +55,45 @@ function resolveWith(answers: LookupAddress[], error: Error | null = null) {
   );
 }
 
-afterEach(() => vi.resetAllMocks());
+afterEach(() => {
+  vi.useRealTimers();
+  vi.resetAllMocks();
+});
+
+describe("webhook setup", () => {
+  it("checks the whole answer without sending a request or caching approval", async () => {
+    resolveWith([ipv4, { address: "fd00::1", family: 6 }]);
+    await expect(canEnableWebhook(url)).resolves.toBe(false);
+    resolveWith([ipv4, ipv6]);
+    await expect(canEnableWebhook(url)).resolves.toBe(true);
+    expect(mocks.https).not.toHaveBeenCalled();
+    expect(mocks.http).not.toHaveBeenCalled();
+    const { connect } = socket(204);
+    resolveWith([{ address: "10.0.0.4", family: 4 }]);
+    await expect(post()).rejects.toThrow();
+    expect(connect).not.toHaveBeenCalled();
+  });
+
+  it("validates IP literals without a resolver", async () => {
+    await expect(canEnableWebhook("https://8.8.8.8")).resolves.toBe(true);
+    await expect(
+      canEnableWebhook("https://[2606:4700:4700::1111]/"),
+    ).resolves.toBe(true);
+    await expect(canEnableWebhook("https://[::1]/")).resolves.toBe(false);
+    expect(mocks.lookup).not.toHaveBeenCalled();
+  });
+
+  it("declines failed and stalled lookups without waiting indefinitely", async () => {
+    vi.useFakeTimers();
+    resolveWith([], new Error("resolution failed"));
+    await expect(canEnableWebhook(url)).resolves.toBe(false);
+    expect(vi.getTimerCount()).toBe(0);
+    const pending = canEnableWebhook(url);
+    await vi.advanceTimersByTimeAsync(2500);
+    await expect(pending).resolves.toBe(false);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+});
 
 describe("outbound webhook transport", () => {
   it("uses the checked answers with the original HTTPS host and no shared socket", async () => {

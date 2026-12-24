@@ -38,11 +38,10 @@ describe("webhook URL validation", () => {
     expect(isWebhookDeliveryUrl(url)).toBe(false);
   });
 
-  it("rejects oversized URLs", () => {
-    expect(
-      isWebhookDeliveryUrl(
-        "https://example.com/" + "a".repeat(WEBHOOK_URL_MAX_LENGTH),
-      ),
-    ).toBe(false);
+  it("uses the storage limit for webhook URLs", () => {
+    expect(WEBHOOK_URL_MAX_LENGTH).toBe(512);
+    const atLimit = "https://example.com/".padEnd(WEBHOOK_URL_MAX_LENGTH, "a");
+    expect(isWebhookDeliveryUrl(atLimit)).toBe(true);
+    expect(isWebhookDeliveryUrl(atLimit + "a")).toBe(false);
   });
 });

@@ -1,6 +1,7 @@
 import { BlockList, isIP } from "node:net";
 
-export const WEBHOOK_URL_MAX_LENGTH = 2048;
+// Match the webhooks.url column so invalid input fails before DNS or storage.
+export const WEBHOOK_URL_MAX_LENGTH = 512;
 
 // Customer-defined destinations must be public on every deployment. Exclude
 // special-use space as well as private networks and cloud platform services.
