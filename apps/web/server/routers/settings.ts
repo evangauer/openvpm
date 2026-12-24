@@ -9,7 +9,6 @@ import {
   isNull,
   inArray,
   ne,
-  notInArray,
   sql,
 } from "drizzle-orm";
 import { hash } from "bcryptjs";
@@ -35,6 +34,7 @@ import {
   authTokens,
 } from "@openpims/db";
 import type { Database } from "@openpims/db/client";
+import { activationAppointments } from "@/lib/activation-evidence";
 import { regionDefaults } from "@/lib/locale/format";
 import {
   CLINIC_REGION_CODES,
@@ -1492,11 +1492,13 @@ export const settingsRouter = createRouter({
     // A practice that already runs on real data (e.g. seeded demo, or a
     // self-host upgrading into the wizard feature) must not be greeted like
     // a brand-new signup, even though it never recorded a completion date.
-    const demoAppointmentIds = settings.demoData?.appointmentIds ?? [];
-    const realAppointmentFilter =
-      demoAppointmentIds.length > 0
-        ? notInArray(appointments.id, demoAppointmentIds)
-        : undefined;
+    const realAppointmentFilter = sql`exists (
+      select 1 from practices p
+      where p.id = ${ctx.practiceId}::uuid and exists (
+        ${activationAppointments(sql`p.id`, sql`p.settings`)}
+          and a.id = ${appointments.id}
+      )
+    )`;
     const [
       existingPatients,
       firstRealAppointment,

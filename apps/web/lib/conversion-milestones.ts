@@ -5,6 +5,7 @@ import {
   practices,
   stripeEvents,
 } from "@openpims/db";
+import { activationAppointments } from "@/lib/activation-evidence";
 import { withSystem } from "@/lib/tenant-db";
 
 export const PRACTICE_CONVERSION_MILESTONES = [
@@ -39,30 +40,10 @@ export interface ConversionReconciliationResult {
   positivePaymentsRepaired: number;
 }
 
-interface ActivationEvidenceRow {
-  practiceId: string;
-  practiceCreatedAt: Date | string;
-  clientId: string;
-  clientCreatedAt: Date | string;
-  appointmentId: string;
-  appointmentCreatedAt: Date | string;
-}
-
 function rowsFromExecute<T>(result: unknown): T[] {
   if (Array.isArray(result)) return result as T[];
   const rows = (result as { rows?: unknown[] } | null)?.rows;
   return Array.isArray(rows) ? (rows as T[]) : [];
-}
-
-function validDate(value: Date | string): Date | null {
-  const date = value instanceof Date ? value : new Date(value);
-  return Number.isNaN(date.getTime()) ? null : date;
-}
-
-function laterDate(...values: Array<Date | string>): Date | null {
-  const dates = values.map(validDate);
-  if (dates.some((date) => date == null)) return null;
-  return new Date(Math.max(...dates.map((date) => date!.getTime())));
 }
 
 /**
@@ -129,66 +110,58 @@ export async function projectRegistrationMilestone(
   });
 }
 
-/**
- * Project the first observed real-use activation with exact source time.
- * Historical creation still counts after a later soft-delete; sample ids saved
- * in practice settings never count.
- */
+const firstActivationVisit = sql`
+  ${activationAppointments(sql`p.id`, sql`p.settings`)}
+  order by greatest(a.created_at, pt.created_at, c.created_at), a.id
+  limit 1
+`;
+
+// Use PostgreSQL timestamps throughout so repeated writes preserve microseconds.
+// Only the periodic rebuild retracts unsupported historical projections.
+function syncActivations(tx: Database, practiceId: string | null) {
+  // The old rule paired unrelated first records. Rebuild only the derived
+  // activation, including replacing an earlier false match with a later visit.
+  return tx.execute(sql`
+    with activation_evidence as (
+      select p.id as practice_id,
+        greatest(p.created_at, v.client_created_at, v.patient_created_at, v.created_at) as occurred_at,
+        'client:' || v.client_id::text || '|appointment:' || v.id::text as evidence_key
+      from practices p
+      left join lateral (${firstActivationVisit}) v on true
+      where p.deleted_at is null
+        ${practiceId === null ? sql`` : sql`and p.id = ${practiceId}::uuid`}
+    ), invalidated as (
+      delete from practice_conversion_milestones m
+      using activation_evidence e
+      where ${practiceId === null} and m.practice_id = e.practice_id and m.milestone = 'activated'
+        and m.evidence_source = 'product_records' and e.evidence_key is null
+      returning m.practice_id
+    ), repaired as (
+      insert into practice_conversion_milestones (
+        practice_id, milestone, occurred_at, evidence_source, evidence_key
+      )
+      select practice_id, 'activated', occurred_at, 'product_records', evidence_key
+      from activation_evidence where evidence_key is not null
+      on conflict (practice_id, milestone) do update set
+        occurred_at = excluded.occurred_at,
+        evidence_key = excluded.evidence_key,
+        updated_at = now()
+      where practice_conversion_milestones.evidence_key <> excluded.evidence_key
+         or practice_conversion_milestones.occurred_at <> excluded.occurred_at
+      returning practice_id
+    )
+    select practice_id from repaired
+    union all select practice_id from invalidated
+  `);
+}
+
 export async function projectActivationMilestone(
   db: Database,
   practiceId: string,
 ): Promise<boolean> {
   return withSystem(db, async (tx) => {
-    const result = await tx.execute(sql`
-      select
-        p.id as "practiceId",
-        p.created_at as "practiceCreatedAt",
-        c.id as "clientId",
-        c.created_at as "clientCreatedAt",
-        a.id as "appointmentId",
-        a.created_at as "appointmentCreatedAt"
-      from practices p
-      join lateral (
-        select c.id, c.created_at
-        from clients c
-        where c.practice_id = p.id
-          and not (
-            coalesce(p.settings -> 'demoData' -> 'clientIds', '[]'::jsonb)
-              @> to_jsonb(c.id::text)
-          )
-        order by c.created_at, c.id
-        limit 1
-      ) c on true
-      join lateral (
-        select a.id, a.created_at
-        from appointments a
-        where a.practice_id = p.id
-          and not (
-            coalesce(p.settings -> 'demoData' -> 'appointmentIds', '[]'::jsonb)
-              @> to_jsonb(a.id::text)
-          )
-        order by a.created_at, a.id
-        limit 1
-      ) a on true
-      where p.id = ${practiceId}::uuid
-        and p.deleted_at is null
-      limit 1
-    `);
-    const row = rowsFromExecute<ActivationEvidenceRow>(result)[0];
-    if (!row) return false;
-    const occurredAt = laterDate(
-      row.practiceCreatedAt,
-      row.clientCreatedAt,
-      row.appointmentCreatedAt,
-    );
-    if (!occurredAt) return false;
-    return upsertPracticeConversionMilestone(tx, {
-      practiceId: row.practiceId,
-      milestone: "activated",
-      occurredAt,
-      evidenceSource: "product_records",
-      evidenceKey: `client:${row.clientId}|appointment:${row.appointmentId}`,
-    });
+    const result = await syncActivations(tx, practiceId);
+    return rowsFromExecute(result).length > 0;
   });
 }
 
@@ -308,57 +281,7 @@ export async function reconcileConversionMilestones(
       returning practice_id
     `);
 
-    const activations = await tx.execute(sql`
-      with activation_evidence as (
-        select
-          p.id as practice_id,
-          greatest(p.created_at, c.created_at, a.created_at) as occurred_at,
-          'client:' || c.id::text || '|appointment:' || a.id::text as evidence_key
-        from practices p
-        join lateral (
-          select c.id, c.created_at
-          from clients c
-          where c.practice_id = p.id
-            and not (
-              coalesce(p.settings -> 'demoData' -> 'clientIds', '[]'::jsonb)
-                @> to_jsonb(c.id::text)
-            )
-          order by c.created_at, c.id
-          limit 1
-        ) c on true
-        join lateral (
-          select a.id, a.created_at
-          from appointments a
-          where a.practice_id = p.id
-            and not (
-              coalesce(p.settings -> 'demoData' -> 'appointmentIds', '[]'::jsonb)
-                @> to_jsonb(a.id::text)
-            )
-          order by a.created_at, a.id
-          limit 1
-        ) a on true
-        where p.deleted_at is null
-      )
-      insert into practice_conversion_milestones (
-        practice_id, milestone, occurred_at, evidence_source, evidence_key
-      )
-      select
-        practice_id,
-        'activated'::practice_conversion_milestone,
-        occurred_at,
-        'product_records'::conversion_evidence_source,
-        evidence_key
-      from activation_evidence
-      on conflict (practice_id, milestone) do update set
-        occurred_at = excluded.occurred_at,
-        evidence_source = excluded.evidence_source,
-        evidence_key = excluded.evidence_key,
-        amount_cents = null,
-        currency = null,
-        updated_at = now()
-      where practice_conversion_milestones.occurred_at > excluded.occurred_at
-      returning practice_id
-    `);
+    const activations = await syncActivations(tx, null);
 
     const paymentMethods = await reconcileStripeEvidenceKind(
       tx,

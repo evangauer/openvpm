@@ -38,6 +38,8 @@ const NOW = new Date("2026-11-20T12:00:00Z");
 let fake: ReturnType<typeof createFakeTx>;
 
 beforeEach(() => {
+  // Keep the fixed usage rows inside the meter delivery window on every run.
+  vi.useFakeTimers({ toFake: ["Date"], now: NOW });
   vi.stubEnv("HOSTED_BILLING_ENABLED", "true");
   fake = createFakeTx();
   mocks.systemTx = fake.tx;
@@ -45,6 +47,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  vi.useRealTimers();
   vi.unstubAllEnvs();
   vi.clearAllMocks();
 });

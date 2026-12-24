@@ -964,7 +964,7 @@ const sections: Section[] = [
         name: "webhooks.create",
         method: "POST",
         description:
-          "Create a webhook subscription. The secret is returned once and cannot be retrieved again.",
+          "Use a direct public URL. HTTPS is recommended. OpenVPM checks the address when you create or enable the subscription and again at delivery. Redirects are rejected. Save the signing secret when it is shown.",
         input: `{
   url: string,
   events: WebhookEvent[]
