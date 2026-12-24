@@ -87,9 +87,75 @@ drill pass.
   clean, without rewriting signed records. If the live data is already gone,
   keep the original file and repair a copy of it. Never loosen the restore
   check to get a file through.
+- **Forms signed with the first e-sign version:** that version saved the signed
+  PDF but not its fingerprint, so a restore refused the whole backup. The
+  nightly backup now completes those records before it exports anything. See
+  [Old signed forms](#old-signed-forms).
 
 Admins can also download the identical payload on demand:
 **Settings → Data → Export Database Backup**.
+
+## Old signed forms
+
+Before each nightly backup, OpenVPM looks for signed forms that have a PDF but
+no fingerprint of it. It completes the record only when the stored PDF:
+
+- is a PDF, and exactly the size saved at signing;
+- was saved to storage within 10 minutes of the signing;
+- shows the form's signing time, to the second.
+
+It fills in empty fields only. The wording, signer, dates and PDF stay as they
+were signed, and the clinic's audit log gets a `record_signed_file` entry. The
+job reports `legacyFormsRecorded`. When a check fails, nothing changes and the
+"Practice backup needs repair" alert adds "automatic repair stopped" with the
+reason.
+
+**If it stops because storage saved the PDF at another time:** this is expected
+after files were moved to new storage. Open the PDF and compare it with the
+form: patient, wording, signer and signing time. If they match, the database
+owner can complete the record by hand, with the fingerprint and size of that
+exact PDF (`shasum -a 256 signed.pdf`, `wc -c signed.pdf`):
+
+```sql
+begin;
+select set_config('app.rls_bypass', 'on', true);
+select record_legacy_signed_consent_file(
+  'PRACTICE_ID', 'CONSENT_REQUEST_ID', 'FILE_ID',
+  'FILE_KEY', SIZE_IN_BYTES, 'SHA256',
+  'DATE_STORAGE_SHOWS'::timestamptz, null, null
+);
+commit;
+```
+
+It must return `true`. `false` means the form or its file record does not
+match, and nothing changed.
+
+**To undo a completed record**, run this as the database owner. It returns the
+form and its file to how they were before the repair:
+
+```sql
+begin;
+alter table consent_requests
+  disable trigger consent_requests_signed_file_binding_guard;
+update consent_requests set
+  signed_file_key = null, signed_file_checksum_sha256 = null,
+  signed_file_size_bytes = null, signed_file_object_etag = null,
+  signed_file_object_version_id = null
+  where id = 'CONSENT_REQUEST_ID' and signature_method is null;
+update files set
+  checksum_sha256 = null, source = null, idempotency_key = null,
+  storage_status = 'unverified', storage_verified_at = null,
+  object_etag = null, object_version_id = null
+  where id = 'FILE_ID' and idempotency_key = 'CONSENT_REQUEST_ID';
+insert into audit_log (practice_id, action, entity_type, entity_id, changes)
+  values ('PRACTICE_ID', 'undo_record_signed_file', 'consent',
+    'CONSENT_REQUEST_ID', '{"actorType": "database_owner"}');
+alter table consent_requests
+  enable trigger consent_requests_signed_file_binding_guard;
+commit;
+```
+
+The next nightly backup completes the record again if the checks still pass.
 
 ## Owner artifact-integrity verification (offline)
 

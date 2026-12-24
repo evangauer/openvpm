@@ -38,6 +38,12 @@ const mocks = vi.hoisted(() => {
         restoreErrors: [],
       }),
     ),
+    recordLegacySignedConsents: vi.fn(
+      async (): Promise<{
+        recorded: number;
+        stopped: Array<{ practiceId: string; reason: string }>;
+      }> => ({ recorded: 0, stopped: [] }),
+    ),
     reportCronHeartbeat: vi.fn(async () => undefined),
     uploadManagedFile: vi.fn(
       async (
@@ -114,6 +120,10 @@ vi.mock("@/lib/alerts", () => ({
 vi.mock("@/lib/backup/export", () => ({
   backupKey: mocks.backupKey,
   readPracticeExport: mocks.readPracticeExport,
+}));
+
+vi.mock("@/lib/backup/legacy-signed-consents", () => ({
+  recordLegacySignedConsents: mocks.recordLegacySignedConsents,
 }));
 
 vi.mock("@/lib/cron-auth", () => ({
@@ -244,6 +254,7 @@ describe("backup cron", () => {
       replicaOk: 0,
       replicaFailed: 0,
       needsRepair: 0,
+      legacyFormsRecorded: 0,
       notReached: 0,
     });
 
@@ -298,6 +309,7 @@ describe("backup cron", () => {
         replicaOk: 0,
         replicaFailed: 0,
         needsRepair: 0,
+        legacyFormsRecorded: 0,
         notReached: 0,
       },
     });
@@ -681,6 +693,7 @@ describe("backup cron", () => {
       replicaOk: 0,
       replicaFailed: 0,
       needsRepair: 0,
+      legacyFormsRecorded: 0,
       notReached: 0,
     });
 
@@ -709,6 +722,7 @@ describe("backup cron", () => {
         replicaOk: 0,
         replicaFailed: 0,
         needsRepair: 0,
+        legacyFormsRecorded: 0,
         notReached: 0,
       },
     });
@@ -751,6 +765,76 @@ describe("backup cron", () => {
     );
     expect(mocks.reportCronHeartbeat).toHaveBeenCalledWith(
       expect.objectContaining({ job: "backup", status: "degraded" }),
+    );
+  });
+
+  it("completes old signed forms before it exports any practice", async () => {
+    mocks.recordLegacySignedConsents.mockImplementationOnce(async () => {
+      expect(mocks.withTenantReadOnlySnapshot).not.toHaveBeenCalled();
+      return { recorded: 3, stopped: [] };
+    });
+
+    const response = await runBackup();
+
+    await expect(response.json()).resolves.toMatchObject({
+      ok: 2,
+      needsRepair: 0,
+      legacyFormsRecorded: 3,
+    });
+    expect(mocks.reportCronHeartbeat).toHaveBeenCalledWith(
+      expect.objectContaining({
+        status: "ok",
+        metrics: expect.objectContaining({ legacyFormsRecorded: 3 }),
+      }),
+    );
+  });
+
+  it("says why an old signed form could not be completed, for its own practice only", async () => {
+    mocks.recordLegacySignedConsents.mockResolvedValueOnce({
+      recorded: 0,
+      stopped: [
+        { practiceId: "practice-1", reason: "the PDF is not in storage" },
+        { practiceId: "practice-9", reason: "another practice's reason" },
+      ],
+    });
+    mocks.readPracticeExport.mockImplementationOnce(
+      async (_tx, practiceId, exportedAt) => ({
+        data: {
+          formatVersion: 6,
+          practiceId,
+          exportedAt,
+          counts: {},
+          clients: [],
+        },
+        restoreErrors: ["signedConsentEvidence[form-1] has no manifest"],
+      }),
+    );
+
+    await runBackup();
+
+    expect(mocks.alertOps).toHaveBeenCalledWith(
+      "Practice backup needs repair",
+      "practice practice-1: saved, but a restore would refuse it: signedConsentEvidence[form-1] has no manifest; automatic repair stopped: the PDF is not in storage",
+    );
+  });
+
+  it("still backs up every practice when the old form check fails", async () => {
+    mocks.recordLegacySignedConsents.mockRejectedValueOnce(
+      new Error("Failed query: select ... params: secret", {
+        cause: new Error("the function does not exist"),
+      }),
+    );
+
+    const response = await runBackup();
+
+    await expect(response.json()).resolves.toMatchObject({
+      ok: 2,
+      failed: 0,
+      legacyFormsRecorded: 0,
+    });
+    expect(mocks.alertOps).toHaveBeenCalledWith(
+      "Old signed form repair failed",
+      "the function does not exist",
     );
   });
 
