@@ -1,5 +1,6 @@
 import { sql } from "drizzle-orm";
 import type { Database } from "@openpims/db/client";
+import { activationAppointments } from "@/lib/activation-evidence";
 import { withSystem } from "@/lib/tenant-db";
 import {
   isStopReason,
@@ -340,9 +341,7 @@ export async function computeActivationRecovery(
           p.created_at,
           p.settings,
           coalesce(p.settings -> 'demoData' -> 'clientIds', '[]'::jsonb)
-            as demo_client_ids,
-          coalesce(p.settings -> 'demoData' -> 'appointmentIds', '[]'::jsonb)
-            as demo_appointment_ids
+            as demo_client_ids
         from practices p
         where p.deleted_at is null
           and p.settings ->> 'analyticsExcluded' is distinct from 'true'
@@ -385,7 +384,11 @@ export async function computeActivationRecovery(
         left join appointments a
           on a.practice_id = pb.id
           and a.deleted_at is null
-          and not (pb.demo_appointment_ids @> to_jsonb(a.id::text))
+          and exists (
+            select 1 from (
+              ${activationAppointments(sql`pb.id`, sql`pb.settings`)}
+            ) visit where visit.id = a.id
+          )
         group by pb.id
       ), milestone_stats as (
         select
