@@ -12,6 +12,10 @@ import { toISODate } from "./calendar-views";
  */
 export const CALENDAR_DRAG_SNAP_MINUTES = 30;
 
+export function canRescheduleAppointment(status: string): boolean {
+  return status === "scheduled" || status === "confirmed";
+}
+
 export type CalendarDragGrid = {
   startHour: number;
   endHour: number;

@@ -20,6 +20,7 @@ import {
 } from "../scheduling/appointment-policy";
 import {
   buildAppointmentMoveInput,
+  canRescheduleAppointment,
   dropStartMinutes,
   formatMinutesAsTimeInput,
   snapStartMinutes,
@@ -27,6 +28,14 @@ import {
 
 describe("schedule drag-to-reschedule on the day calendar", () => {
   const grid = { hourHeight: 60, startHour: 8, endHour: 18 };
+
+  it("offers moves only for the appointment states the server accepts", () => {
+    expect(canRescheduleAppointment("scheduled")).toBe(true);
+    expect(canRescheduleAppointment("confirmed")).toBe(true);
+    for (const status of ["checked_in", "in_exam", "checked_out", "cancelled", "no_show", "unknown"]) {
+      expect(canRescheduleAppointment(status)).toBe(false);
+    }
+  });
 
   it("maps a drop to a 30-minute slot, keeping the grab offset", () => {
     // Block grabbed 10px below its top edge, dropped at y=190px (11:10 raw).
@@ -128,6 +137,10 @@ describe("schedule drag-to-reschedule on the day calendar", () => {
     );
 
     expect(source).toContain("draggable={draggable}");
+    expect(source).toContain("canRescheduleAppointment(appointment.status)");
+    expect(source).toContain("!laneAppointments.includes(drag.appointment)");
+    expect(source).toContain('setData(APPOINTMENT_DRAG_MIME, "move")');
+    expect(source).not.toContain("getData(APPOINTMENT_DRAG_MIME)");
     expect(source).toContain("onAppointmentMove={");
     expect(source).toContain("trpc.appointments.reschedule.useMutation");
     expect(source).toMatch(
