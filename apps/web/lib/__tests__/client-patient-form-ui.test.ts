@@ -150,7 +150,7 @@ describe("client and patient form UI states", () => {
     expect(newPatient).toContain('searchParams.get("setup") === "first-visit"');
     expect(newPatient).toContain("First clinic day, step 2 of 3");
     expect(newPatient).toContain(
-      "`/schedule?setup=first-visit&patient=${encodeURIComponent(patient.name)}`"
+      "`/schedule?setup=first-visit&patientId=${encodeURIComponent(patient.id)}`"
     );
   });
 

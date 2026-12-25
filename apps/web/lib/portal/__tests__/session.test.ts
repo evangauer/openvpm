@@ -44,38 +44,56 @@ describe("portal credential primitives", () => {
 });
 
 describe("resolvePortalSession", () => {
-  it("resolves an active tenant session and throttles last-seen writes", async () => {
-    const now = new Date("2026-08-26T12:00:00Z");
-    const row = {
-      sessionId: "00000000-0000-0000-0000-000000000001",
-      lastSeenAt: new Date(now.getTime() - 10 * 60 * 1000),
-      clientId: "00000000-0000-0000-0000-000000000002",
-      practiceId: "00000000-0000-0000-0000-000000000003",
-      firstName: "Ada",
-      lastName: "Lovelace",
-      email: "ada@example.test",
-      phone: null,
-    };
-    const limit = vi.fn(async () => [row]);
-    const selectBuilder: Record<string, unknown> = {};
-    selectBuilder.from = vi.fn(() => selectBuilder);
-    selectBuilder.innerJoin = vi.fn(() => selectBuilder);
-    selectBuilder.where = vi.fn(() => ({ limit }));
-    const updateWhere = vi.fn(async () => undefined);
-    const updateSet = vi.fn(() => ({ where: updateWhere }));
-    const db = {
-      select: vi.fn(() => selectBuilder),
-      update: vi.fn(() => ({ set: updateSet })),
-    };
+  it.each([
+    { minutes: 10, held: false, refresh: true },
+    { minutes: 10, held: true, refresh: false },
+    { minutes: 1, held: false, refresh: false },
+  ])(
+    "last seen $minutes minutes ago, hold=$held, refresh=$refresh",
+    async ({ minutes, held, refresh }) => {
+      const now = new Date("2026-08-26T12:00:00Z");
+      const row = {
+        sessionId: "00000000-0000-0000-0000-000000000001",
+        lastSeenAt: new Date(now.getTime() - minutes * 60 * 1000),
+        clientId: "00000000-0000-0000-0000-000000000002",
+        practiceId: "00000000-0000-0000-0000-000000000003",
+        firstName: "Ada",
+        lastName: "Lovelace",
+        email: "ada@example.test",
+        phone: null,
+      };
+      const limit = vi.fn(async () => [row]);
+      const selectBuilder: Record<string, unknown> = {};
+      selectBuilder.from = vi.fn(() => selectBuilder);
+      selectBuilder.innerJoin = vi.fn(() => selectBuilder);
+      selectBuilder.where = vi.fn(() => ({ limit }));
+      const updateWhere = vi.fn(async () => undefined);
+      const updateSet = vi.fn(() => ({ where: updateWhere }));
+      const lock = vi.fn(async () => [{ recoveryHold: held }]);
+      const practiceQuery = {
+        from: () => practiceQuery,
+        where: () => practiceQuery,
+        limit: () => ({ for: lock }),
+      };
+      const db = {
+        select: vi
+          .fn()
+          .mockReturnValueOnce(selectBuilder)
+          .mockReturnValue(practiceQuery),
+        update: vi.fn(() => ({ set: updateSet })),
+      };
 
-    await expect(
-      resolvePortalSession(db as never, "a".repeat(64), now),
-    ).resolves.toMatchObject({
-      sessionId: row.sessionId,
-      client: { id: row.clientId, practiceId: row.practiceId },
-    });
-    expect(updateSet).toHaveBeenCalledWith({ lastSeenAt: now });
-  });
+      await expect(
+        resolvePortalSession(db as never, "a".repeat(64), now),
+      ).resolves.toMatchObject({
+        sessionId: row.sessionId,
+        client: { id: row.clientId, practiceId: row.practiceId },
+      });
+      expect(lock).toHaveBeenCalledTimes(minutes === 1 ? 0 : 1);
+      expect(updateSet).toHaveBeenCalledTimes(refresh ? 1 : 0);
+      if (refresh) expect(updateSet).toHaveBeenCalledWith({ lastSeenAt: now });
+    },
+  );
 
   it("fails closed for malformed or unresolved/idle-expired credentials", async () => {
     const db = { select: vi.fn() };

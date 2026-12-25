@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 const mocks = vi.hoisted(() => ({
+  lockPractice: vi.fn(async () => true),
   rateLimit: vi.fn(async () => ({
     success: true,
     remaining: 4,
@@ -16,6 +17,10 @@ const mocks = vi.hoisted(() => ({
       windows: Array<{ start: Date; end: Date }>;
     }> => ({ configured: false, windows: [] })
   ),
+}));
+
+vi.mock("@/lib/recovery-hold", () => ({
+  lockPracticeForExternalSideEffects: mocks.lockPractice,
 }));
 
 vi.mock("@/lib/rate-limit", () => ({
@@ -205,6 +210,21 @@ afterEach(() => {
 });
 
 describe("portal booking input validation", () => {
+  it("blocks appointment requests during a hold before any insert", async () => {
+    const { db, insert } = createDb();
+    mocks.lockPractice.mockResolvedValueOnce(false);
+    await expect(callerWithDb(db).requestAppointment({
+      patientId: PATIENT_ID,
+      typeId: TYPE_ID,
+      preferredDate: "2027-01-10",
+      preferredTime: "10:00",
+      reason: "Exam",
+    })).rejects.toMatchObject({ code: "FORBIDDEN" });
+    expect(mocks.lockPractice).toHaveBeenCalledWith(db, PRACTICE_ID);
+    expect(insert).not.toHaveBeenCalled();
+    expect(mocks.dispatchWebhookEvent).not.toHaveBeenCalled();
+  });
+
   it("rejects oversized portal tokens before DB or rate-limit work", async () => {
     const { db, select } = createDb();
     const oversizedToken = "a".repeat(65);

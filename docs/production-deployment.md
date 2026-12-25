@@ -460,6 +460,34 @@ installing the new key, and keep former keys for as long as delivered links must
 work. Keep both kinds of key separate from each other and from
 `NEXTAUTH_SECRET`.
 
+#### Diagnose a deployment before changing email settings
+
+If readiness reports a mismatched identity key, keep optional sends paused.
+From `apps/web`, set `DIAGNOSE_DATABASE_URL` through your secret manager for
+the intended database. Use an authorized connection with complete visibility
+of the four platform email tables. Supply the known configurations in
+environment variables. Pass **only their names** on the command line.
+
+```sh
+pnpm email-identity:diagnose --candidate CONFIG_A --candidate CONFIG_B
+```
+
+The command runs a read-only transaction. It never registers a key, changes
+preferences or sends mail. It prints aggregate counts and the positions of
+matching configurations, starting at 1. For example, `currentMatches: [2]`
+identifies `CONFIG_B`. No key, fingerprint or recipient identifier is printed.
+An active opt-out count includes delivery suppressions.
+
+| Result | What to do |
+| --- | --- |
+| `candidate_matches` (exit 0) | Verify the deployment and configuration with the owner. Check readiness, unsubscribe handling and suppressions before resuming sends. A match alone does not establish delivery readiness. |
+| `rotation_in_progress` (exit 2) | Compare both match lists with the registered rotation. Preserve both keys and consult the rotation owner. |
+| `review_required` (exit 2) | Stop. Some history or configuration is inconsistent with the registry, even if a candidate matched. Preserve the data for review. |
+| `registry_empty`, `no_match_no_history` or `no_match_with_history` (exit 2) | Verify the database and locate the registered configuration. An empty result does not authorize resetting a key or deleting records. |
+| No report (exit 1) | Check the supplied names, database access and row visibility. Ask the database owner to run the check if row security is active. Leave policies intact. |
+
+#### Rotate the identity key
+
 Identity-key rotation is a separate, fail-closed operation. Deploy the
 dual-key-capable schema and application while the existing key remains current
 and `EMAIL_PREFERENCE_IDENTITY_SECRET_PREVIOUS` is unset. Prepare a deployment
@@ -789,6 +817,20 @@ The demo login shows one-click role buttons. Never give the demo production
 Stripe, SMS, or email credentials. Visitors choose a role to enter the sample clinic.
 The demo issues a signed cookie after rate limiting and sends no email leads.
 `NEXT_PUBLIC_DEMO_URL` on the app points sign-up pages at the demo.
+
+All visitors share the one sample clinic, so whatever they enter stays until you
+clear it:
+
+```sh
+pnpm db:refresh-demo            # rehearse every step, then undo it
+pnpm db:refresh-demo --apply    # keep the result
+```
+
+This deletes everything entered in the sample clinic for good and fills in the
+sample data again, with visits from a week ago to a week ahead. It only touches
+the clinic whose staff use the sample `@neighborhoodvet.example.com` addresses,
+and refuses one with a subscription. Once the `DEMO_DATABASE_URL` repository
+secret is set, the `Refresh demo` workflow does this every night.
 
 ## Keeping operator data out of the repository
 
