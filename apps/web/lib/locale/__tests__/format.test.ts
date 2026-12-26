@@ -111,4 +111,39 @@ describe("localeForCountry", () => {
     expect(localeForCountry("xx")).toBe("en-US");
     expect(localeForCountry(null)).toBe("en-US");
   });
+  it("keeps the other existing country mappings", () => {
+    expect(localeForCountry("US")).toBe("en-US");
+    expect(localeForCountry("IE")).toBe("en-IE");
+    expect(localeForCountry("CA")).toBe("en-CA");
+    expect(localeForCountry("AU")).toBe("en-AU");
+  });
+});
+
+describe("Latin American formatting", () => {
+  it.each([
+    ["VE", "es-VE"],
+    ["CO", "es-CO"],
+    ["AR", "es-AR"],
+  ])("formats dates and amounts for %s as %s", (country, locale) => {
+    expect(localeForCountry(country)).toBe(locale);
+    expect(localeForCountry(country.toLowerCase())).toBe(locale);
+    expect(formatDate("2026-03-05", country)).toBe("05/03/2026");
+    const amount = formatCurrency(1234.5, "usd", country);
+    expect(amount).toContain("1.234,50");
+    // Currency symbol and spacing vary by locale, so compare with Intl itself.
+    expect(amount).toBe(
+      new Intl.NumberFormat(locale, {
+        style: "currency",
+        currency: "USD",
+        useGrouping: true,
+      }).format(1234.5)
+    );
+  });
+  it.each(["VE", "CO", "AR"])("leaves regional defaults unchanged for %s", (country) => {
+    expect(regionDefaults(country)).toEqual({
+      currency: "usd",
+      taxRatePercent: "8.00",
+      timezone: "America/New_York",
+    });
+  });
 });
