@@ -16,7 +16,7 @@ export interface BuildFunnelScene {
 
 export interface BuildFunnel {
   scenes: BuildFunnelScene[];
-  /** Visitors who submitted the card gate (account created, sent to Stripe). */
+  /** Distinct account form submissions by visitor, before registration succeeds. */
   submitted: number;
   /** Builder signups whose card Stripe confirmed. */
   addedCard: number;

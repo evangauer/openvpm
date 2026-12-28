@@ -124,7 +124,9 @@ export function TrialBadge() {
     );
   }
 
-  const trialing = data.billingStatus === "trialing" && data.trialEndsAt;
+  // An ended trial keeps its status, so full access tells the two apart.
+  const trialing =
+    data.billingStatus === "trialing" && data.trialEndsAt && data.hasFullAccess;
   if (trialing) {
     const days = trialCalendarDaysLeft(data.trialEndsAt, data.timezone) ?? 0;
     const urgent = days <= 3;
@@ -148,7 +150,7 @@ export function TrialBadge() {
     );
   }
 
-  // Billing enforced, not trialing, no full access → lapsed / read-only.
+  // Billing enforced, no trial running, no full access → lapsed / read-only.
   if (!data.hasFullAccess) {
     return (
       <Link

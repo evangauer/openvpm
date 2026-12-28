@@ -3,6 +3,11 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 const mocks = vi.hoisted(() => ({
   recordAuditLog: vi.fn(async () => undefined),
+  canEnableWebhook: vi.fn(async (_url: string) => true),
+}));
+
+vi.mock("@/lib/webhook-delivery", () => ({
+  canEnableWebhook: mocks.canEnableWebhook,
 }));
 
 vi.mock("@/lib/audit", () => ({
@@ -149,6 +154,13 @@ describe("settings security stale target safety", () => {
 
     await expect(
       webhooks.create({
+        url: "https://192.168.0.10/hook",
+        events: ["appointment.created"],
+      })
+    ).rejects.toMatchObject({ code: "BAD_REQUEST" });
+
+    await expect(
+      webhooks.create({
         url: `https://example.com/${"a".repeat(WEBHOOK_URL_MAX_LENGTH)}`,
         events: ["appointment.created"],
       })
@@ -178,9 +190,40 @@ describe("settings security stale target safety", () => {
       })
     ).resolves.toMatchObject({ secret: expect.any(String) });
 
+    expect(mocks.canEnableWebhook).toHaveBeenCalledWith("https://example.com/openvpm");
     expect(insertValues).toHaveBeenCalledWith(
       expect.objectContaining({ url: "https://example.com/openvpm" })
     );
+  });
+
+  it("does not create or re-enable an unverified destination", async () => {
+    const url = "https://example.com/unavailable";
+    const { db, insertValues, updateSet } = createDb({
+      selectResults: [[{ id: PRACTICE_ID }], [{ active: false, url }]],
+    });
+    mocks.canEnableWebhook.mockResolvedValueOnce(false).mockResolvedValueOnce(false);
+    const caller = webhooksRouter.createCaller(callerContext(db));
+    await expect(
+      caller.create({ url, events: ["appointment.created"] })
+    ).rejects.toMatchObject({ code: "BAD_REQUEST" });
+    await expect(caller.toggle({ id: WEBHOOK_ID })).rejects.toMatchObject({
+      code: "BAD_REQUEST",
+    });
+    expect(mocks.canEnableWebhook).toHaveBeenCalledTimes(2);
+    expect(insertValues).not.toHaveBeenCalled();
+    expect(updateSet).not.toHaveBeenCalled();
+  });
+
+  it("verifies the stored destination on re-enable", async () => {
+    const url = "https://example.com/hook";
+    const { db, updateSet } = createDb({
+      selectResults: [[{ active: false, url }]],
+      updatedRows: [{ id: WEBHOOK_ID, active: true, url }],
+    });
+    const caller = webhooksRouter.createCaller(callerContext(db));
+    await expect(caller.toggle({ id: WEBHOOK_ID })).resolves.toMatchObject({ active: true });
+    expect(mocks.canEnableWebhook).toHaveBeenCalledExactlyOnceWith(url);
+    expect(updateSet).toHaveBeenCalledWith({ active: true });
   });
 
   it("returns only public webhook metadata plus the one-time secret on create", async () => {
@@ -397,14 +440,15 @@ describe("settings security stale target safety", () => {
     expect(updateSet).toHaveBeenCalledWith({ active: false });
   });
 
-  it("toggles an active tenant webhook", async () => {
+  it("allows disabling a stale webhook without a lookup", async () => {
     const createdAt = new Date("2026-06-29T12:00:00.000Z");
+    const url = "http://localhost/old";
     const { db, updateSet } = createDb({
-      selectResults: [[{ active: true }]],
+      selectResults: [[{ active: true, url }]],
       updatedRows: [
         {
           id: WEBHOOK_ID,
-          url: "https://example.com/openvpm",
+          url,
           events: ["appointment.created"],
           active: false,
           secret: "stored-webhook-secret",
@@ -417,12 +461,13 @@ describe("settings security stale target safety", () => {
       webhooksRouter.createCaller(callerContext(db)).toggle({ id: WEBHOOK_ID })
     ).resolves.toEqual({
       id: WEBHOOK_ID,
-      url: "https://example.com/openvpm",
+      url,
       events: ["appointment.created"],
       active: false,
       createdAt,
     });
 
+    expect(mocks.canEnableWebhook).not.toHaveBeenCalled();
     expect(updateSet).toHaveBeenCalledWith({ active: false });
   });
 

@@ -63,13 +63,15 @@ describe("SOAP note editor UX", () => {
   it("keeps placeholder copy out of the editable document content", () => {
     const source = readFileSync("components/SoapNoteEditor.tsx", "utf8");
 
-    expect(source).toContain('content: value || ""');
+    // Drafts and notes typed as plain text go through this, so that the editor
+    // doesn't read "<30, ALT >" as a tag and drop it.
+    expect(source).toContain("content: soapSectionHtml(value),");
     expect(source).toContain('onChange(editor.isEmpty ? "" : editor.getHTML())');
     expect(source).toContain("pointer-events-none");
     expect(source).toContain("{placeholder}");
     expect(source).toContain("useEffect");
     expect(source).toContain(
-      "editor.commands.setContent(nextValue, { emitUpdate: false })"
+      "editor.commands.setContent(soapSectionHtml(value), { emitUpdate: false })"
     );
     expect(source).toContain('import StarterKit from "@tiptap/starter-kit"');
     expect(source).not.toContain("@tiptap/extension-underline");

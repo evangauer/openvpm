@@ -49,6 +49,7 @@ vi.mock("@/lib/conversion-milestones", () => ({
 }));
 
 const {
+  FIRST_TOUCH_EVENT_NAMES,
   ensureRegistrationFirstTouch,
   reconcileRegistrationFirstTouches,
   recordRegistration,
@@ -80,15 +81,16 @@ describe("registration funnel attribution", () => {
     expect(mocks.insert).not.toHaveBeenCalled();
   });
 
-  it("treats the durable demo-gate submission as first-party touch evidence", () => {
-    const source = readFileSync(
-      new URL("../funnel-events-server.ts", import.meta.url),
-      "utf8",
-    );
-
-    expect(source).toMatch(
-      /FIRST_TOUCH_EVENT_NAMES[\s\S]*"demo_gate_submitted"/,
-    );
+  it("counts every entry page's arrival and first screen as a first touch", () => {
+    expect(FIRST_TOUCH_EVENT_NAMES).toEqual([
+      "visit",
+      "demo_land",
+      "demo_gate_viewed",
+      "demo_gate_submitted",
+      "signup_land",
+      "signup_profile_viewed",
+      "build_scene_viewed",
+    ]);
   });
 
   it("creates a privacy-bounded signup touch when browser telemetry is absent", async () => {

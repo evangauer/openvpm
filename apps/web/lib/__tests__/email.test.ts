@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const mocks = vi.hoisted(() => {
   const resendSend = vi.fn();
@@ -28,6 +28,16 @@ async function loadEmail() {
 async function loadEmailBrand() {
   vi.resetModules();
   return import("@openpims/email");
+}
+
+/** The words a person reads. React writes `<!-- -->` between joined text. */
+function readable(html: string) {
+  return html
+    .replaceAll("<!-- -->", "")
+    .replace(/<[^>]+>/g, " ")
+    .replaceAll("&#x27;", "'")
+    .replaceAll("&amp;", "&")
+    .replace(/\s+/g, " ");
 }
 
 afterEach(() => {
@@ -412,6 +422,63 @@ describe("sendEmail", () => {
     });
   });
 
+  it.each([
+    {
+      name: "refuses the recipient address",
+      error: {
+        message:
+          "Invalid `to` field. Please use our testing email address instead of domains like `example.com`.",
+        statusCode: 422,
+      },
+      refused: true,
+    },
+    {
+      name: "refuses our sender address",
+      error: { message: "Invalid `from` field.", statusCode: 422 },
+      refused: false,
+    },
+    {
+      name: "limits an unverified account to its own address",
+      error: {
+        message:
+          "You can only send testing emails to your own email address (owner@example.com).",
+        statusCode: 403,
+      },
+      refused: false,
+    },
+    {
+      name: "fails while naming the recipient",
+      error: { message: "Invalid `to` field.", statusCode: 500 },
+      refused: false,
+    },
+  ])(
+    "reports a refused recipient only when the provider $name",
+    async ({ error, refused }) => {
+      vi.stubEnv("RESEND_API_KEY", "re_test");
+      const consoleError = vi
+        .spyOn(console, "error")
+        .mockImplementation(() => undefined);
+      mocks.resendSend.mockResolvedValue({
+        data: null,
+        error: { ...error, name: "validation_error" },
+      });
+      const { sendEmail } = await loadEmail();
+
+      await expect(
+        sendEmail({
+          to: "visitor@example.com",
+          subject: "Hello",
+          html: "<p>Hello</p>",
+        }),
+      ).resolves.toEqual({
+        success: false,
+        error: error.message,
+        ...(refused ? { recipientRefused: true } : {}),
+      });
+      consoleError.mockRestore();
+    },
+  );
+
   it("aborts hung Resend sends and returns a timeout error", async () => {
     vi.useFakeTimers();
     vi.stubEnv("RESEND_API_KEY", "re_test");
@@ -736,7 +803,9 @@ describe("lifecycle email branding", () => {
       },
     });
     expect(payload.html).toContain("https://app.openvpm.com/?setup=resume");
-    expect(payload.html).toContain("no call or credit card required");
+    expect(payload.html).toContain("You don&#x27;t need to book a call.");
+    // Monthly plans take a card at signup, so the reminder can't rule one out.
+    expect(payload.html).not.toContain("credit card");
     expect(payload.html).toContain("do not email patient files");
     expect(payload.html).toContain("/email-preferences?token=");
   });
@@ -832,6 +901,65 @@ describe("lifecycle email branding", () => {
     expect(payload.html).toContain("/feedback/stop-reason?token=");
     expect(payload.html).toContain("reason=price");
     expect(payload.html).not.toContain("reason=card");
+  });
+
+  it("sends the come-back offer in words that fit how far the clinic got", async () => {
+    stubGrowthEmailEnv();
+    const { sendComebackOfferEmail } = await loadEmail();
+    const send = async (
+      overrides: Partial<Parameters<typeof sendComebackOfferEmail>[0]>,
+    ) => {
+      mocks.resendSend.mockClear();
+      await sendComebackOfferEmail({
+        to: "info@example.com",
+        practiceName: "Neighborhood Veterinary",
+        adminName: "Dr. Sam Rivera",
+        audience: "active",
+        when: "last year",
+        newSinceThen: true,
+        idempotencyKey: "lc:comeback-offer:v1:x",
+        ...overrides,
+      });
+      const [payload, options] = mocks.resendSend.mock.calls[0] ?? [];
+      // The words between the tags, as the reader sees them.
+      const text = [...String(payload.html).matchAll(/>([^<>]*)</g)]
+        .map(([, words]) => words)
+        .join("")
+        .replaceAll("&#x27;", "'")
+        .replace(/\s+/g, " ");
+      return { payload, options, text };
+    };
+
+    const active = await send({});
+    expect(active.payload).toMatchObject({
+      to: "info@example.com",
+      from: "Alex at OpenVPM <hello@mail.openvpm.com>",
+      subject: "Another look at OpenVPM for 99 cents?",
+      headers: { "List-Unsubscribe-Post": "List-Unsubscribe=One-Click" },
+    });
+    expect(active.options).toMatchObject({
+      idempotencyKey: "lc:comeback-offer:v1:x",
+    });
+    expect(active.payload.html).toContain("/settings?tab=billing");
+    expect(active.text).toContain("Hi Dr. Rivera,");
+    expect(active.text).toContain("added your own clients and visits");
+    expect(active.text).toContain("Since then, we've added visit forms");
+    expect(active.text).toContain(
+      "your first month back is $0.99 per location. After that it's $99 a month per location",
+    );
+    expect(active.text).toContain("Turn Neighborhood Veterinary back on");
+
+    const tried = await send({ audience: "tried", adminName: "Info" });
+    expect(tried.text).toContain("Hi there,");
+    expect(tried.text).toContain("Everything you set up is still there");
+    expect(tried.text).not.toContain("your own clients and visits");
+
+    const registered = await send({ audience: "registered", newSinceThen: false });
+    expect(registered.text).toContain("didn't get to the last step");
+    expect(registered.text).toContain("OpenVPM now has visit forms");
+    expect(registered.text).toContain("your first month is $0.99 per location");
+    expect(registered.text).toContain("Finish setting up Neighborhood Veterinary");
+    expect(registered.text).not.toContain("month back");
   });
 
   it("sends an NPS survey with eleven signed score links", async () => {
@@ -1004,6 +1132,11 @@ describe("lifecycle email branding", () => {
     );
     expect(payload.html).toContain("Review billing");
     expect(payload.html).toContain("no need to add it again");
+    // A saved card is charged when the trial ends, so the reminder says so.
+    const body = readable(payload.html);
+    expect(body).toContain("we'll charge the payment method you have on file");
+    expect(body).toContain("If you cancel before August 12, 2026, you won't be charged.");
+    expect(body).not.toContain("If your trial lapses");
     expect(payload.html).not.toContain(">Add billing<");
     expect(providerOptions).toMatchObject({
       idempotencyKey: "lc:trial-ending:practice:t-3",
@@ -1140,6 +1273,179 @@ describe("lifecycle email branding", () => {
         replyTo: "support@openvpm.com",
         to: "owner@example.com",
       }),
+    );
+  });
+});
+
+describe("new tools email", () => {
+  beforeEach(() => {
+    vi.stubEnv("RESEND_API_KEY", "re_test");
+    vi.stubEnv("EMAIL_PREFERENCE_IDENTITY_SECRET", "i".repeat(40));
+    vi.stubEnv("EMAIL_PREFERENCE_SIGNING_SECRET", "s".repeat(40));
+    vi.stubEnv("EMAIL_PREFERENCE_BASE_URL", "https://app.openvpm.com");
+    vi.stubEnv("NEXT_PUBLIC_APP_URL", "https://app.openvpm.com");
+    vi.stubEnv("EMAIL_FROM", "OpenVPM <mail@example.com>");
+    vi.stubEnv("EMAIL_COMPANY_ADDRESS", "1 Example St, Springfield");
+    vi.stubEnv("GROWTH_SENDER_NAME", "Alex");
+    vi.stubEnv("GROWTH_SENDER_REPLY_TO", "alex@example.com");
+    mocks.resendSend.mockResolvedValue({ data: { id: "email-tool" } });
+  });
+
+  it("is identical when tried again, so nobody is sent two", async () => {
+    const { sendComebackOfferEmail, sendToolUpdateEmail } = await loadEmail();
+    vi.useFakeTimers({ toFake: ["Date"] });
+    for (const time of ["2027-01-12T15:05:00Z", "2027-01-12T16:05:00Z"]) {
+      vi.setSystemTime(new Date(time));
+      await sendToolUpdateEmail({
+        to: "vet@example.com",
+        idempotencyKey: "tool:1",
+      });
+      await sendComebackOfferEmail({
+        to: "vet@example.com",
+        practiceName: "Neighborhood Veterinary",
+        adminName: "Dr. Sam Rivera",
+        audience: "active",
+        when: "last year",
+        newSinceThen: true,
+        idempotencyKey: "comeback:1",
+      });
+    }
+    const [tool, comeback, toolAgain, comebackAgain] =
+      mocks.resendSend.mock.calls.map(([payload]) => payload);
+    expect(toolAgain).toEqual(tool);
+    expect(comebackAgain).toEqual(comeback);
+
+    const link = /<(.+)>/.exec(tool.headers["List-Unsubscribe"])![1]!;
+    const { verifyEmailPreferenceToken } = await import("../email-preferences");
+    expect(
+      verifyEmailPreferenceToken(new URL(link).searchParams.get("token")),
+    ).toMatchObject({ purpose: "unsubscribe_marketing" });
+  });
+
+  it("comes from a person, counts its links, and says how to leave", async () => {
+    const { sendToolUpdateEmail } = await loadEmail();
+    await expect(
+      sendToolUpdateEmail({ to: "vet@example.com", idempotencyKey: "tool:1" }),
+    ).resolves.toEqual({ success: true, id: "email-tool" });
+
+    const [payload, options] = mocks.resendSend.mock.calls[0] ?? [];
+    expect(payload).toMatchObject({
+      to: "vet@example.com",
+      from: "Alex at OpenVPM <mail@example.com>",
+      replyTo: "alex@example.com",
+      subject: "New client forms, filled in before the visit",
+      headers: {
+        "List-Unsubscribe": expect.stringContaining(
+          "https://app.openvpm.com/api/email-preferences/unsubscribe?token=",
+        ),
+        "List-Unsubscribe-Post": "List-Unsubscribe=One-Click",
+      },
+    });
+    expect(options).toMatchObject({ idempotencyKey: "tool:1" });
+
+    const links = [...payload.html.matchAll(/<a [^>]*?href="([^"]+)"/g)].map(
+      ([, href]) => new URL(href.replaceAll("&amp;", "&")),
+    );
+    const pages = links.filter(({ host }) => host === "openvpm.com");
+    expect(pages.map(({ pathname, hash }) => pathname + hash)).toEqual([
+      "/tools/visit-forms#tool-demo",
+      "/tools/visit-forms#tool-demo",
+      "/pricing",
+      "/resources/visit-form-maker.html",
+      "/#scribe-demo",
+    ]);
+    expect(new Set(pages.map(({ search }) => search))).toEqual(
+      new Set([
+        "?utm_source=email&utm_medium=email&utm_campaign=tool_update_visit_forms",
+      ]),
+    );
+    expect(links.at(-1)?.href).toContain(
+      "https://app.openvpm.com/email-preferences?token=",
+    );
+    expect(readable(payload.html)).toMatch(
+      /Alex OpenVPM .* 1 Example St, Springfield .* Unsubscribe/,
+    );
+    expect(payload.html).toMatch(
+      /<img alt="A pet owner[^"]+" src="https:\/\/app\.openvpm\.com\/email-visit-forms\.jpg"/,
+    );
+  });
+});
+
+describe("subscription billing email", () => {
+  const terms = {
+    amount: "$198.00",
+    date: "January 21, 2027",
+    breakdown: "2 locations × $99.00 a month",
+  };
+
+  async function sentBy(
+    send: (email: typeof import("../email")) => Promise<unknown>,
+  ) {
+    vi.stubEnv("RESEND_API_KEY", "re_test");
+    vi.stubEnv("NEXT_PUBLIC_APP_URL", "https://app.openvpm.com");
+    mocks.resendSend.mockResolvedValue({ data: { id: "email-1" } });
+    await expect(send(await loadEmail())).resolves.toEqual({
+      success: true,
+      id: "email-1",
+    });
+    return mocks.resendSend.mock.calls.at(-1)![0] as {
+      subject: string;
+      html: string;
+      headers?: Record<string, string>;
+    };
+  }
+
+  it("says how to cancel on every receipt, and what comes next in the first month", async () => {
+    const receipt = {
+      to: "owner@example.com",
+      practiceName: "Neighborhood Veterinary",
+      amount: "$1.98",
+      periodLabel: "December 21, 2026 – January 21, 2027",
+    };
+    const regular = await sentBy((email) => email.sendPaymentReceiptEmail(receipt));
+    expect(regular.subject).toBe("Your OpenVPM receipt for $1.98");
+    expect(regular.html).toContain("https://app.openvpm.com/settings?tab=billing");
+    expect(readable(regular.html)).toContain(
+      "cancel your plan, open Plan & Billing and choose Manage billing.",
+    );
+    expect(readable(regular.html)).not.toContain("Next charge");
+
+    const first = await sentBy((email) =>
+      email.sendPaymentReceiptEmail({ ...receipt, nextCharge: terms }),
+    );
+    expect(readable(first.html)).toContain("Next charge $198.00 on January 21, 2027");
+    expect(readable(first.html)).toContain(
+      "2 locations × $99.00 a month, plus any tax and extra usage. Your plan renews every month at this price until you cancel.",
+    );
+  });
+
+  it("names the date, the amount and how to cancel before the first regular charge", async () => {
+    const notice = {
+      to: "owner@example.com",
+      practiceName: "Neighborhood Veterinary",
+      renewal: terms,
+      idempotencyKey: "notice-1",
+    };
+    const first = await sentBy((email) => email.sendFirstMonthRenewalEmail(notice));
+    expect(first.subject).toBe(
+      "Your OpenVPM plan renews on January 21, 2027 for $198.00",
+    );
+    // A billing notice goes out whatever the marketing choice, so it must not
+    // offer an unsubscribe that would not stop it.
+    expect(first.headers ?? {}).not.toHaveProperty("List-Unsubscribe");
+    expect(first.html).not.toContain("/email-preferences");
+    expect(first.html).toContain('href="https://app.openvpm.com/settings?tab=billing"');
+    const body = readable(first.html);
+    expect(body).toContain("Next charge $198.00 on January 21, 2027");
+    expect(body).toContain("2 locations × $99.00 a month");
+    expect(body).toContain("cancel before January 21, 2027");
+    expect(body).toContain("choose Manage billing, and cancel your plan there");
+
+    const final = await sentBy((email) =>
+      email.sendFirstMonthRenewalEmail({ ...notice, finalReminder: true }),
+    );
+    expect(final.subject).toBe(
+      "Reminder: your OpenVPM plan renews on January 21, 2027 for $198.00",
     );
   });
 });

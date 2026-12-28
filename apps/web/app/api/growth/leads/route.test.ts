@@ -75,12 +75,47 @@ describe("POST /api/growth/leads", () => {
     expect(mocks.execute).not.toHaveBeenCalled();
   });
 
+  it("adds someone who asked on the website to hear about new tools", async () => {
+    const website = {
+      source: "website",
+      email: "Vet@Clinic.com",
+      disclosureVersion: "tool-updates-v1",
+    };
+    for (const body of [
+      website,
+      { ...website, anonymousId: ANONYMOUS_ID },
+      { ...website, requestedAt: "2026-08-14T15:00:00.000Z" },
+    ]) {
+      const response = await POST(post(body));
+      expect(response.status, JSON.stringify(body)).toBe(200);
+    }
+    expect(mocks.execute).toHaveBeenCalledTimes(3);
+
+    for (const body of [
+      { ...website, disclosureVersion: "demo-followup-v2" },
+      { ...website, requestedAt: "last summer" },
+      { ...website, requestedAt: new Date(Date.now() + 86_400_000).toISOString() },
+      { ...validBody, requestedAt: "2026-08-14T15:00:00.000Z" },
+    ]) {
+      const response = await POST(post(body));
+      expect(response.status, JSON.stringify(body)).toBe(400);
+    }
+    expect(mocks.execute).toHaveBeenCalledTimes(3);
+  });
+
   it("reports storage failures without leaking detail", async () => {
     const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
-    mocks.execute.mockRejectedValueOnce(new Error("db down"));
+    mocks.execute.mockRejectedValueOnce(
+      new Error(`Failed query: insert … params: ${validBody.email}`, {
+        cause: new Error("db down"),
+      }),
+    );
     const response = await POST(post(validBody));
     expect(response.status).toBe(503);
     await expect(response.json()).resolves.toEqual({ ok: false });
+    expect(errorSpy.mock.calls).toEqual([
+      ["[growth-leads] capture failed:", "db down"],
+    ]);
     errorSpy.mockRestore();
   });
 });

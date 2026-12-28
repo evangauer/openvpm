@@ -133,6 +133,7 @@ function stubHostedRequiredEnvs() {
   vi.stubEnv("STRIPE_SUBSCRIPTION_WEBHOOK_SECRET", "whsec_123");
   vi.stubEnv("STRIPE_PRICE_CLOUD_LOCATION", "price_location");
   vi.stubEnv("STRIPE_PRICE_CLOUD_LOCATION_ANNUAL", "price_location_annual");
+  vi.stubEnv("STRIPE_COUPON_FIRST_MONTH", "coupon_first_month");
   vi.stubEnv("STRIPE_TAX_ENABLED", "true");
   vi.stubEnv("S3_ENDPOINT", "https://storage.example");
   vi.stubEnv("S3_ACCESS_KEY", "access");
@@ -542,7 +543,7 @@ describe("health route", () => {
       "2 required hosted app URL values are missing",
     );
     expect(json.checks.hostedBilling.detail).toBe(
-      "6 required hosted configuration values are missing",
+      "7 required hosted configuration values are missing",
     );
     expect(json.checks.hostedSubscriptionTax).toEqual({
       ok: false,
@@ -869,6 +870,48 @@ describe("health route", () => {
       ok: false,
       detail: "1 required hosted configuration value is missing",
     });
+  });
+
+  it("requires everything signup needs on the Stripe account new clinics join", async () => {
+    mocks.billingEnforced.mockReturnValue(true);
+    stubHostedRequiredEnvs();
+    const billing = async () => (await (await GET()).json()).checks.hostedBilling;
+    const missing = (count: number) => ({
+      ok: false,
+      detail: `${count} required hosted configuration value${count === 1 ? " is" : "s are"} missing`,
+    });
+
+    vi.stubEnv("STRIPE_COUPON_FIRST_MONTH", "");
+    await expect(billing()).resolves.toEqual(missing(1));
+
+    // New clinics join the dedicated account, so the shared one no longer
+    // needs the coupon and the dedicated one needs its own full set.
+    vi.stubEnv("STRIPE_OPENVPM_ACCOUNT_ID", "acct_dedicated");
+    await expect(billing()).resolves.toEqual(missing(6));
+    vi.stubEnv("STRIPE_OPENVPM_SECRET_KEY", "sk_test_dedicated");
+    vi.stubEnv("STRIPE_OPENVPM_SUBSCRIPTION_WEBHOOK_SECRET", "whsec_dedicated");
+    vi.stubEnv("STRIPE_OPENVPM_PRICE_CLOUD_LOCATION", "price_dedicated");
+    vi.stubEnv("STRIPE_OPENVPM_PRICE_CLOUD_LOCATION_ANNUAL", "price_dedicated_annual");
+    vi.stubEnv("STRIPE_OPENVPM_COUPON_FIRST_MONTH", "coupon_dedicated");
+    await expect(billing()).resolves.toEqual(missing(1));
+    vi.stubEnv("STRIPE_OPENVPM_BILLING_PORTAL_CONFIGURATION", "bpc_dedicated");
+    await expect(billing()).resolves.toMatchObject({ ok: true });
+  });
+
+  it("notices when a price change was never put in place", async () => {
+    mocks.billingEnforced.mockReturnValue(true);
+    stubHostedRequiredEnvs();
+    vi.stubEnv("STRIPE_PRICE_CLOUD_LOCATION_PREVIOUS", "price_location");
+
+    const response = await GET();
+    const body = JSON.stringify(await response.json());
+    expect(response.status).toBe(503);
+    expect(body).toContain("The current monthly price is still the previous one");
+    expect(body).not.toContain("STRIPE_");
+    expect(body).not.toContain("price_location");
+
+    vi.stubEnv("STRIPE_PRICE_CLOUD_LOCATION_PREVIOUS", "price_earlier");
+    expect((await GET()).status).toBe(200);
   });
 
   it("requires the client invoice webhook secret for hosted billing readiness", async () => {

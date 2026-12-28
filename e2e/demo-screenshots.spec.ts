@@ -33,7 +33,14 @@ async function expectNoFrameworkOverlay(page: import("@playwright/test").Page) {
 async function signInToDemo(page: import("@playwright/test").Page) {
   await page.goto("/login", { waitUntil: "networkidle" });
 
-  // Current hosted demos use an email gate. Keep the password fallback so a
+  const role = page.getByRole("button", { name: /^Practice Admin/ });
+  if (await role.isVisible()) {
+    await role.click();
+    await page.waitForURL((url) => url.pathname !== "/login");
+    await page.waitForLoadState("networkidle");
+    return;
+  }
+  // Keep the password and email fallbacks so a
   // self-hosted demo built from an older release remains reproducible.
   const password = page.locator("#password");
   if (await password.isVisible()) {

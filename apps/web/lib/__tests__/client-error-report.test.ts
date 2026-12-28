@@ -15,6 +15,12 @@ describe("client error report privacy", () => {
     expect(classifyClientError(custom)).toBe("Error");
   });
 
+  it("says when the browser refused a change to the page", () => {
+    expect(
+      classifyClientError(new DOMException("private content", "NotFoundError"))
+    ).toBe("DOMException");
+  });
+
   it("keeps opaque digests and rejects human-readable content", () => {
     expect(sanitizeClientErrorDigest("next-abc_123.4")).toBe(
       "next-abc_123.4"

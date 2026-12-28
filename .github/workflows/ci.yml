@@ -56,7 +56,7 @@ jobs:
         with:
           persist-credentials: false
       - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
         with:
           node-version-file: .nvmrc
           cache: "pnpm"
@@ -74,6 +74,24 @@ jobs:
         run: pnpm --filter @openpims/web exec vitest run --no-file-parallelism server/__tests__/offline-workspace.integration.test.ts server/__tests__/offline-field.integration.test.ts
       - if: matrix.test == 'newsletter'
         run: pnpm --filter @openpims/web exec vitest run server/__tests__/newsletter-delivery.integration.test.ts
+      - name: Verify demo follow-up
+        if: matrix.test == 'newsletter'
+        env:
+          DEMO_FOLLOWUP_DB_INTEGRATION: "1"
+        run: pnpm --filter @openpims/web exec vitest run server/__tests__/demo-followup.integration.test.ts
+      - name: Verify tool update
+        if: matrix.test == 'newsletter'
+        env:
+          TOOL_UPDATE_DB_INTEGRATION: "1"
+        run: pnpm --filter @openpims/web exec vitest run server/__tests__/tool-update.integration.test.ts
+
+      # A signed form from the first e-sign version must stop neither a restore
+      # nor a clinic's own export once the nightly backup has run.
+      - name: Verify old signed forms can be restored
+        if: matrix.test == 'disposable-restore'
+        env:
+          LEGACY_SIGNED_CONSENT_DB_INTEGRATION: "1"
+        run: pnpm --filter @openpims/web exec vitest run server/__tests__/legacy-signed-consents.integration.test.ts
 
       - name: Verify lab report intake and recovery
         if: matrix.test == 'golden-clinic'
@@ -91,7 +109,7 @@ jobs:
 
       - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6
 
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
         with:
           node-version-file: .nvmrc
           cache: "pnpm"
@@ -176,7 +194,7 @@ jobs:
 
       - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6
 
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
         with:
           node-version-file: .nvmrc
           cache: "pnpm"
@@ -218,7 +236,7 @@ jobs:
 
       - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6
 
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
         with:
           node-version-file: .nvmrc
           cache: "pnpm"
@@ -291,6 +309,12 @@ jobs:
       # then prove the canonical forward migration is lossless and fail closed.
       - name: Execute demo schema reconciliation contract
         run: pnpm --filter @openpims/db db:demo-schema-reconciliation:test
+
+      # The nightly demo refresh deletes rows for good. Prove that it clears every
+      # table a demo visitor can write to, and leaves other clinics, open
+      # sessions, and the rules that protect records as they were.
+      - name: Execute demo refresh contract
+        run: pnpm --filter @openpims/db db:refresh-demo:test
 
       # Exercise the clinic-facing patient + owner search through the real
       # router and least-privilege RLS role. The fixture proves literal LIKE
@@ -380,6 +404,13 @@ jobs:
           SMS_QUEUE_DB_INTEGRATION: "1"
         run: pnpm --filter @openpims/web exec vitest run lib/messaging/__tests__/sms-operations-queues.integration.test.ts
 
+      # The hourly billing job recovers texts whose usage was never recorded.
+      # Its unit tests mock the database, so run its real queries here.
+      - name: Verify hourly usage reconciliation
+        env:
+          USAGE_RECONCILE_DB_INTEGRATION: "1"
+        run: pnpm --filter @openpims/web exec vitest run server/__tests__/usage-reconcile.integration.test.ts
+
       # Execute the immutable provider-resolution insert validations and
       # evidence assertions against the fully migrated disposable database.
       - name: Execute SMS provider-resolution database contract
@@ -421,6 +452,21 @@ jobs:
           APPOINTMENT_REMINDER_CLAIM_DB_INTEGRATION: "1"
         run: pnpm --filter @openpims/web exec vitest run lib/messaging/__tests__/appointment-reminder-claim.integration.test.ts
 
+      # The low first month relies on a row lock at Checkout, two renewal
+      # notices that must go out once each, and setup reminders for clinics
+      # that never had a trial.
+      - name: Verify first-month offer
+        env:
+          FIRST_MONTH_OFFER_DB_INTEGRATION: "1"
+        run: pnpm --filter @openpims/web exec vitest run server/__tests__/first-month-offer.integration.test.ts
+
+      # A one-time email looks back at clinics that already left. Which clinics
+      # get it, and that none gets it twice, depends on the real queries.
+      - name: Verify come-back offer
+        env:
+          COMEBACK_OFFER_DB_INTEGRATION: "1"
+        run: pnpm --filter @openpims/web exec vitest run server/__tests__/comeback-offer.integration.test.ts
+
       - name: Prove tenant/RLS pool-reuse isolation
         run: pnpm --filter @openpims/db db:rls:test
 
@@ -430,5 +476,13 @@ jobs:
         env:
           PLATFORM_ACTIVITY_DB_INTEGRATION: "1"
         run: pnpm --filter @openpims/web exec vitest run server/__tests__/platform-activity.integration.test.ts
+
+      # The signup and activation reports are SQL, so check what they count on
+      # real rows: events stored out of order, both signup paths, and clinics
+      # that stopped at each step.
+      - name: Verify signup and activation report counts
+        env:
+          FUNNEL_REPORTS_DB_INTEGRATION: "1"
+        run: pnpm --filter @openpims/web exec vitest run server/__tests__/funnel-reports.integration.test.ts
 
       - run: pnpm --filter @openpims/db db:migration-runs:test

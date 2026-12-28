@@ -212,3 +212,12 @@ describe("demo sign-in attribution", () => {
     expect(url.searchParams.get("utm_campaign")).toBe("demo_login");
   });
 });
+
+it("keeps the campaign source distinct from the demo placement", () => {
+  const url = new URL(buildDemoLoginSignupUrl({
+    source: "clinic_day", utm_source: "google", utm_medium: "organic",
+  }), "https://app.test");
+  expect(acquisitionFromSearchParams(url.searchParams)).toMatchObject({
+    source: "clinic_day", utmSource: "google", medium: "organic",
+  });
+});

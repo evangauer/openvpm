@@ -50,6 +50,14 @@ export const growthLeads = pgTable(
     buildProgress: jsonb("build_progress"),
     /** Independent newsletter consent; never overwrites demo/build consent. */
     newsletterSubscription: jsonb("newsletter_subscription"),
+    /**
+     * When the person asked on the website to hear about new tools, and which
+     * promise they saw beside the field. Separate from every consent above.
+     */
+    updatesRequestedAt: timestamp("updates_requested_at", {
+      withTimezone: true,
+    }),
+    updatesDisclosure: varchar("updates_disclosure", { length: 32 }),
   },
   (table) => ({
     emailHashUq: uniqueIndex("growth_leads_email_hash_uq").on(table.emailHash),

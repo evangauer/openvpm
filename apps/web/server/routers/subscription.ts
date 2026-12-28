@@ -26,6 +26,7 @@ import {
   hasHostedFullAccess,
   overageBillingConfigured,
 } from "@/lib/billing/plans";
+import { firstMonthOfferAvailable } from "@/lib/billing/first-month-offer";
 import { hasPreviewAccess, isPreviewPractice } from "@/lib/billing/preview";
 import { BILLING_CADENCES, CLOUD_BILLING_OPTIONS } from "@/lib/billing/catalog";
 import { practiceUsageSummary } from "@/lib/billing/usage";
@@ -36,7 +37,12 @@ import {
   type BillingSyncState,
 } from "@/lib/billing/subscription-sync";
 import { appBaseUrl } from "@/lib/app-url";
-import { subscriptionBillingAccount, type SubscriptionBillingAccount } from "@/lib/billing/stripe-accounts";
+import {
+  checkoutBillingAccount,
+  newSubscriptionBillingAccount,
+  subscriptionBillingAccount,
+  type SubscriptionBillingAccount,
+} from "@/lib/billing/stripe-accounts";
 import { billingContactEmail } from "@/lib/billing/contact";
 import { RECOVERY_HOLD_BLOCK_MESSAGE } from "@/lib/recovery-hold";
 
@@ -44,6 +50,23 @@ const adminProcedure = protectedProcedure.use(requireRole("admin"));
 
 function activePracticeWhere(practiceId: string) {
   return and(eq(practices.id, practiceId), isNull(practices.deletedAt));
+}
+
+const HOUR_MS = 60 * 60 * 1000;
+
+/**
+ * Checkout refuses a trial end less than 48 hours away. Late in a trial, give
+ * the clinic those hours instead of an error. Rounding up to the hour leaves
+ * time to open Checkout and keeps two clicks identical.
+ */
+function checkoutTrialEnd(trialEndsAt: Date | string): Date {
+  const earliest = Date.now() + 48 * HOUR_MS + 5 * 60 * 1000;
+  return new Date(
+    Math.max(
+      new Date(trialEndsAt).getTime(),
+      Math.ceil(earliest / HOUR_MS) * HOUR_MS,
+    ),
+  );
 }
 
 function practiceNotFound(): TRPCError {
@@ -127,7 +150,7 @@ export const subscriptionRouter = createRouter({
       throw practiceNotFound();
     }
 
-    const billingAccount = subscriptionBillingAccount(practice.stripeBillingAccount);
+    const billingAccount = checkoutBillingAccount(practice);
     const enforced = billingEnforced();
     let counts = await countBillableLocationsAndSeats(ctx.db, ctx.practiceId);
     let billingSync: BillingSyncState | null = await readBillingSyncState(
@@ -159,6 +182,7 @@ export const subscriptionRouter = createRouter({
         enforced && isPreviewPractice(practice) ? practice.previewEndsAt : null,
       previewRemaining: allottedPreviewState(practice) ? await remainingPreviewAllotments(ctx.db, ctx.practiceId) : null,
       previewActive: enforced && hasPreviewAccess(practice),
+      firstMonthOffer: enforced && firstMonthOfferAvailable(practice),
       locationCount: counts.locationCount,
       billableSeatCount: counts.billableSeatCount,
       locationUnitPriceMonthlyUsd: CLOUD_LOCATION_UNIT_PRICE_MONTHLY_USD,
@@ -240,10 +264,29 @@ export const subscriptionRouter = createRouter({
     )
     .mutation(async ({ ctx, input }) => {
       const plan = PLANS[input.tier];
+      // A clinic that has never been billed joins the account for new clinics.
+      // That account's webhook only accepts clinics saved with it, so save it
+      // before Checkout opens. This runs ahead of the shared lock below, or two
+      // clicks at once would each hold that lock and wait on the other.
+      const newAccount = newSubscriptionBillingAccount();
+      if (newAccount !== "legacy") {
+        await ctx.db
+          .update(practices)
+          .set({ stripeBillingAccount: newAccount })
+          .where(
+            and(
+              activePracticeWhere(ctx.practiceId),
+              isNull(practices.stripeBillingAccount),
+              isNull(practices.stripeCustomerId),
+              isNull(practices.stripeSubscriptionId),
+              eq(practices.recoveryHold, false),
+            ),
+          );
+      }
       const [practice] = await ctx.db
         .select({
           stripeCustomerId: practices.stripeCustomerId,
-        stripeBillingAccount: practices.stripeBillingAccount,
+          stripeBillingAccount: practices.stripeBillingAccount,
           stripeSubscriptionId: practices.stripeSubscriptionId,
           email: practices.email,
           billingStatus: practices.billingStatus,
@@ -286,11 +329,12 @@ export const subscriptionRouter = createRouter({
       const counts = await countBillableLocationsAndSeats(ctx.db, ctx.practiceId);
 
       const base = appBaseUrl();
+      const now = new Date();
       const activeTrialEnd =
         practice.billingStatus === "trialing" &&
         practice.trialEndsAt &&
-        new Date(practice.trialEndsAt).getTime() > Date.now()
-          ? practice.trialEndsAt
+        new Date(practice.trialEndsAt).getTime() > now.getTime()
+          ? checkoutTrialEnd(practice.trialEndsAt)
           : null;
       // Checkout carries only the per-location licensed item so the clinic
       // sees one clean product. The metered overage items (AI + SMS) are
@@ -319,8 +363,9 @@ export const subscriptionRouter = createRouter({
         ...(billingAccount === "openvpm" ? { billingAccount } : {}),
         customerEmail,
         trialEnd: activeTrialEnd,
-        firstMonthOffer: input.billingCadence === "month" &&
-          practice.billingStatus === "none" && !practice.trialEndsAt && !practice.stripeCustomerId,
+        firstMonthOffer:
+          input.billingCadence === "month" &&
+          firstMonthOfferAvailable(practice, now),
         billingCadence: input.billingCadence,
         source: "settings",
         successUrl: returnUrl("success"),

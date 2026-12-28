@@ -19,13 +19,28 @@ type FunnelPracticeSettings = {
 
 const UUID_RE =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
-const FIRST_TOUCH_EVENT_NAMES = [
+
+/**
+ * Events that can start a visitor's journey. An entry page sends its arrival
+ * and its first screen as separate requests, and either can be stored first,
+ * so both count. Reports and the repair query share this list: a visitor whose
+ * first event is missing from it looks like they arrived later, or never.
+ */
+export const FIRST_TOUCH_EVENT_NAMES = [
   "visit",
   "demo_land",
   "demo_gate_viewed",
   "demo_gate_submitted",
   "signup_land",
+  "signup_profile_viewed",
+  "build_scene_viewed",
 ];
+
+/** The same list, for `event_name in (...)`. */
+export const firstTouchEventNames = sql.join(
+  FIRST_TOUCH_EVENT_NAMES.map((name) => sql`${name}`),
+  sql`, `,
+);
 
 export interface RegistrationAttributionReconciliationResult {
   validFunnelIdMissingTouchRepaired: number;
@@ -144,10 +159,7 @@ export async function reconcileRegistrationFirstTouches(
               p.settings -> 'acquisition' ->> 'funnelId'
             )
               and touch.deleted_at is null
-              and touch.event_name in (
-                'visit', 'demo_land', 'demo_gate_viewed',
-                'demo_gate_submitted', 'signup_land'
-              )
+              and touch.event_name in (${firstTouchEventNames})
           )
         order by
           lower(p.settings -> 'acquisition' ->> 'funnelId'),

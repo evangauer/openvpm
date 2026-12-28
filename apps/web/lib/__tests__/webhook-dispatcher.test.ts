@@ -17,6 +17,7 @@ const mocks = vi.hoisted(() => {
 
   return {
     activeWebhooks,
+    postWebhook: vi.fn<typeof import("../webhook-delivery").postWebhook>(),
     db: {},
     tx,
     selectWhere,
@@ -27,6 +28,8 @@ const mocks = vi.hoisted(() => {
     lockPracticeForExternalSideEffects: vi.fn(async () => true),
   };
 });
+
+vi.mock("@/lib/webhook-delivery", () => ({ postWebhook: mocks.postWebhook }));
 
 vi.mock("@openpims/db/client", () => ({
   db: mocks.db,
@@ -41,13 +44,11 @@ vi.mock("@/lib/tenant-db", () => ({
 }));
 
 vi.mock("@/lib/recovery-hold", () => ({
-  lockPracticeForExternalSideEffects:
-    mocks.lockPracticeForExternalSideEffects,
+  lockPracticeForExternalSideEffects: mocks.lockPracticeForExternalSideEffects,
 }));
 
-const { WEBHOOK_DELIVERY_TIMEOUT_MS, dispatchWebhookEvent } = await import(
-  "../webhook-dispatcher"
-);
+const { WEBHOOK_DELIVERY_TIMEOUT_MS, dispatchWebhookEvent } =
+  await import("../webhook-dispatcher");
 
 const PRACTICE_ID = "00000000-0000-0000-0000-000000000001";
 const EVENT = "appointment.created";
@@ -69,41 +70,38 @@ beforeEach(() => {
 
 afterEach(() => {
   vi.clearAllMocks();
+  mocks.postWebhook.mockReset();
   vi.useRealTimers();
-  vi.unstubAllGlobals();
 });
 
 describe("webhook dispatcher delivery", () => {
   it("does not query or deliver while the practice is on recovery hold", async () => {
     mocks.lockPracticeForExternalSideEffects.mockResolvedValueOnce(false);
-    const fetchMock = vi.fn();
-    vi.stubGlobal("fetch", fetchMock);
 
     await dispatchWebhookEvent(PRACTICE_ID, EVENT, { id: "appt-1" });
 
     expect(mocks.tx.select).not.toHaveBeenCalled();
-    expect(fetchMock).not.toHaveBeenCalled();
+    expect(mocks.postWebhook).not.toHaveBeenCalled();
   });
 
   it("delivers subscribed events with a timeout signal", async () => {
     mocks.activeWebhooks.push(webhook());
-    const fetchMock = vi.fn(async () => new Response(null, { status: 204 }));
-    vi.stubGlobal("fetch", fetchMock);
+    mocks.postWebhook.mockResolvedValue(undefined);
 
     await dispatchWebhookEvent(PRACTICE_ID, EVENT, { id: "appt-1" });
 
-    expect(fetchMock).toHaveBeenCalledTimes(1);
-    const call = fetchMock.mock.calls[0];
+    expect(mocks.postWebhook).toHaveBeenCalledTimes(1);
+    const call = mocks.postWebhook.mock.calls[0];
     expect(call).toBeDefined();
-    const [url, init] = call as unknown as [string, RequestInit];
+    const [url, headers, body, signal] = call!;
     expect(url).toBe("https://example.com/openvpm");
-    expect(init.signal).toBeInstanceOf(AbortSignal);
-    expect(init.headers).toMatchObject({
+    expect(signal).toBeInstanceOf(AbortSignal);
+    expect(headers).toMatchObject({
       "Content-Type": "application/json",
       "X-Webhook-Event": EVENT,
       "X-Webhook-Signature": expect.any(String),
     });
-    expect(JSON.parse(init.body as string)).toMatchObject({
+    expect(JSON.parse(body)).toMatchObject({
       event: EVENT,
       data: { id: "appt-1" },
     });
@@ -112,14 +110,13 @@ describe("webhook dispatcher delivery", () => {
 
   it("does not resolve until webhook deliveries settle", async () => {
     mocks.activeWebhooks.push(webhook());
-    let resolveFetch!: (response: Response) => void;
-    const fetchMock = vi.fn(
+    let resolvePost!: () => void;
+    mocks.postWebhook.mockImplementation(
       () =>
-        new Promise<Response>((resolve) => {
-          resolveFetch = resolve;
-        })
+        new Promise<void>((resolve) => {
+          resolvePost = resolve;
+        }),
     );
-    vi.stubGlobal("fetch", fetchMock);
 
     let settled = false;
     const dispatch = dispatchWebhookEvent(PRACTICE_ID, EVENT, { id: "appt-1" });
@@ -127,11 +124,11 @@ describe("webhook dispatcher delivery", () => {
       settled = true;
     });
 
-    await vi.waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(1));
+    await vi.waitFor(() => expect(mocks.postWebhook).toHaveBeenCalledTimes(1));
     await Promise.resolve();
     expect(settled).toBe(false);
 
-    resolveFetch(new Response(null, { status: 204 }));
+    resolvePost();
     await dispatch;
 
     expect(settled).toBe(true);
@@ -144,19 +141,22 @@ describe("webhook dispatcher delivery", () => {
       .spyOn(console, "error")
       .mockImplementation(() => undefined);
     mocks.activeWebhooks.push(webhook({ url: "https://slow.example/hook" }));
-    const fetchMock = vi.fn(
-      (_url: string, init?: RequestInit) =>
-        new Promise<Response>((_resolve, reject) => {
-          init?.signal?.addEventListener("abort", () => {
+    mocks.postWebhook.mockImplementation(
+      (_url, _headers, _body, signal) =>
+        new Promise<void>((_resolve, reject) => {
+          signal.addEventListener("abort", () => {
             reject(new Error("aborted"));
           });
         }),
     );
-    vi.stubGlobal("fetch", fetchMock);
 
     try {
-      const dispatch = dispatchWebhookEvent(PRACTICE_ID, EVENT, { id: "appt-1" });
-      await vi.waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(1));
+      const dispatch = dispatchWebhookEvent(PRACTICE_ID, EVENT, {
+        id: "appt-1",
+      });
+      await vi.waitFor(() =>
+        expect(mocks.postWebhook).toHaveBeenCalledTimes(1),
+      );
 
       await vi.advanceTimersByTimeAsync(WEBHOOK_DELIVERY_TIMEOUT_MS);
       await dispatch;
@@ -179,39 +179,38 @@ describe("webhook dispatcher delivery", () => {
       .spyOn(console, "error")
       .mockImplementation(() => undefined);
     mocks.selectWhere.mockRejectedValueOnce(new Error("db down"));
-    const fetchMock = vi.fn();
-    vi.stubGlobal("fetch", fetchMock);
 
     try {
       await dispatchWebhookEvent(PRACTICE_ID, EVENT, { id: "appt-1" });
 
-      expect(fetchMock).not.toHaveBeenCalled();
+      expect(mocks.postWebhook).not.toHaveBeenCalled();
       expect(mocks.alertOps).toHaveBeenCalledWith(
         "Webhook dispatch query failed",
-        `Could not load webhook subscriptions for practice ${PRACTICE_ID} while dispatching '${EVENT}'.`
+        `Could not load webhook subscriptions for practice ${PRACTICE_ID} while dispatching '${EVENT}'.`,
       );
     } finally {
       consoleError.mockRestore();
     }
   });
 
-  it("does not fetch stale invalid delivery URLs", async () => {
+  it("reports failures without logging the destination or transport error", async () => {
     const consoleError = vi
       .spyOn(console, "error")
       .mockImplementation(() => undefined);
-    mocks.activeWebhooks.push(webhook({ url: "ftp://example.com/hook" }));
-    const fetchMock = vi.fn();
-    vi.stubGlobal("fetch", fetchMock);
-
+    mocks.activeWebhooks.push(
+      webhook({ url: "https://example.com/private-token" }),
+    );
+    mocks.postWebhook.mockRejectedValue(
+      new Error("sensitive transport details"),
+    );
     try {
       await dispatchWebhookEvent(PRACTICE_ID, EVENT, { id: "appt-1" });
-
-      expect(fetchMock).not.toHaveBeenCalled();
-      await vi.waitFor(() =>
-        expect(mocks.alertOps).toHaveBeenCalledWith(
-          "Webhook delivery failed",
-          expect.stringContaining(`1 of 1 '${EVENT}' webhook deliveries failed`),
-        ),
+      expect(mocks.alertOps).toHaveBeenCalledWith(
+        "Webhook delivery failed",
+        expect.stringContaining("1 of 1"),
+      );
+      expect(JSON.stringify(consoleError.mock.calls)).not.toMatch(
+        /private-token|sensitive transport/,
       );
     } finally {
       consoleError.mockRestore();

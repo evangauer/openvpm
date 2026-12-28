@@ -4,6 +4,7 @@ const mocks = vi.hoisted(() => {
   const state = {
     insertResults: [] as Array<Array<{ id: string }>>,
     deleteResults: [] as Array<Array<{ id: string }>>,
+    refusedRows: [] as Array<{ id: string }>,
   };
   const updateSet = vi.fn(() => ({ where: vi.fn(async () => undefined) }));
   const tx = {
@@ -25,6 +26,9 @@ const mocks = vi.hoisted(() => {
       return { where };
     }),
     update: vi.fn(() => ({ set: updateSet })),
+    select: vi.fn(() => ({
+      from: () => ({ where: () => ({ limit: async () => state.refusedRows }) }),
+    })),
   };
   return {
     state,
@@ -68,6 +72,7 @@ afterEach(() => {
   vi.clearAllMocks();
   mocks.state.insertResults.length = 0;
   mocks.state.deleteResults.length = 0;
+  mocks.state.refusedRows = [];
   mocks.marketingEnabled.mockResolvedValue(true);
   mocks.lockAndCheck.mockResolvedValue(true);
 });
@@ -136,5 +141,37 @@ describe("sendLeadEmail", () => {
       expect.stringContaining("provider down"),
     );
     expect(mocks.tx.delete).toHaveBeenCalledTimes(1);
+  });
+
+  it("records a refused address without an alert or a retry", async () => {
+    mocks.state.insertResults.push([{ id: "claim-1" }]);
+    const o = opts({
+      send: vi.fn(async () => ({
+        success: false,
+        error: "Invalid `to` field.",
+        recipientRefused: true,
+      })),
+    });
+    await expect(sendLeadEmail(o)).resolves.toEqual({
+      sent: false,
+      deduped: false,
+      suppressed: true,
+      refused: true,
+    });
+    expect(mocks.updateSet).toHaveBeenCalledWith({ status: "failed" });
+    expect(mocks.tx.delete).not.toHaveBeenCalled();
+    expect(mocks.alertOps).not.toHaveBeenCalled();
+  });
+
+  it("never tries a lead again once its address was refused", async () => {
+    mocks.state.refusedRows = [{ id: "claim-1" }];
+    const o = opts({ step: 2 });
+    await expect(sendLeadEmail(o)).resolves.toMatchObject({
+      sent: false,
+      refused: true,
+    });
+    expect(mocks.tx.insert).not.toHaveBeenCalled();
+    expect(o.send).not.toHaveBeenCalled();
+    expect(mocks.alertOps).not.toHaveBeenCalled();
   });
 });

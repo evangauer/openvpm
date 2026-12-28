@@ -12,6 +12,7 @@ describe("signup acquisition", () => {
     );
     expect(acquisitionFromSearchParams(params)).toEqual({
       source: "homepage_hero",
+      utmSource: "google",
       medium: "cpc",
       campaign: "vet_tools",
     });

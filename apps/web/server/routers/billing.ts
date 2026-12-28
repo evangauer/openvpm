@@ -489,9 +489,10 @@ async function throwArchivedServiceMutationMiss(
 
 async function getInvoiceForPractice(
   ctx: BillingContext,
-  invoiceId: string
+  invoiceId: string,
+  options: { lock?: boolean } = {}
 ): Promise<InvoiceForPayment> {
-  const [invoice] = await ctx.db
+  const query = ctx.db
     .select({
       id: invoices.id,
       total: invoices.total,
@@ -510,12 +511,22 @@ async function getInvoiceForPractice(
       )
     )
     .limit(1);
+  const [invoice] = options.lock ? await query.for("update") : await query;
 
   if (!invoice) {
     throw new TRPCError({ code: "NOT_FOUND", message: "Invoice not found" });
   }
 
   return invoice;
+}
+
+/**
+ * Payments, refunds, credits and voids on one invoice take turns. Call this
+ * inside the transaction, after any appointment lock and before adding up what
+ * is already paid or credited, so each one counts the changes made before it.
+ */
+function lockInvoiceForSettlement(ctx: BillingContext, invoiceId: string) {
+  return getInvoiceForPractice(ctx, invoiceId, { lock: true });
 }
 
 function assertCanRecordPayment(invoice: InvoiceForPayment) {
@@ -3299,9 +3310,7 @@ export const billingRouter = createRouter({
           txCtx,
           invoiceIdentity.appointmentId
         );
-        const invoice = invoiceIdentity.appointmentId
-          ? await getInvoiceForPractice(txCtx, input.invoiceId)
-          : invoiceIdentity;
+        const invoice = await lockInvoiceForSettlement(txCtx, input.invoiceId);
         assertCanRecordPayment(invoice);
         await assertVisitInvoiceReadyForFinancialAction(
           txCtx,
@@ -3543,9 +3552,10 @@ export const billingRouter = createRouter({
           });
         }
 
-        const invoice = invoiceIdentity.appointmentId
-          ? await getInvoiceForPractice(txCtx, payment.invoiceId)
-          : invoiceIdentity;
+        const invoice = await lockInvoiceForSettlement(
+          txCtx,
+          payment.invoiceId
+        );
         const adjustedCents = await getInvoiceAdjustmentTotalCents(
           txCtx,
           payment.invoiceId
@@ -4067,9 +4077,7 @@ export const billingRouter = createRouter({
           txCtx,
           invoiceIdentity.appointmentId
         );
-        const invoice = invoiceIdentity.appointmentId
-          ? await getInvoiceForPractice(txCtx, input.invoiceId)
-          : invoiceIdentity;
+        const invoice = await lockInvoiceForSettlement(txCtx, input.invoiceId);
         assertCanAdjustInvoice(invoice);
         await assertVisitInvoiceReadyForFinancialAction(
           txCtx,
@@ -4208,6 +4216,7 @@ export const billingRouter = createRouter({
       const voided = await ctx.db.transaction(async (tx) => {
         const txCtx: BillingContext = { db: tx, practiceId: ctx.practiceId };
         await lockAppointmentForInvoiceMutation(txCtx, invoice.appointmentId);
+        await lockInvoiceForSettlement(txCtx, input.id);
         await assertInvoiceNotCompletedCloseout(txCtx, input.id);
         const adjustedCents = await getInvoiceAdjustmentTotalCents(
           txCtx,

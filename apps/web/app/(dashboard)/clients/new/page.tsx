@@ -112,7 +112,6 @@ function NewClientForm({ firstClinicDay }: { firstClinicDay: boolean }) {
   const createClient = trpc.clients.create.useMutation({
     onSuccess: async (client) => {
       await utils.clients.list.invalidate();
-      toast.success("Client created");
       if (firstClinicDay) {
         trackFunnelEvent(FUNNEL_EVENTS.firstVisitStepCompleted, {
           step: "client",
@@ -123,6 +122,7 @@ function NewClientForm({ firstClinicDay }: { firstClinicDay: boolean }) {
         );
         return;
       }
+      toast.success("Client created");
       router.push(`/clients/${client.id}`);
     },
     onError: (err) => {

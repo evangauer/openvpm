@@ -52,7 +52,7 @@ connect by API when you are ready. See
 - [Ask the Agent about your clinic](https://docs.openvpm.com/guides/ask-the-agent)
 - [Give every client a portal](client-portal.md)
 - [See the schedule in your own calendar](https://docs.openvpm.com/guides/see-the-schedule-in-your-calendar)
-- [Review clinic pilot fit and launch limits](../clinic-pilot-readiness.md)
+- [Check what is ready for your clinic](../clinic-readiness.md)
 
 Every guide here also runs inside the app with your own data: open
 **Settings** and click **Guides**.

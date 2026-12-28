@@ -26,13 +26,18 @@ vi.mock("@/lib/rate-limit", async (importOriginal) => {
 
 const { OPTIONS, POST } = await import("./route");
 
-function request(body: unknown, origin = "https://openvpm.com") {
+function request(
+  body: unknown,
+  origin = "https://openvpm.com",
+  userAgent?: string,
+) {
   return new Request("https://app.openvpm.com/api/funnel-event", {
     method: "POST",
     headers: {
       "content-type": "application/json",
       origin,
       "x-forwarded-for": "203.0.113.10",
+      ...(userAgent ? { "user-agent": userAgent } : {}),
     },
     body: JSON.stringify(body),
   });
@@ -166,6 +171,35 @@ describe("/api/funnel-event", () => {
       {},
       expect.objectContaining({ metadata: {} }),
     );
+  });
+
+  it("answers known bots without counting them as visitors", async () => {
+    const response = await POST(
+      request(
+        validEvent,
+        undefined,
+        "Mozilla/5.0 (compatible; Googlebot/2.1; +http://www.google.com/bot.html)",
+      ),
+    );
+    expect(response.status).toBe(202);
+    expect(response.headers.get("access-control-allow-origin")).toBe(
+      "https://openvpm.com",
+    );
+    expect(mocks.rateLimit).not.toHaveBeenCalled();
+    expect(mocks.insertFunnelEvent).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/140.0.0.0 Safari/537.36",
+    "Mozilla/5.0 (Linux; Android 13; CUBOT NOTE 50) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/140.0.0.0 Mobile Safari/537.36",
+    // The demo server, reporting a visitor who opened the sample clinic.
+    "node",
+  ])("still counts %s", async (userAgent) => {
+    const response = await POST(
+      request(validEvent, "https://demo.openvpm.com", userAgent),
+    );
+    expect(response.status).toBe(202);
+    expect(mocks.insertFunnelEvent).toHaveBeenCalledTimes(1);
   });
 
   it("rejects untrusted origins before writing", async () => {

@@ -1,5 +1,6 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
+import { CLINIC_FUNNEL_DEFINITIONS } from "@/lib/admin/funnel-summary";
 
 describe("admin UI", () => {
   const source = readFileSync("app/(dashboard)/admin/page.tsx", "utf8");
@@ -52,10 +53,12 @@ describe("admin UI", () => {
     expect(source).toContain("formatPct(funnel.totals.reachedWorkspaceRate)");
     expect(source).toContain("formatPct(funnel.totals.setupCompletionRate)");
     expect(source).toContain("formatPct(funnel.totals.positivePaymentRate)");
-    expect(compactSource).toContain("Activated = added a");
-    expect(compactSource).toContain("completed clinical and billing closeout");
-    expect(compactSource).toContain("rate is measured from");
-    expect(compactSource).toContain("signed subscription Checkout");
+    expect(source).toContain("{CLINIC_FUNNEL_DEFINITIONS}");
+    expect(CLINIC_FUNNEL_DEFINITIONS).toContain("added a real client or visit");
+    expect(CLINIC_FUNNEL_DEFINITIONS).toContain("Activated = added a");
+    expect(CLINIC_FUNNEL_DEFINITIONS).toContain("clinical and billing closeout");
+    expect(CLINIC_FUNNEL_DEFINITIONS).toContain("Rates are measured from signups");
+    expect(CLINIC_FUNNEL_DEFINITIONS).toContain("signed subscription Checkout");
     expect(compactSource).toContain("Legacy business-stage rows are excluded");
     expect(source).toContain("Could not load the funnel.");
   });

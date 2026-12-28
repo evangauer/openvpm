@@ -6,6 +6,7 @@ import StarterKit from "@tiptap/starter-kit";
 import Highlight from "@tiptap/extension-highlight";
 import { Bold, Italic, Trash2 } from "lucide-react";
 import { Button } from "@/components/ui/button";
+import { soapSectionHtml } from "@/lib/records/soap-content";
 import { cn } from "@/lib/utils";
 
 interface SoapNoteEditorProps {
@@ -47,7 +48,7 @@ export function SoapNoteEditor({
       }),
       Highlight.configure({ multicolor: true }),
     ],
-    content: value || "",
+    content: soapSectionHtml(value),
     onUpdate: ({ editor }) => {
       setIsEmpty(editor.isEmpty);
       onChange(editor.isEmpty ? "" : editor.getHTML());
@@ -74,10 +75,9 @@ export function SoapNoteEditor({
 
   useEffect(() => {
     if (!editor) return;
-    const nextValue = value || "";
     const currentValue = editor.isEmpty ? "" : editor.getHTML();
-    if (currentValue === nextValue) return;
-    editor.commands.setContent(nextValue, { emitUpdate: false });
+    if (currentValue === (value || "")) return;
+    editor.commands.setContent(soapSectionHtml(value), { emitUpdate: false });
     setIsEmpty(editor.isEmpty);
   }, [editor, value]);
 

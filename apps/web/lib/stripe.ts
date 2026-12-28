@@ -9,6 +9,7 @@ import {
 } from "@/lib/stripe-config";
 import { envFlagEnabled } from "@/lib/env-bool";
 import { CLOUD_MONTHLY_PRICE_USD, CLOUD_FIRST_MONTH_USD, type BillingCadence } from "@/lib/billing/catalog";
+import { FIRST_MONTH_OFFER } from "@/lib/billing/first-month-offer";
 import { subscriptionBillingAccount, subscriptionBillingEnv, type SubscriptionBillingAccount } from "@/lib/billing/stripe-accounts";
 import {
   supportsInvoiceCardCurrency,
@@ -59,8 +60,9 @@ async function verifyOpenvpmBillingAccount(client: Stripe): Promise<void> {
     if (!portalId || !process.env.STRIPE_OPENVPM_SUBSCRIPTION_WEBHOOK_SECRET?.trim()) {
       throw new Error("OpenVPM billing requires its webhook and customer portal configuration.");
     }
-    const actual = await client.accounts.retrieve(null);
-    if (!expected || actual.id !== expected) {
+    // Unsetting the id only stops new clinics from joining this account. The
+    // clinics already on it still need Checkout and the portal.
+    if (expected && (await client.accounts.retrieve(null)).id !== expected) {
       throw new Error("OpenVPM billing key does not match its configured Stripe account.");
     }
     const portal = await client.billingPortal.configurations.retrieve(portalId);
@@ -619,6 +621,8 @@ export function buildSubscriptionCheckoutSessionParams(data: {
     practiceId: data.practiceId,
     billingCadence,
     source: data.source ?? "settings",
+    // Read back from the subscription for the renewal notices and receipt.
+    ...(coupon ? { offer: FIRST_MONTH_OFFER } : {}),
   };
   return {
     mode: "subscription",

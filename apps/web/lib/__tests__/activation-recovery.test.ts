@@ -135,6 +135,7 @@ describe("activation recovery", () => {
       setupHelpRequested: false,
       hasVerifiedAdmin: true,
       hasAnyAdmin: true,
+      activated: false,
     };
 
     const cases = [
@@ -208,6 +209,16 @@ describe("activation recovery", () => {
           billingStatus: "active",
           trialState: "no_trial" as const,
           stage: "first_positive_payment" as const,
+        },
+        "Help a paying clinic reach its first real visit",
+      ],
+      [
+        {
+          ...base,
+          billingStatus: "active",
+          trialState: "no_trial" as const,
+          stage: "first_positive_payment" as const,
+          activated: true,
         },
         "Support retention and expansion",
       ],
@@ -302,12 +313,11 @@ describe("activation recovery", () => {
     expect(source).toContain("c.deleted_at is null");
     expect(source).toContain("a.deleted_at is null");
     expect(source).toContain("p.settings -> 'demoData' -> 'clientIds'");
-    expect(source).toContain("p.settings -> 'demoData' -> 'appointmentIds'");
     expect(source).toContain(
       "not (pb.demo_client_ids @> to_jsonb(c.id::text))",
     );
     expect(source).toContain(
-      "not (pb.demo_appointment_ids @> to_jsonb(a.id::text))",
+      "activationAppointments(sql`pb.id`, sql`pb.settings`)",
     );
     expect(source).toContain("u.email_verified_at is not null");
     expect(source).toContain("order by u.practice_id, u.created_at, u.id");

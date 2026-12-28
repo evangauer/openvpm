@@ -2,6 +2,7 @@ import { sql } from "drizzle-orm";
 import type { Database } from "@openpims/db/client";
 import { withSystem } from "@/lib/tenant-db";
 import { funnelRate } from "@/lib/admin/activation-funnel";
+import { firstTouchEventNames } from "@/lib/funnel-events-server";
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 export const ABANDONMENT_GRACE_DAYS = 7;
@@ -21,11 +22,30 @@ export interface JourneyFunnelWeek {
 }
 
 export interface JourneyFunnelTotals {
+  buildLand: number;
+  buildWelcome: number;
+  buildBrand: number;
+  buildStory: number;
+  buildGate: number;
+  buildSubmitted: number;
+  buildRegistered: number;
+  registerLand: number;
+  registerSubmitted: number;
+  registerRegistered: number;
+  /** Visitors who submitted either account form and have a clinic to show for it. */
+  submittedAndRegistered: number;
+  organicEntry: number;
+  organicRegistrations: number;
+  organicActivations: number;
+  aiEntry: number;
+  aiRegistrations: number;
+  aiActivations: number;
   visitors: number;
   demos: number;
   signupProfileViewed: number;
   signupProfileCompleted: number;
   signupAccountViewed: number;
+  /** Visitors who submitted either account form, counted once. */
   signupSubmitted: number;
   registrations: number;
   activated: number;
@@ -44,8 +64,6 @@ export interface JourneyFunnelTotals {
   profileViewRate: number;
   profileCompletionRate: number;
   accountViewRate: number;
-  signupSubmitRate: number;
-  signupSuccessRate: number;
   registrationRate: number;
   activationRate: number;
   paymentMethodRate: number;
@@ -76,6 +94,23 @@ export interface JourneyFunnel {
 }
 
 interface JourneyRow {
+  buildLand: number | string;
+  buildWelcome: number | string;
+  buildBrand: number | string;
+  buildStory: number | string;
+  buildGate: number | string;
+  buildSubmitted: number | string;
+  buildRegistered: number | string;
+  registerLand: number | string;
+  registerSubmitted: number | string;
+  registerRegistered: number | string;
+  submittedAndRegistered: number | string;
+  organicEntry: number | string;
+  organicRegistrations: number | string;
+  organicActivations: number | string;
+  aiEntry: number | string;
+  aiRegistrations: number | string;
+  aiActivations: number | string;
   weekStart: string;
   visitors: number | string;
   demos: number | string;
@@ -122,10 +157,7 @@ export async function computeJourneyFunnel(
         from funnel_events fe
         where fe.deleted_at is null
           and fe.anonymous_id is not null
-          and fe.event_name in (
-            'visit', 'demo_land', 'demo_gate_viewed', 'demo_gate_submitted',
-            'signup_land'
-          )
+          and fe.event_name in (${firstTouchEventNames})
         group by fe.anonymous_id
       ), first_touch as (
         select anonymous_id, cohort_at
@@ -144,16 +176,36 @@ export async function computeJourneyFunnel(
             where fe.event_name = 'signup_account_viewed'
           ) as signup_account_viewed_at,
           min(fe.created_at) filter (
-            where fe.event_name = 'signup_submitted'
-          ) as signup_submitted_at
+            where fe.event_name in ('signup_submitted', 'build_gate_submitted')
+          ) as signup_submitted_at,
+          -- Seeing a screen proves the visitor arrived. The builder did not
+          -- always send its own arrival event.
+          bool_or(fe.event_name = 'build_scene_viewed'
+            or (fe.event_name = 'signup_land' and fe.path = '/start')) as "buildLand",
+          bool_or(fe.event_name = 'build_scene_viewed' and fe.metadata ->> 'scene' = 'welcome') as "buildWelcome",
+          bool_or(fe.event_name = 'build_scene_viewed' and fe.metadata ->> 'scene' = 'brand') as "buildBrand",
+          bool_or(fe.event_name = 'build_scene_viewed' and fe.metadata ->> 'scene' = 'story') as "buildStory",
+          bool_or(fe.event_name = 'build_scene_viewed' and fe.metadata ->> 'scene' = 'gate') as "buildGate",
+          bool_or(fe.event_name = 'build_gate_submitted' or (fe.event_name = 'signup_submitted' and fe.path = '/start')) as "buildSubmitted",
+          bool_or(fe.event_name = 'signup_profile_viewed'
+            or (fe.event_name = 'signup_land' and fe.path = '/register'
+              and fe.metadata ->> 'serverFallback' is distinct from 'true')) as "registerLand",
+          bool_or(fe.event_name = 'signup_submitted' and fe.path = '/register') as "registerSubmitted",
+          -- How the visitor arrived. The events of one page load are stored
+          -- moments apart in either order, and not all of them carry it.
+          (array_agg(lower(fe.metadata ->> 'utm_medium') order by fe.created_at) filter (
+            where fe.event_name in (${firstTouchEventNames})
+              and fe.created_at < ft.cohort_at + interval '10 seconds'
+              and fe.metadata ->> 'utm_medium' is not null
+          ))[1] as entry_medium
         from first_touch ft
         left join funnel_events fe
           on fe.anonymous_id = ft.anonymous_id
          and fe.deleted_at is null
          and fe.created_at >= ft.cohort_at
          and fe.event_name in (
-           'signup_profile_viewed', 'signup_profile_completed',
-           'signup_account_viewed', 'signup_submitted'
+           ${firstTouchEventNames}, 'signup_profile_completed',
+           'signup_account_viewed', 'signup_submitted', 'build_gate_submitted'
          )
         group by ft.anonymous_id
       ), journeys as (
@@ -165,6 +217,15 @@ export async function computeJourneyFunnel(
           signup.signup_profile_completed_at,
           signup.signup_account_viewed_at,
           signup.signup_submitted_at,
+          signup."buildLand",
+          signup."buildWelcome",
+          signup."buildBrand",
+          signup."buildStory",
+          signup."buildGate",
+          signup."buildSubmitted",
+          signup."registerLand",
+          signup."registerSubmitted",
+          signup.entry_medium,
           demo.demo_at,
           demo.demo_at is not null as tried_demo,
           registration.practice_id,
@@ -215,6 +276,7 @@ export async function computeJourneyFunnel(
             where positive_payment.practice_id = j.practice_id
               and positive_payment.milestone = 'first_positive_payment'
           ) as positive_payment_at,
+          (p.settings -> 'buildFlow' is not null) as used_builder,
           p.billing_status,
           p.trial_ends_at,
           p.stripe_subscription_id
@@ -224,6 +286,25 @@ export async function computeJourneyFunnel(
       select
         to_char(s.week_start, 'YYYY-MM-DD') as "weekStart",
         count(*)::int as "visitors",
+        count(*) filter (where s."buildLand")::int as "buildLand",
+        count(*) filter (where s."buildWelcome")::int as "buildWelcome",
+        count(*) filter (where s."buildBrand")::int as "buildBrand",
+        count(*) filter (where s."buildStory")::int as "buildStory",
+        count(*) filter (where s."buildGate")::int as "buildGate",
+        count(*) filter (where s."buildSubmitted")::int as "buildSubmitted",
+        count(*) filter (where s."registerLand")::int as "registerLand",
+        count(*) filter (where s."registerSubmitted")::int as "registerSubmitted",
+        count(*) filter (where s.practice_id is not null and s.used_builder)::int as "buildRegistered",
+        count(*) filter (where s.practice_id is not null and not s.used_builder)::int as "registerRegistered",
+        count(*) filter (
+          where s.signup_submitted_at is not null and s.practice_id is not null
+        )::int as "submittedAndRegistered",
+        count(*) filter (where s.entry_medium = 'organic')::int as "organicEntry",
+        count(*) filter (where s.entry_medium = 'organic' and s.practice_id is not null)::int as "organicRegistrations",
+        count(*) filter (where s.entry_medium = 'organic' and s.activation_at is not null)::int as "organicActivations",
+        count(*) filter (where s.entry_medium = 'ai-assistant')::int as "aiEntry",
+        count(*) filter (where s.entry_medium = 'ai-assistant' and s.practice_id is not null)::int as "aiRegistrations",
+        count(*) filter (where s.entry_medium = 'ai-assistant' and s.activation_at is not null)::int as "aiActivations",
         count(*) filter (where s.tried_demo)::int as "demos",
         count(*) filter (
           where s.signup_profile_viewed_at is not null
@@ -298,10 +379,7 @@ export async function computeJourneyFunnel(
                 p.settings -> 'acquisition' ->> 'funnelId'
               )
                 and touch.deleted_at is null
-                and touch.event_name in (
-                  'visit', 'demo_land', 'demo_gate_viewed',
-                  'demo_gate_submitted', 'signup_land'
-                )
+                and touch.event_name in (${firstTouchEventNames})
             )
         )::int as "repairableGap"
       from practices p
@@ -407,6 +485,23 @@ export async function computeJourneyFunnel(
     days,
     weeks,
     totals: {
+      buildLand: sum("buildLand"),
+      buildWelcome: sum("buildWelcome"),
+      buildBrand: sum("buildBrand"),
+      buildStory: sum("buildStory"),
+      buildGate: sum("buildGate"),
+      buildSubmitted: sum("buildSubmitted"),
+      buildRegistered: sum("buildRegistered"),
+      registerLand: sum("registerLand"),
+      registerSubmitted: sum("registerSubmitted"),
+      registerRegistered: sum("registerRegistered"),
+      submittedAndRegistered: sum("submittedAndRegistered"),
+      organicEntry: sum("organicEntry"),
+      organicRegistrations: sum("organicRegistrations"),
+      organicActivations: sum("organicActivations"),
+      aiEntry: sum("aiEntry"),
+      aiRegistrations: sum("aiRegistrations"),
+      aiActivations: sum("aiActivations"),
       visitors,
       demos,
       signupProfileViewed,
@@ -434,8 +529,6 @@ export async function computeJourneyFunnel(
         signupProfileViewed,
       ),
       accountViewRate: funnelRate(signupAccountViewed, signupProfileCompleted),
-      signupSubmitRate: funnelRate(signupSubmitted, signupAccountViewed),
-      signupSuccessRate: funnelRate(registrations, signupSubmitted),
       registrationRate: funnelRate(registrations, visitors),
       activationRate: funnelRate(activated, registrations),
       paymentMethodRate: funnelRate(paymentMethodCollected, registrations),

@@ -39,7 +39,7 @@ export function SetupRecoveryEmail({
       </Heading>
       <Paragraph>
         {practiceName} is saved exactly where you left it. OpenVPM will take you
-        straight back to the next setup step—no call or credit card required.
+        straight back to the next setup step. You don&apos;t need to book a call.
       </Paragraph>
 
       <InfoCard tone="brand">
@@ -53,7 +53,7 @@ export function SetupRecoveryEmail({
 
       <Paragraph muted>
         If you would rather have help, reply to this email. For an existing PIMS
-        export, we will arrange a private transfer review—please do not email
+        export, we will arrange a private transfer review. Please do not email
         patient files or use a public sharing link.
       </Paragraph>
     </EmailLayout>

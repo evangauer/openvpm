@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-const mocks = vi.hoisted(() => ({ db: {}, billing: vi.fn(() => true), rate: vi.fn(async () => ({ success: true })), request: vi.fn(), send: vi.fn(async () => ({ sent: true, deduped: false })), confirm: vi.fn(async () => true) }));
+const mocks = vi.hoisted(() => ({ db: {}, billing: vi.fn(() => true), rate: vi.fn(async () => ({ success: true })), request: vi.fn(), send: vi.fn(async (): Promise<{ sent: boolean; deduped: boolean; suppressed?: boolean; refused?: boolean }> => ({ sent: true, deduped: false })), confirm: vi.fn(async () => true) }));
 vi.mock("@openpims/db/client", () => ({ db: mocks.db }));
 vi.mock("@/lib/tenant-db", () => ({ withSystem: (_: unknown, fn: (tx: unknown) => unknown) => fn(mocks.db) }));
 vi.mock("@/lib/billing/plans", () => ({ billingEnforced: mocks.billing }));
@@ -43,6 +43,12 @@ it("fails closed on signing, rate limiting and delivery failure", async () => {
   mocks.rate.mockResolvedValue({ success: false }); expect((await POST(req(input))).status).toBe(429);
   mocks.rate.mockResolvedValue({ success: true }); mocks.send.mockResolvedValue({ sent: false, deduped: false });
   expect((await POST(req(input))).status).toBe(503);
+});
+it("asks for a different address when the provider refuses this one", async () => {
+  mocks.send.mockResolvedValue({ sent: false, deduped: false, suppressed: true, refused: true });
+  const response = await POST(req(input));
+  expect(response.status).toBe(400);
+  expect(await response.json()).toEqual({ error: "That address can't receive email. Check it and try again." });
 });
 it("confirms only valid signed tokens, with explicit same-origin POST, after signup is paused", async () => {
   vi.stubEnv("NEWSLETTER_SIGNUP_ENABLED", "");

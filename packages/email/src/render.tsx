@@ -18,6 +18,11 @@ import {
   type TrialWinbackEmailProps,
 } from "./templates/TrialWinbackEmail";
 import {
+  ComebackOfferEmail,
+  comebackOfferSubject,
+  type ComebackOfferEmailProps,
+} from "./templates/ComebackOfferEmail";
+import {
   AdoptionEmail,
   adoptionSubject,
   type AdoptionEmailProps,
@@ -48,6 +53,11 @@ import {
   type FirstClinicWinEmailProps,
 } from "./templates/FirstClinicWinEmail";
 import {
+  FirstMonthRenewalEmail,
+  firstMonthRenewalSubject,
+  type FirstMonthRenewalEmailProps,
+} from "./templates/FirstMonthRenewalEmail";
+import {
   CheckoutRecoveryEmail,
   checkoutRecoverySubject,
   type CheckoutRecoveryEmailProps,
@@ -57,6 +67,11 @@ import {
   demoFollowupSubject,
   type DemoFollowupEmailProps,
 } from "./templates/DemoFollowupEmail";
+import {
+  ToolUpdateEmail,
+  toolUpdateSubject,
+  type ToolUpdateEmailProps,
+} from "./templates/ToolUpdateEmail";
 
 export interface RenderedEmail {
   subject: string;
@@ -98,8 +113,17 @@ export async function renderPaymentReceiptEmail(
   p: PaymentReceiptEmailProps,
 ): Promise<RenderedEmail> {
   return {
-    subject: `Your OpenVPM receipt — ${p.amount}`,
+    subject: `Your OpenVPM receipt for ${p.amount}`,
     html: await render(<PaymentReceiptEmail {...p} />),
+  };
+}
+
+export async function renderFirstMonthRenewalEmail(
+  p: FirstMonthRenewalEmailProps,
+): Promise<RenderedEmail> {
+  return {
+    subject: firstMonthRenewalSubject(p),
+    html: await render(<FirstMonthRenewalEmail {...p} />),
   };
 }
 
@@ -157,6 +181,15 @@ export async function renderTrialWinbackEmail(
   };
 }
 
+export async function renderComebackOfferEmail(
+  p: ComebackOfferEmailProps,
+): Promise<RenderedEmail> {
+  return {
+    subject: comebackOfferSubject(),
+    html: await render(<ComebackOfferEmail {...p} />),
+  };
+}
+
 export async function renderAdoptionEmail(
   p: AdoptionEmailProps,
 ): Promise<RenderedEmail> {
@@ -186,4 +219,13 @@ export async function renderBuildFollowupEmail(
 
 export async function renderNewsletterEmail(p: NewsletterEmailProps): Promise<RenderedEmail> {
   return { subject: newsletterSubject(p.step), html: await render(<NewsletterEmail {...p} />) };
+}
+
+export async function renderToolUpdateEmail(
+  p: ToolUpdateEmailProps,
+): Promise<RenderedEmail> {
+  return {
+    subject: toolUpdateSubject(),
+    html: await render(<ToolUpdateEmail {...p} />),
+  };
 }

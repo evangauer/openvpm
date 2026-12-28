@@ -347,4 +347,44 @@ describe("sendLifecycleEmail", () => {
     expect(mocks.deleteWhere).toHaveBeenCalledTimes(1);
     expect(mocks.updateSet).not.toHaveBeenCalledWith({ status: "failed" });
   });
+
+  it("stops quietly when the provider refuses the address of an optional email", async () => {
+    mocks.insertResults.push([{ id: "comm-refused" }]);
+    const send = vi.fn(async () => ({
+      success: false,
+      error: "Invalid `to` field.",
+      recipientRefused: true,
+    }));
+
+    await expect(
+      sendLifecycleEmail({
+        ...BASE_OPTS,
+        category: "marketing",
+        send,
+        retryOnFail: true,
+      }),
+    ).resolves.toEqual({ sent: false, deduped: false, suppressed: true });
+
+    expect(mocks.updateSet).toHaveBeenCalledWith({ status: "failed" });
+    expect(mocks.deleteWhere).not.toHaveBeenCalled();
+    expect(mocks.alertOps).not.toHaveBeenCalled();
+  });
+
+  it("still alerts when a billing email's address is refused", async () => {
+    mocks.insertResults.push([{ id: "comm-billing" }]);
+    const send = vi.fn(async () => ({
+      success: false,
+      error: "Invalid `to` field.",
+      recipientRefused: true,
+    }));
+
+    await expect(sendLifecycleEmail({ ...BASE_OPTS, send })).resolves.toEqual({
+      sent: false,
+      deduped: false,
+    });
+    expect(mocks.alertOps).toHaveBeenCalledWith(
+      "Lifecycle email failed",
+      expect.stringContaining("Invalid `to` field."),
+    );
+  });
 });

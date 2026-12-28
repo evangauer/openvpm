@@ -74,12 +74,13 @@ import { useCurrencyFormatter } from "@/lib/locale/useCurrency";
 import { formatDateInputForTimeZone } from "@/lib/date-input";
 import { isSafeCheckoutRedirectUrl } from "@/lib/checkout-redirect";
 import { checkoutReturnFrom, withCheckoutReturn } from "@/lib/checkout-return";
-import { CLOUD_FIRST_MONTH_USD } from "@/lib/billing/catalog";
+import { firstCharge } from "@/lib/billing/first-charge-note";
 import { trialCalendarDaysLeft } from "@/lib/billing/trial-days";
 import { CloudBillingCadencePicker } from "@/components/billing/cloud-billing-cadence-picker";
 import { UsageCard } from "@/components/billing/usage-card";
 import {
   billingCadenceFromQuery,
+  CLOUD_FIRST_MONTH_USD,
   type BillingCadence,
 } from "@/lib/billing/catalog";
 import {
@@ -152,6 +153,7 @@ import {
   isSupportedPracticeTimezone,
 } from "@/lib/settings-policy";
 import { downloadCsv, recordsToCsv } from "@/lib/csv/serialize";
+import { CommunityInvite } from "@/components/onboarding/community-invite";
 import { UsageStatisticsSettings } from "@/components/settings/usage-statistics-settings";
 
 // ── Types ───────────────────────────────────────────────────
@@ -1124,6 +1126,9 @@ function LocationsTab() {
     phone: "",
     isPrimary: false,
   });
+  const { data: billing } = trpc.subscription.get.useQuery(undefined, {
+    enabled: showAdd,
+  });
   const [editingId, setEditingId] = useState<string | null>(null);
   const [editForm, setEditForm] = useState<LocationForm>({
     name: "",
@@ -1253,6 +1258,12 @@ function LocationsTab() {
             />
             Make this the primary location
           </label>
+          {billing?.billingEnforced && billing.hasSubscription ? (
+            <p className="mt-3 text-sm text-muted-foreground">
+              Your plan is billed per location, so a new location adds to your
+              next bill.
+            </p>
+          ) : null}
           <div className="mt-4 flex gap-2">
             <Button
               size="sm"
@@ -1626,6 +1637,18 @@ function BillingTab() {
   const firstActivation = !data.hasSubscription;
   const pendingActivation = firstActivation && !data.hasBillingAccount && !data.trialEndsAt && data.billingStatus === "none";
   const previewEnded = pendingActivation && !!data.previewEndsAt && !data.previewActive;
+  // An ended trial keeps its status until the clinic subscribes.
+  const trialEnded =
+    firstActivation && data.billingStatus === "trialing" && !data.hasFullAccess;
+  const charge = firstCharge({
+    firstMonthOffer: data.firstMonthOffer,
+    trialDaysLeft:
+      data.billingStatus === "trialing" && !trialEnded ? daysLeft : null,
+    cadence: selectedCadence,
+    locationCount: data.locationCount,
+    monthlyUsd: data.estimatedMonthlyBase,
+    annualUsd: data.estimatedAnnualBase,
+  });
   const checkoutStatus = searchParams.get("checkout");
   // Only surface the sync note when something actually needs attention.
   const showSyncNote =
@@ -1682,6 +1705,8 @@ function BillingTab() {
                 >
                   {pendingActivation
                     ? "Pending checkout"
+                    : trialEnded
+                    ? "Trial ended"
                     : data.billingStatus === "trialing"
                     ? `${daysLeft} trial day${daysLeft === 1 ? "" : "s"} left`
                     : data.billingStatus.replace("_", " ")}
@@ -1690,6 +1715,8 @@ function BillingTab() {
               <h3 className="mt-2 font-heading text-2xl font-semibold tracking-tight">
                 {pendingActivation
                   ? "Start your subscription"
+                  : trialEnded
+                  ? "Turn your clinic back on"
                   : firstActivation
                   ? "Activate your account"
                   : "Your Cloud subscription"}
@@ -1697,8 +1724,8 @@ function BillingTab() {
               <p className="mt-2 max-w-xl text-sm leading-6 text-muted-foreground">
                 {previewEnded
                   ? "Your preview has ended. Subscribe to pick up where you left off. Your setup is saved."
-                  : pendingActivation
-                  ? "Choose a plan and complete Stripe Checkout. Everything you set up stays."
+                  : data.firstMonthOffer
+                  ? `Monthly plans start at $${CLOUD_FIRST_MONTH_USD} per location for the first month, then $${data.locationUnitPriceMonthlyUsd} a month. Everything you set up is still here.`
                   : firstActivation
                   ? "Choose a billing schedule, then add your payment details in secure Stripe Checkout. Your workspace is saved."
                   : `${currentPlan?.name ?? "Cloud"} keeps your clinic workspace active with unlimited staff.`}
@@ -1737,24 +1764,15 @@ function BillingTab() {
                 onValueChange={setSelectedCadence}
                 locationCount={data.locationCount}
                 availableCadences={availableCadences}
+                firstMonthOffer={data.firstMonthOffer}
                 disabled={checkout.isPending}
               />
 
               <div className="mt-6 flex flex-col gap-4 border-t border-border pt-5 sm:flex-row sm:items-center sm:justify-between">
                 <div>
-                  <p className="text-sm font-medium">
-                    {selectedCadence === "year"
-                      ? `$${data.estimatedAnnualBase} billed once per year`
-                      : `$${data.estimatedMonthlyBase} billed monthly`}
-                  </p>
+                  <p className="text-sm font-medium">{charge.amount}</p>
                   <p className="mt-1 text-xs text-muted-foreground">
-                    {pendingActivation
-                      ? selectedCadence === "month"
-                        ? `$${(CLOUD_FIRST_MONTH_USD * Math.max(1, data.locationCount)).toFixed(2)} for your first month, then automatic monthly renewal. Taxes and usage overages are extra.`
-                        : "Billed today and annually thereafter. Taxes and usage overages are extra."
-                      : data.billingStatus === "trialing"
-                      ? `No charge today. ${daysLeft} trial day${daysLeft === 1 ? "" : "s"} remaining.`
-                      : "Stripe securely collects and stores your payment method."}
+                    {charge.note}
                   </p>
                 </div>
                 {data.previewRemaining ? <StartFreeTrial cadence={selectedCadence} disabled={!availableCadences.includes(selectedCadence)} /> : <Button
@@ -4603,6 +4621,7 @@ function DataTab() {
       </div>
 
       <UsageStatisticsSettings />
+      <CommunityInvite />
     </div>
   );
 }

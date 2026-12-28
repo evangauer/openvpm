@@ -1,3 +1,4 @@
+import { formatFunnelRate } from "../admin/funnel-summary";
 import { readFileSync } from "node:fs";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { SQL } from "drizzle-orm";
@@ -23,6 +24,7 @@ const mocks = vi.hoisted(() => {
 vi.mock("@/lib/tenant-db", () => ({ withSystem: mocks.withSystem }));
 
 const { computeJourneyFunnel } = await import("@/lib/admin/journey-funnel");
+const { FIRST_TOUCH_EVENT_NAMES } = await import("@/lib/funnel-events-server");
 
 afterEach(() => {
   vi.clearAllMocks();
@@ -36,6 +38,17 @@ describe("computeJourneyFunnel", () => {
         {
           weekStart: "2026-07-27",
           visitors: "20",
+          buildWelcome: "7",
+          buildGate: "3",
+          buildSubmitted: "2",
+          buildRegistered: "2",
+          registerRegistered: "3",
+          submittedAndRegistered: "4",
+          organicEntry: "4",
+          organicRegistrations: "1",
+          aiEntry: "2",
+          aiRegistrations: "1",
+          aiActivations: "1",
           demos: "8",
           signupProfileViewed: "6",
           signupProfileCompleted: "5",
@@ -75,6 +88,17 @@ describe("computeJourneyFunnel", () => {
     ]);
     expect(result.totals).toMatchObject({
       visitors: 20,
+      buildWelcome: 7,
+      buildGate: 3,
+      buildSubmitted: 2,
+      buildRegistered: 2,
+      registerRegistered: 3,
+      submittedAndRegistered: 4,
+      organicEntry: 4,
+      organicRegistrations: 1,
+      aiEntry: 2,
+      aiRegistrations: 1,
+      aiActivations: 1,
       demos: 8,
       signupProfileViewed: 6,
       signupProfileCompleted: 5,
@@ -97,14 +121,31 @@ describe("computeJourneyFunnel", () => {
       profileViewRate: 0.3,
       profileCompletionRate: 5 / 6,
       accountViewRate: 1,
-      signupSubmitRate: 1,
-      signupSuccessRate: 1,
       registrationRate: 0.25,
       activationRate: 0.4,
       paymentMethodRate: 0.2,
       positivePaymentRate: 1,
     });
     expect(mocks.execute).toHaveBeenCalledTimes(4);
+    // What these count is covered by funnel-reports.integration.test.ts.
+    const cohortQuery = new PgDialect().sqlToQuery(
+      mocks.execute.mock.calls[0]![0] as SQL,
+    );
+    expect(cohortQuery.params).toEqual(
+      expect.arrayContaining([...FIRST_TOUCH_EVENT_NAMES]),
+    );
+    expect(cohortQuery.sql).toContain(
+      "fe.metadata ->> 'serverFallback' is distinct from 'true'",
+    );
+    expect(cohortQuery.sql).toContain(
+      "s.practice_id is not null and s.used_builder",
+    );
+    const gapQuery = new PgDialect().sqlToQuery(
+      mocks.execute.mock.calls[1]![0] as SQL,
+    );
+    expect(gapQuery.params).toEqual(
+      expect.arrayContaining([...FIRST_TOUCH_EVENT_NAMES]),
+    );
     const errorSql = new PgDialect().sqlToQuery(
       mocks.execute.mock.calls[2]![0] as SQL,
     ).sql;
@@ -133,8 +174,6 @@ describe("computeJourneyFunnel", () => {
       profileViewRate: 0,
       profileCompletionRate: 0,
       accountViewRate: 0,
-      signupSubmitRate: 0,
-      signupSuccessRate: 0,
       registrationRate: 0,
       activationRate: 0,
       paymentMethodRate: 0,
@@ -147,7 +186,9 @@ describe("computeJourneyFunnel", () => {
 
     expect(source).toContain("export const ABANDONMENT_GRACE_DAYS = 7");
     expect(source).toContain("with first_touch_all_time as (");
-    expect(source).toMatch(/first_touch_all_time[\s\S]*'demo_gate_submitted'/);
+    expect(source).toMatch(
+      /first_touch_all_time[\s\S]*fe\.event_name in \(\$\{firstTouchEventNames\}\)/,
+    );
     expect(source).not.toContain(
       "fe.created_at >= ${windowStart}::timestamptz",
     );
@@ -189,4 +230,10 @@ describe("computeJourneyFunnel", () => {
       /select count\(\*\)::int as count\s+from funnel_events\s+where event_name = 'client_error'/,
     );
   });
+});
+
+it("distinguishes small conversion rates from zero", () => {
+  expect(formatFunnelRate(4 / 1917)).toBe("0.21%");
+  expect(formatFunnelRate(1 / 20000)).toBe("<0.01%");
+  expect(formatFunnelRate(0)).toBe("0%");
 });

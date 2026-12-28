@@ -54,8 +54,6 @@ describe("clinic jurisdiction evidence", () => {
     expect(source).toContain('country !== ""');
     expect(source).toContain('country !== "OTHER"');
     expect(source).toContain("supported design-partner rollout");
-    expect(source).toContain("https://demo.openvpm.com");
-    expect(source).toContain("https://github.com/evangauer/openvpm");
     expect(settingsSource).toContain("practice.jurisdictionConfirmed &&");
     expect(settingsSource).toContain('country: ClinicRegionCode | ""');
     expect(settingsSource).toContain(
@@ -68,8 +66,30 @@ describe("clinic jurisdiction evidence", () => {
     // same rollout disclosure as standard registration.
     const builderSource = readFileSync("components/build/build-flow.tsx", "utf8");
     expect(builderSource).toContain("CLINIC_REGION_OPTIONS.map");
-    expect(builderSource).toContain('country && country !== "US" ?');
+    expect(builderSource).toContain('country && country !== "US" && country !== "OTHER" ?');
     expect(builderSource).toContain("supported design-partner rollout");
     expect(builderSource).toContain("Explore with sample data only");
+  });
+
+  it("gives clinics in other countries a choice and a next step in both signups", () => {
+    const note = readFileSync(
+      "components/onboarding/unlisted-country-note.tsx",
+      "utf8",
+    );
+    expect(note).toContain("https://demo.openvpm.com");
+    expect(note).toContain("https://github.com/evangauer/openvpm");
+
+    for (const path of [
+      "app/(auth)/register/register-form.tsx",
+      "components/build/build-flow.tsx",
+    ]) {
+      const source = readFileSync(path, "utf8");
+      expect(source).toMatch(/<option value="OTHER"[^>]*>\s*Another country\s*<\/option>/);
+      expect(source).toMatch(/country === "OTHER" \? \(?\s*<UnlistedCountryNote/);
+      // Choosing it explains the limit; it never registers a clinic.
+      expect(source).toMatch(
+        /country === "OTHER"\)[\s\S]{0,40}Hosted workspaces are not available in your country yet\./,
+      );
+    }
   });
 });

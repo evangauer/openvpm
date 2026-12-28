@@ -39,7 +39,9 @@ Suppressed introductions are retired from the queue without deleting subscriptio
 history or re-enabling email. The sequence never restarts on a new signup request.
 The interest-specific note describes current limitations; update that copy when
 product availability changes. This cron sends only the three welcome notes;
-ongoing product announcements require a separately reviewed campaign.
+ongoing product announcements require a separately reviewed campaign. The
+[tool update](production-deployment.md#optional-hosted-growth-email) is one, for
+people who asked on the website to hear about new tools.
 
 ## Deployment and verification
 

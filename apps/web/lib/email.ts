@@ -6,26 +6,31 @@ import {
   renderSetupRecoveryEmail,
   renderTrialEndingEmail,
   renderPaymentReceiptEmail,
+  renderFirstMonthRenewalEmail,
   renderPaymentFailedEmail,
   renderFirstClinicWinEmail,
   renderCheckoutRecoveryEmail,
   renderDemoFollowupEmail,
   renderTeamInviteEmail,
   renderTrialWinbackEmail,
+  renderComebackOfferEmail,
   renderAdoptionEmail,
   renderNpsSurveyEmail,
   renderBuildFollowupEmail,
+  renderToolUpdateEmail,
   type AdoptionTip,
+  type ComebackOfferAudience,
   type TrialUsage,
 } from "@openpims/email";
+import { greetingName } from "@/lib/account-name";
 import {
   createEmailPreferenceLinks,
   emailPreferenceRecipientHash,
 } from "@/lib/email-preferences";
+import type { RenewalTerms } from "@/lib/billing/first-month-offer";
 import { billingEnforced, TRIAL_DAYS } from "@/lib/billing/plans";
 import { PREVIEW_HOURS } from "@/lib/billing/preview";
 import {
-  greetingName,
   STOP_REASON_LABELS,
   STOP_REASONS,
   type CheckoutRecoveryStep,
@@ -103,10 +108,30 @@ export interface EmailProviderEvidence {
     | "idempotency_conflict";
   /** HTTP status of a provider error answer, when there was one. */
   providerStatus?: number;
+  /** The provider will not send to this address, so a retry cannot help. */
+  recipientRefused?: true;
 }
 
 function emailSendTimeoutMessage(): string {
   return `Email send timed out after ${EMAIL_SEND_TIMEOUT_MS}ms`;
+}
+
+/**
+ * Whether the provider refused the recipient address itself, such as a
+ * made-up example.com address. Resend names the field only in the message.
+ * Match exactly that, because its answers about our own sender or domain
+ * setup use the same error name and must stay loud and retryable.
+ */
+function isRecipientRefusal(error: {
+  name?: string;
+  message?: string;
+  statusCode?: number | null;
+}): boolean {
+  return (
+    error.name === "validation_error" &&
+    (error.statusCode === 400 || error.statusCode === 422) &&
+    /^invalid `to` field\b/i.test(error.message?.trim() ?? "")
+  );
 }
 
 // ---------------------------------------------------------------------------
@@ -305,6 +330,7 @@ async function dispatchEmail(
             : noDefiniteAnswer
               ? "provider_unavailable"
               : "provider_rejected",
+        ...(isRecipientRefusal(error) ? { recipientRefused: true } : {}),
       };
     }
 
@@ -356,14 +382,23 @@ export function verificationEmailProvider(): EmailProvider {
   return billingEnforced() ? "resend" : "console";
 }
 
+export type SendOutcome = {
+  success: boolean;
+  id?: string;
+  error?: string;
+  /** Set when the provider refused the address itself. See above. */
+  recipientRefused?: true;
+};
+
 export async function sendEmail(
   options: EmailDispatchOptions,
-): Promise<{ success: boolean; id?: string; error?: string }> {
-  const { success, id, error } = await dispatchEmail(options);
+): Promise<SendOutcome> {
+  const { success, id, error, recipientRefused } = await dispatchEmail(options);
   return {
     success,
     ...(id ? { id } : {}),
     ...(error ? { error } : {}),
+    ...(recipientRefused ? { recipientRefused } : {}),
   };
 }
 
@@ -882,7 +917,7 @@ export async function sendCheckoutRecoveryEmail(data: {
     brand,
     step: data.step,
     practiceName: data.practiceName,
-    greetingName: greetingName(data.adminName),
+    greetingName: greetingName(data.adminName, data.to),
     senderName: sender.name,
     trialDays: TRIAL_DAYS,
     resumeUrl: data.previewActive
@@ -919,7 +954,7 @@ export async function sendDemoFollowupEmail(data: {
   topTool: string | null;
   anonymousId: string | null;
   idempotencyKey: string;
-}): Promise<{ success: boolean; id?: string; error?: string }> {
+}): Promise<SendOutcome> {
   const brand = openvpmBrand();
   const recipientHash = emailPreferenceRecipientHash(data.to);
   const preferenceLinks = recipientHash
@@ -1072,6 +1107,8 @@ export async function sendPaymentReceiptEmail(data: {
   amount: string;
   periodLabel: string;
   invoiceUrl?: string;
+  /** The first charge at the regular price, on a first-month receipt. */
+  nextCharge?: RenewalTerms;
   idempotencyKey?: string;
 }): Promise<{ success: boolean; id?: string; error?: string }> {
   const brand = openvpmBrand();
@@ -1081,6 +1118,35 @@ export async function sendPaymentReceiptEmail(data: {
     amount: data.amount,
     periodLabel: data.periodLabel,
     invoiceUrl: data.invoiceUrl,
+    billingUrl: `${brand.appUrl}/settings?tab=billing`,
+    nextCharge: data.nextCharge,
+  });
+  return sendEmail({
+    to: data.to,
+    subject,
+    html,
+    replyTo: brand.supportEmail,
+    idempotencyKey: data.idempotencyKey,
+  });
+}
+
+/** Billing notice sent before a low first month renews at the regular price. */
+export async function sendFirstMonthRenewalEmail(data: {
+  to: string;
+  practiceName: string;
+  renewal: RenewalTerms;
+  finalReminder?: boolean;
+  idempotencyKey: string;
+}): Promise<{ success: boolean; id?: string; error?: string }> {
+  const brand = openvpmBrand();
+  const { subject, html } = await renderFirstMonthRenewalEmail({
+    brand,
+    practiceName: data.practiceName,
+    amount: data.renewal.amount,
+    renewalDate: data.renewal.date,
+    breakdown: data.renewal.breakdown,
+    billingUrl: `${brand.appUrl}/settings?tab=billing`,
+    finalReminder: data.finalReminder,
   });
   return sendEmail({
     to: data.to,
@@ -1119,15 +1185,23 @@ export async function sendPaymentFailedEmail(data: {
 }
 
 // ---------------------------------------------------------------------------
-// Customer lifecycle: team invite, trial win-back, adoption, NPS
+// Customer lifecycle: team invite, trial win-back, come-back offer, adoption, NPS
 // ---------------------------------------------------------------------------
 
-type SendOutcome = { success: boolean; id?: string; error?: string };
+/**
+ * A retried email has to be identical, or the provider refuses it as a changed
+ * message and a second copy can go out a day later. These links never expire,
+ * so they can all carry one date.
+ */
+const PREFERENCE_LINK_DATE = new Date("2026-01-01T00:00:00Z");
 
 function recipientPreferenceLinks(to: string) {
   const recipientHash = emailPreferenceRecipientHash(to);
   return recipientHash
-    ? createEmailPreferenceLinks({ kind: "recipient", id: recipientHash })
+    ? createEmailPreferenceLinks(
+        { kind: "recipient", id: recipientHash },
+        { now: PREFERENCE_LINK_DATE },
+      )
     : null;
 }
 
@@ -1171,7 +1245,7 @@ export async function sendTeamInviteNudgeEmail(data: {
   const rendered = await renderTeamInviteEmail({
     brand,
     practiceName: data.practiceName,
-    greetingName: greetingName(data.adminName),
+    greetingName: greetingName(data.adminName, data.to),
     senderName: sender.name,
     appointments: data.appointments,
     inviteUrl: `${brand.appUrl}/settings?tab=staff`,
@@ -1211,11 +1285,38 @@ export async function sendTrialWinbackEmail(data: {
     brand,
     step: data.step,
     practiceName: data.practiceName,
-    greetingName: greetingName(data.adminName),
+    greetingName: greetingName(data.adminName, data.to),
     senderName: sender.name,
     usageSummary: data.usageSummary,
     reactivateUrl: `${brand.appUrl}/settings?tab=billing`,
     reasonLinks,
+    unsubscribeUrl: preferenceLinks.preferencesUrl,
+  });
+  return sendGrowthNote(data, rendered, preferenceLinks, sender);
+}
+
+export async function sendComebackOfferEmail(data: {
+  to: string;
+  practiceName: string;
+  adminName: string | null;
+  audience: ComebackOfferAudience;
+  when: string;
+  newSinceThen: boolean;
+  idempotencyKey: string;
+}): Promise<SendOutcome> {
+  const brand = openvpmBrand();
+  const preferenceLinks = recipientPreferenceLinks(data.to);
+  if (!preferenceLinks) return PREFERENCES_UNAVAILABLE;
+  const sender = growthSender(brand.supportEmail);
+  const rendered = await renderComebackOfferEmail({
+    brand,
+    audience: data.audience,
+    practiceName: data.practiceName,
+    greetingName: greetingName(data.adminName, data.to),
+    senderName: sender.name,
+    when: data.when,
+    newSinceThen: data.newSinceThen,
+    billingUrl: `${brand.appUrl}/settings?tab=billing`,
     unsubscribeUrl: preferenceLinks.preferencesUrl,
   });
   return sendGrowthNote(data, rendered, preferenceLinks, sender);
@@ -1262,7 +1363,7 @@ export async function sendAdoptionEmail(data: {
   const rendered = await renderAdoptionEmail({
     brand,
     practiceName: data.practiceName,
-    greetingName: greetingName(data.adminName),
+    greetingName: greetingName(data.adminName, data.to),
     senderName: sender.name,
     tips: data.gaps.map((gap) => {
       const { path, ...tip } = ADOPTION_TIPS[gap];
@@ -1299,7 +1400,7 @@ export async function sendNpsSurveyEmail(data: {
   const rendered = await renderNpsSurveyEmail({
     brand,
     practiceName: data.practiceName,
-    greetingName: greetingName(data.adminName),
+    greetingName: greetingName(data.adminName, data.to),
     senderName: sender.name,
     scoreUrls,
     unsubscribeUrl: preferenceLinks.preferencesUrl,
@@ -1376,6 +1477,23 @@ export async function sendNewsletterEmail(data: {
   const sender = growthSender(brand.supportEmail);
   const rendered = await renderNewsletterEmail({ brand, step: data.step, interest: data.interest,
     senderName: sender.name, actionUrl: url.toString(), unsubscribeUrl: preferenceLinks.preferencesUrl });
+  return sendGrowthNote(data, rendered, preferenceLinks, sender);
+}
+
+/** News of a new tool, to someone who asked on the website to hear about them. */
+export async function sendToolUpdateEmail(data: {
+  to: string;
+  idempotencyKey: string;
+}): Promise<SendOutcome> {
+  const brand = openvpmBrand();
+  const preferenceLinks = recipientPreferenceLinks(data.to);
+  if (!preferenceLinks) return PREFERENCES_UNAVAILABLE;
+  const sender = growthSender(brand.supportEmail);
+  const rendered = await renderToolUpdateEmail({
+    brand,
+    senderName: sender.name,
+    unsubscribeUrl: preferenceLinks.preferencesUrl,
+  });
   return sendGrowthNote(data, rendered, preferenceLinks, sender);
 }
 

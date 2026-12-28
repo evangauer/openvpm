@@ -7,6 +7,8 @@ export const SETUP_RECOVERY_FIRST_STALL_HOURS = 24;
 export const SETUP_RECOVERY_SECOND_STALL_HOURS = 72;
 export const SETUP_RECOVERY_COOLDOWN_HOURS = 72;
 export const SETUP_RECOVERY_MINIMUM_TRIAL_HOURS = 48;
+/** Paid clinics start without a trial, so their reminders stop after a month. */
+export const SETUP_RECOVERY_PAID_DAYS = 30;
 export const SETUP_RECOVERY_MAX_EMAILS = 2;
 
 export type SetupRecoveryStage = "start" | "basics" | "data" | "first_day";
@@ -122,6 +124,7 @@ export function setupRecoveryCopy(
 export function setupRecoveryAttempt(input: {
   now: Date;
   billingStatus: string;
+  createdAt: Date | string;
   trialEndsAt: Date | string | null;
   previewEndsAt: Date | string | null;
   stripeSubscriptionId: string | null;
@@ -140,7 +143,13 @@ export function setupRecoveryAttempt(input: {
     input.trialEndsAt !== null &&
     new Date(input.trialEndsAt).getTime() >
       input.now.getTime() + SETUP_RECOVERY_MINIMUM_TRIAL_HOURS * HOUR_MS;
-  if (!trialEligible && !hasPreviewAccess(input, input.now)) return null;
+  const newlyPaid =
+    input.billingStatus === "active" &&
+    new Date(input.createdAt).getTime() >
+      input.now.getTime() - SETUP_RECOVERY_PAID_DAYS * 24 * HOUR_MS;
+  if (!trialEligible && !newlyPaid && !hasPreviewAccess(input, input.now)) {
+    return null;
+  }
 
   const count = Math.max(0, Math.floor(input.existingEmailCount));
   if (count >= SETUP_RECOVERY_MAX_EMAILS || (count > 0 && !input.recipientVerified)) {

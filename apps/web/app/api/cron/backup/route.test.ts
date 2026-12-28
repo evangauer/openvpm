@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 type PracticeExportFixture = {
@@ -20,18 +21,28 @@ const mocks = vi.hoisted(() => {
         `backups/${practiceId}/${dateYmd}.json`,
     ),
     cronAuthError: vi.fn((): Response | null => null),
-    exportPracticeData: vi.fn(
+    checksumSha256Hex: vi.fn((_body: Uint8Array) => "a".repeat(64)),
+    readPracticeExport: vi.fn(
       async (
         _tx: unknown,
         practiceId: string,
         exportedAt: string,
-      ): Promise<PracticeExportFixture> => ({
-        formatVersion: 6,
-        practiceId,
-        exportedAt,
-        counts: {},
-        clients: [],
+      ): Promise<{ data: PracticeExportFixture; restoreErrors: string[] }> => ({
+        data: {
+          formatVersion: 6,
+          practiceId,
+          exportedAt,
+          counts: {},
+          clients: [],
+        },
+        restoreErrors: [],
       }),
+    ),
+    recordLegacySignedConsents: vi.fn(
+      async (): Promise<{
+        recorded: number;
+        stopped: Array<{ practiceId: string; reason: string }>;
+      }> => ({ recorded: 0, stopped: [] }),
     ),
     reportCronHeartbeat: vi.fn(async () => undefined),
     uploadManagedFile: vi.fn(
@@ -108,7 +119,11 @@ vi.mock("@/lib/alerts", () => ({
 
 vi.mock("@/lib/backup/export", () => ({
   backupKey: mocks.backupKey,
-  exportPracticeData: mocks.exportPracticeData,
+  readPracticeExport: mocks.readPracticeExport,
+}));
+
+vi.mock("@/lib/backup/legacy-signed-consents", () => ({
+  recordLegacySignedConsents: mocks.recordLegacySignedConsents,
 }));
 
 vi.mock("@/lib/cron-auth", () => ({
@@ -137,7 +152,7 @@ vi.mock("@/lib/s3", () => ({
 }));
 
 vi.mock("@/lib/file-replication", () => ({
-  checksumSha256Hex: vi.fn(() => "a".repeat(64)),
+  checksumSha256Hex: mocks.checksumSha256Hex,
 }));
 
 vi.mock("@/lib/backup/policy", () => ({
@@ -151,6 +166,33 @@ vi.mock("@/lib/tenant-db", () => ({
 
 const { GET } = await import("./route");
 
+/** The bytes last uploaded to `key`, so each read-back returns its own object. */
+function uploadedTo(
+  upload: { mock: { calls: [string, Buffer, ...unknown[]][] } },
+  key: string,
+) {
+  const call = upload.mock.calls.filter(([saved]) => saved === key).at(-1);
+  return new Uint8Array(call?.[1] ?? Buffer.alloc(0));
+}
+
+function givePractices(ids: string[]) {
+  mocks.withSystem.mockImplementationOnce(
+    async (_db: unknown, fn: (tx: unknown) => unknown) =>
+      fn({
+        select: vi.fn(() => ({
+          from: vi.fn(() => ({
+            where: vi.fn(async () =>
+              ids.map((id) => ({ id, timezone: "America/New_York" })),
+            ),
+          })),
+        })),
+      }),
+  );
+}
+
+const runBackup = () =>
+  GET(new Request("https://openvpm.test/api/cron/backup"));
+
 beforeEach(() => {
   vi.useFakeTimers();
   vi.setSystemTime(new Date("2026-06-28T14:05:06.789Z"));
@@ -161,11 +203,9 @@ beforeEach(() => {
   });
   mocks.replicaStorageRolloutEnabled.mockReturnValue(false);
   mocks.replicaStorageIncludesPractice.mockReturnValue(true);
-  mocks.readPrimaryObject.mockImplementation(async () => ({
+  mocks.readPrimaryObject.mockImplementation(async (key: string) => ({
     status: "available" as const,
-    body: new Uint8Array(
-      mocks.uploadManagedFile.mock.calls.at(-1)?.[1] ?? Buffer.alloc(0),
-    ),
+    body: uploadedTo(mocks.uploadManagedFile, key),
     versionId: "primary-version",
   }));
   mocks.readReplicaObject.mockResolvedValue({ status: "failed" });
@@ -173,7 +213,8 @@ beforeEach(() => {
 
 afterEach(() => {
   vi.useRealTimers();
-  vi.clearAllMocks();
+  // Back to the default behavior above, not just cleared calls.
+  vi.resetAllMocks();
 });
 
 describe("backup cron", () => {
@@ -212,17 +253,20 @@ describe("backup cron", () => {
       maxExportBytes: expect.any(Number),
       replicaOk: 0,
       replicaFailed: 0,
+      needsRepair: 0,
+      legacyFormsRecorded: 0,
+      notReached: 0,
     });
 
     expect(mocks.withSystem).toHaveBeenCalledTimes(1);
     expect(mocks.withTenantReadOnlySnapshot).toHaveBeenCalledTimes(2);
-    expect(mocks.exportPracticeData).toHaveBeenNthCalledWith(
+    expect(mocks.readPracticeExport).toHaveBeenNthCalledWith(
       1,
       { tenantPracticeId: "practice-1" },
       "practice-1",
       "2026-06-28T14:05:06.789Z",
     );
-    expect(mocks.exportPracticeData).toHaveBeenNthCalledWith(
+    expect(mocks.readPracticeExport).toHaveBeenNthCalledWith(
       2,
       { tenantPracticeId: "practice-2" },
       "practice-2",
@@ -252,7 +296,7 @@ describe("backup cron", () => {
       job: "backup",
       status: "ok",
       detail:
-        "2 primary backups succeeded, 0 independent copies verified, 0 failed",
+        "2 primary backups succeeded, 0 independent copies verified, 0 failed, 0 need repair, 0 not reached",
       metrics: {
         practices: 2,
         ok: 2,
@@ -264,6 +308,9 @@ describe("backup cron", () => {
         backupMaxBytes: 1_024,
         replicaOk: 0,
         replicaFailed: 0,
+        needsRepair: 0,
+        legacyFormsRecorded: 0,
+        notReached: 0,
       },
     });
   });
@@ -293,7 +340,7 @@ describe("backup cron", () => {
       practices: 2,
       failed: 0,
     });
-    expect(mocks.exportPracticeData).toHaveBeenNthCalledWith(
+    expect(mocks.readPracticeExport).toHaveBeenNthCalledWith(
       1,
       { tenantPracticeId: "practice-la" },
       "practice-la",
@@ -332,11 +379,9 @@ describe("backup cron", () => {
       ready: true,
       detail: "Replica storage envs present",
     });
-    mocks.readReplicaObject.mockImplementation(async () => ({
+    mocks.readReplicaObject.mockImplementation(async (key: string) => ({
       status: "available" as const,
-      body: new Uint8Array(
-        mocks.uploadReplicaFile.mock.calls.at(-1)?.[1] ?? Buffer.alloc(0),
-      ),
+      body: uploadedTo(mocks.uploadReplicaFile, key),
       versionId: "replica-version",
     }));
 
@@ -362,8 +407,7 @@ describe("backup cron", () => {
       `database-backups/v2/practice-1/2026-06-28/${"a".repeat(64)}.json`,
       { maxBytes: expect.any(Number), versionId: "replica-version" },
     );
-    expect(mocks.uploadReplicaFile).toHaveBeenNthCalledWith(
-      2,
+    expect(mocks.uploadReplicaFile).toHaveBeenCalledWith(
       `database-backup-catalog/v2/practice-1/2026-06-28/${"a".repeat(64)}.json`,
       expect.any(Buffer),
       "application/json",
@@ -388,11 +432,9 @@ describe("backup cron", () => {
     mocks.uploadReplicaFile.mockRejectedValueOnce(
       new Error("replica PUT timed out"),
     );
-    mocks.readReplicaObject.mockImplementation(async () => ({
+    mocks.readReplicaObject.mockImplementation(async (key: string) => ({
       status: "available" as const,
-      body: new Uint8Array(
-        mocks.uploadReplicaFile.mock.calls.at(-1)?.[1] ?? Buffer.alloc(0),
-      ),
+      body: uploadedTo(mocks.uploadReplicaFile, key),
       versionId: "replica-version",
     }));
 
@@ -419,18 +461,19 @@ describe("backup cron", () => {
       ready: true,
       detail: "Replica storage envs present",
     });
-    mocks.uploadReplicaFile
-      .mockResolvedValueOnce({
+    mocks.uploadReplicaFile.mockImplementation(async (key: string) => {
+      if (key.startsWith("database-backup-catalog/v2/practice-1/")) {
+        throw new Error("catalog PUT timed out");
+      }
+      return {
         url: "s3://replica/object",
         etag: "replica-etag",
         versionId: "replica-version",
-      })
-      .mockRejectedValueOnce(new Error("catalog PUT timed out"));
-    mocks.readReplicaObject.mockImplementation(async () => ({
+      };
+    });
+    mocks.readReplicaObject.mockImplementation(async (key: string) => ({
       status: "available" as const,
-      body: new Uint8Array(
-        mocks.uploadReplicaFile.mock.calls.at(-1)?.[1] ?? Buffer.alloc(0),
-      ),
+      body: uploadedTo(mocks.uploadReplicaFile, key),
       versionId: "replica-version",
     }));
 
@@ -443,9 +486,8 @@ describe("backup cron", () => {
       replicaOk: 2,
       replicaFailed: 0,
     });
-    expect(mocks.readReplicaObject).toHaveBeenNthCalledWith(
-      2,
-      expect.stringMatching(/^database-backup-catalog\/v2\//),
+    expect(mocks.readReplicaObject).toHaveBeenCalledWith(
+      expect.stringMatching(/^database-backup-catalog\/v2\/practice-1\//),
       { maxBytes: expect.any(Number) },
     );
   });
@@ -462,11 +504,9 @@ describe("backup cron", () => {
       etag: "replica-etag",
       versionId: "null",
     });
-    mocks.readReplicaObject.mockImplementation(async () => ({
+    mocks.readReplicaObject.mockImplementation(async (key: string) => ({
       status: "available" as const,
-      body: new Uint8Array(
-        mocks.uploadReplicaFile.mock.calls.at(-1)?.[1] ?? Buffer.alloc(0),
-      ),
+      body: uploadedTo(mocks.uploadReplicaFile, key),
       versionId: "null",
     }));
 
@@ -482,13 +522,16 @@ describe("backup cron", () => {
   });
 
   it("fails before upload when an export cannot be restored within the supported size cap", async () => {
-    mocks.exportPracticeData.mockResolvedValueOnce({
-      formatVersion: 6,
-      practiceId: "practice-1",
-      exportedAt: "2026-06-28T14:05:06.789Z",
-      counts: {},
-      clients: [],
-      oversized: "x".repeat(1_100),
+    mocks.readPracticeExport.mockResolvedValueOnce({
+      data: {
+        formatVersion: 6,
+        practiceId: "practice-1",
+        exportedAt: "2026-06-28T14:05:06.789Z",
+        counts: {},
+        clients: [],
+        oversized: "x".repeat(1_100),
+      },
+      restoreErrors: [],
     });
 
     const response = await GET(
@@ -527,13 +570,16 @@ describe("backup cron", () => {
   });
 
   it("reports exports approaching the restore cap separately from failures", async () => {
-    mocks.exportPracticeData.mockResolvedValueOnce({
-      formatVersion: 6,
-      practiceId: "practice-1",
-      exportedAt: "2026-06-28T14:05:06.789Z",
-      counts: {},
-      clients: [],
-      capacityProbe: "x".repeat(700),
+    mocks.readPracticeExport.mockResolvedValueOnce({
+      data: {
+        formatVersion: 6,
+        practiceId: "practice-1",
+        exportedAt: "2026-06-28T14:05:06.789Z",
+        counts: {},
+        clients: [],
+        capacityProbe: "x".repeat(700),
+      },
+      restoreErrors: [],
     });
 
     const response = await GET(
@@ -624,11 +670,9 @@ describe("backup cron", () => {
       })
       .mockRejectedValueOnce(new Error("object storage unavailable"));
     mocks.readPrimaryObject
-      .mockImplementationOnce(async () => ({
+      .mockImplementationOnce(async (key: string) => ({
         status: "available" as const,
-        body: new Uint8Array(
-          mocks.uploadManagedFile.mock.calls.at(-1)?.[1] ?? Buffer.alloc(0),
-        ),
+        body: uploadedTo(mocks.uploadManagedFile, key),
         versionId: "primary-version",
       }))
       .mockResolvedValueOnce({ status: "failed" });
@@ -648,6 +692,9 @@ describe("backup cron", () => {
       maxExportBytes: expect.any(Number),
       replicaOk: 0,
       replicaFailed: 0,
+      needsRepair: 0,
+      legacyFormsRecorded: 0,
+      notReached: 0,
     });
 
     expect(mocks.alertOps).toHaveBeenCalledWith(
@@ -656,13 +703,13 @@ describe("backup cron", () => {
     );
     expect(mocks.alertOps).toHaveBeenCalledWith(
       "Scheduled backup had failures",
-      "1 primary and 0 independent backup copies failed for UTC run 2026-06-28.",
+      "1 primary and 0 independent backup copies failed, 0 saved copies need repair and 0 practices were not reached for UTC run 2026-06-28.",
     );
     expect(mocks.reportCronHeartbeat).toHaveBeenCalledWith({
       job: "backup",
       status: "degraded",
       detail:
-        "1 primary backups succeeded, 0 independent copies verified, 1 failed",
+        "1 primary backups succeeded, 0 independent copies verified, 1 failed, 0 need repair, 0 not reached",
       metrics: {
         practices: 2,
         ok: 1,
@@ -674,8 +721,204 @@ describe("backup cron", () => {
         backupMaxBytes: 1_024,
         replicaOk: 0,
         replicaFailed: 0,
+        needsRepair: 0,
+        legacyFormsRecorded: 0,
+        notReached: 0,
       },
     });
+  });
+
+  it("saves a practice's data even when a restore would refuse it, and says so", async () => {
+    mocks.readPracticeExport.mockImplementationOnce(
+      async (_tx, practiceId, exportedAt) => ({
+        data: {
+          formatVersion: 6,
+          practiceId,
+          exportedAt,
+          counts: { clients: 1 },
+          clients: [{ id: "client-1" }],
+        },
+        restoreErrors: ["consentForms[form-1] has no stored PDF"],
+      }),
+    );
+
+    const response = await runBackup();
+
+    await expect(response.json()).resolves.toMatchObject({
+      practices: 2,
+      ok: 2,
+      failed: 0,
+      needsRepair: 1,
+      notReached: 0,
+    });
+    const saved = uploadedTo(
+      mocks.uploadManagedFile,
+      "backups/practice-1/2026-06-28.json",
+    );
+    expect(JSON.parse(Buffer.from(saved).toString("utf8"))).toMatchObject({
+      practiceId: "practice-1",
+      clients: [{ id: "client-1" }],
+    });
+    expect(mocks.alertOps).toHaveBeenCalledWith(
+      "Practice backup needs repair",
+      "practice practice-1: saved, but a restore would refuse it: consentForms[form-1] has no stored PDF",
+    );
+    expect(mocks.reportCronHeartbeat).toHaveBeenCalledWith(
+      expect.objectContaining({ job: "backup", status: "degraded" }),
+    );
+  });
+
+  it("completes old signed forms before it exports any practice", async () => {
+    mocks.recordLegacySignedConsents.mockImplementationOnce(async () => {
+      expect(mocks.withTenantReadOnlySnapshot).not.toHaveBeenCalled();
+      return { recorded: 3, stopped: [] };
+    });
+
+    const response = await runBackup();
+
+    await expect(response.json()).resolves.toMatchObject({
+      ok: 2,
+      needsRepair: 0,
+      legacyFormsRecorded: 3,
+    });
+    expect(mocks.reportCronHeartbeat).toHaveBeenCalledWith(
+      expect.objectContaining({
+        status: "ok",
+        metrics: expect.objectContaining({ legacyFormsRecorded: 3 }),
+      }),
+    );
+  });
+
+  it("says why an old signed form could not be completed, for its own practice only", async () => {
+    mocks.recordLegacySignedConsents.mockResolvedValueOnce({
+      recorded: 0,
+      stopped: [
+        { practiceId: "practice-1", reason: "the PDF is not in storage" },
+        { practiceId: "practice-9", reason: "another practice's reason" },
+      ],
+    });
+    mocks.readPracticeExport.mockImplementationOnce(
+      async (_tx, practiceId, exportedAt) => ({
+        data: {
+          formatVersion: 6,
+          practiceId,
+          exportedAt,
+          counts: {},
+          clients: [],
+        },
+        restoreErrors: ["signedConsentEvidence[form-1] has no manifest"],
+      }),
+    );
+
+    await runBackup();
+
+    expect(mocks.alertOps).toHaveBeenCalledWith(
+      "Practice backup needs repair",
+      "practice practice-1: saved, but a restore would refuse it: signedConsentEvidence[form-1] has no manifest; automatic repair stopped: the PDF is not in storage",
+    );
+  });
+
+  it("still backs up every practice when the old form check fails", async () => {
+    mocks.recordLegacySignedConsents.mockRejectedValueOnce(
+      new Error("Failed query: select ... params: secret", {
+        cause: new Error("the function does not exist"),
+      }),
+    );
+
+    const response = await runBackup();
+
+    await expect(response.json()).resolves.toMatchObject({
+      ok: 2,
+      failed: 0,
+      legacyFormsRecorded: 0,
+    });
+    expect(mocks.alertOps).toHaveBeenCalledWith(
+      "Old signed form repair failed",
+      "the function does not exist",
+    );
+  });
+
+  it("backs up several practices at once, and never more than the limit", async () => {
+    const ids = Array.from({ length: 10 }, (_, index) => `practice-${index}`);
+    givePractices(ids);
+    let running = 0;
+    let most = 0;
+    mocks.withTenantReadOnlySnapshot.mockImplementation(
+      async (_db, practiceId, fn) => {
+        running++;
+        most = Math.max(most, running);
+        for (let turn = 0; turn < 5; turn++) await Promise.resolve();
+        const result = await fn({ tenantPracticeId: practiceId });
+        running--;
+        return result;
+      },
+    );
+
+    const response = await runBackup();
+
+    await expect(response.json()).resolves.toMatchObject({
+      practices: 10,
+      ok: 10,
+      failed: 0,
+    });
+    expect(most).toBe(4);
+    expect(mocks.uploadManagedFile.mock.calls.map(([key]) => key).sort()).toEqual(
+      ids.map((id) => `backups/${id}/2026-06-28.json`),
+    );
+  });
+
+  it("stops in time to report the practices it could not reach", async () => {
+    givePractices(Array.from({ length: 6 }, (_, index) => `practice-${index}`));
+    // Four start together. By the time they finish, too little time is left.
+    mocks.uploadManagedFile.mockImplementation(async () => {
+      vi.setSystemTime(new Date("2026-06-28T14:08:30.000Z"));
+      return {
+        url: "s3://openpims/object",
+        etag: "primary-etag",
+        versionId: "primary-version",
+      };
+    });
+
+    const response = await runBackup();
+
+    await expect(response.json()).resolves.toMatchObject({
+      practices: 6,
+      ok: 4,
+      failed: 0,
+      notReached: 2,
+    });
+    expect(mocks.alertOps).toHaveBeenCalledWith(
+      "Scheduled backup had failures",
+      "0 primary and 0 independent backup copies failed, 0 saved copies need repair and 2 practices were not reached for UTC run 2026-06-28.",
+    );
+    expect(mocks.reportCronHeartbeat).toHaveBeenCalledWith(
+      expect.objectContaining({
+        status: "degraded",
+        metrics: expect.objectContaining({ ok: 4, notReached: 2 }),
+      }),
+    );
+  });
+
+  it("changes the order every night, so a short run skips different practices", async () => {
+    mocks.checksumSha256Hex.mockImplementation((body) =>
+      createHash("sha256").update(body).digest("hex"),
+    );
+    const ids = Array.from({ length: 12 }, (_, index) => `practice-${index}`);
+    const orderOn = async (date: string) => {
+      vi.setSystemTime(new Date(`${date}T03:00:00.000Z`));
+      mocks.withTenantReadOnlySnapshot.mockClear();
+      givePractices(ids);
+      await runBackup();
+      return mocks.withTenantReadOnlySnapshot.mock.calls.map(([, id]) => id);
+    };
+
+    const first = await orderOn("2026-06-28");
+    const second = await orderOn("2026-06-29");
+
+    expect([...first].sort()).toEqual([...ids].sort());
+    expect([...second].sort()).toEqual([...ids].sort());
+    expect(second).not.toEqual(first);
+    expect(second.slice(-4).sort()).not.toEqual(first.slice(-4).sort());
   });
 
   it("reports failed heartbeat when the practice sweep crashes", async () => {

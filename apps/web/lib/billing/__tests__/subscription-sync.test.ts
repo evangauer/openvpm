@@ -208,6 +208,49 @@ describe("billing sync practice scoping", () => {
     );
   });
 
+  it("adds a location without a prorated charge only during the discounted first month", async () => {
+    vi.stubEnv("HOSTED_BILLING_ENABLED", "true");
+    vi.stubEnv("STRIPE_PRICE_CLOUD_LOCATION", "price_monthly");
+    const started = Date.parse("2026-12-21T15:00:00Z") / 1000;
+    const renews = Date.parse("2027-01-21T15:00:00Z") / 1000;
+    const subscription = (periodStart: number, metadata: Record<string, string>) => ({
+      status: "active",
+      metadata,
+      start_date: started,
+      cancel_at: null,
+      cancel_at_period_end: false,
+      billing_mode: { type: "flexible" },
+      items: {
+        data: [
+          {
+            id: "si_location",
+            quantity: 1,
+            current_period_start: periodStart,
+            current_period_end: periodStart + 31 * 24 * 60 * 60,
+            price: { id: "price_monthly", unit_amount: 9900, currency: "usd" },
+          },
+        ],
+      },
+    });
+    const sync = async (stripeSubscription: unknown) => {
+      mocks.update.mockClear();
+      mocks.retrieve.mockResolvedValue(stripeSubscription);
+      const { db } = syncDb({ stripeSubscriptionId: "sub_monthly", recoveryHold: false });
+      await syncPracticeSubscriptionQuantities({ db, practiceId: "practice-monthly" });
+      return mocks.update.mock.calls;
+    };
+
+    await expect(sync(subscription(started, { offer: "first_month" }))).resolves.toEqual([
+      ["si_location", { quantity: 2, proration_behavior: "none" }],
+    ]);
+    for (const regular of [
+      subscription(renews, { offer: "first_month" }),
+      subscription(started, {}),
+    ]) {
+      await expect(sync(regular)).resolves.toEqual([["si_location", { quantity: 2 }]]);
+    }
+  });
+
   it("retires the earlier tiered prices once the new ones are attached", async () => {
     stubOverageEnv();
     mocks.retrieve.mockResolvedValue({

@@ -10,6 +10,11 @@ drill pass.
 ## What gets backed up
 
 - **When:** daily at 3:00 AM UTC (`/api/cron/backup`, see `apps/web/vercel.json`).
+- **Pace:** four practices are backed up at a time, in an order that changes
+  every night. The run stops starting new practices after 200 seconds so it
+  can always report. Practices it did not get to are counted as `notReached`,
+  raise an ops alert, and mark the run `degraded`. Investigate the first time
+  this happens: those practices have no new backup until the next night.
 - **Database snapshot:** each practice export runs in its own read-only
   `REPEATABLE READ` transaction so every section and canonical count describes
   one consistent point-in-time view.
@@ -74,9 +79,83 @@ drill pass.
   Backup heartbeat metrics distinguish `oversized` exports from
   `otherFailed`, count exports at or above 80% of the cap as `nearLimit`, and
   report `maxExportBytes` against `backupMaxBytes` for capacity planning.
+- **Copies that need repair:** every export is checked against the restore
+  rules. If a record breaks one, the backup is still saved and verified, but
+  it counts as `needsRepair`, raises a "Practice backup needs repair" alert
+  that names the record, and marks the run `degraded`. A restore refuses that
+  file as it is. Fix the cause in the live practice so the next backup is
+  clean, without rewriting signed records. If the live data is already gone,
+  keep the original file and repair a copy of it. Never loosen the restore
+  check to get a file through.
+- **Forms signed with the first e-sign version:** that version saved the signed
+  PDF but not its fingerprint, so a restore refused the whole backup. The
+  nightly backup now completes those records before it exports anything. See
+  [Old signed forms](#old-signed-forms).
 
 Admins can also download the identical payload on demand:
 **Settings → Data → Export Database Backup**.
+
+## Old signed forms
+
+Before each nightly backup, OpenVPM looks for signed forms that have a PDF but
+no fingerprint of it. It completes the record only when the stored PDF:
+
+- is a PDF, and exactly the size saved at signing;
+- was saved to storage within 10 minutes of the signing;
+- shows the form's signing time, to the second.
+
+It fills in empty fields only. The wording, signer, dates and PDF stay as they
+were signed, and the clinic's audit log gets a `record_signed_file` entry. The
+job reports `legacyFormsRecorded`. When a check fails, nothing changes and the
+"Practice backup needs repair" alert adds "automatic repair stopped" with the
+reason.
+
+**If it stops because storage saved the PDF at another time:** this is expected
+after files were moved to new storage. Open the PDF and compare it with the
+form: patient, wording, signer and signing time. If they match, the database
+owner can complete the record by hand, with the fingerprint and size of that
+exact PDF (`shasum -a 256 signed.pdf`, `wc -c signed.pdf`):
+
+```sql
+begin;
+select set_config('app.rls_bypass', 'on', true);
+select record_legacy_signed_consent_file(
+  'PRACTICE_ID', 'CONSENT_REQUEST_ID', 'FILE_ID',
+  'FILE_KEY', SIZE_IN_BYTES, 'SHA256',
+  'DATE_STORAGE_SHOWS'::timestamptz, null, null
+);
+commit;
+```
+
+It must return `true`. `false` means the form or its file record does not
+match, and nothing changed.
+
+**To undo a completed record**, run this as the database owner. It returns the
+form and its file to how they were before the repair:
+
+```sql
+begin;
+alter table consent_requests
+  disable trigger consent_requests_signed_file_binding_guard;
+update consent_requests set
+  signed_file_key = null, signed_file_checksum_sha256 = null,
+  signed_file_size_bytes = null, signed_file_object_etag = null,
+  signed_file_object_version_id = null
+  where id = 'CONSENT_REQUEST_ID' and signature_method is null;
+update files set
+  checksum_sha256 = null, source = null, idempotency_key = null,
+  storage_status = 'unverified', storage_verified_at = null,
+  object_etag = null, object_version_id = null
+  where id = 'FILE_ID' and idempotency_key = 'CONSENT_REQUEST_ID';
+insert into audit_log (practice_id, action, entity_type, entity_id, changes)
+  values ('PRACTICE_ID', 'undo_record_signed_file', 'consent',
+    'CONSENT_REQUEST_ID', '{"actorType": "database_owner"}');
+alter table consent_requests
+  enable trigger consent_requests_signed_file_binding_guard;
+commit;
+```
+
+The next nightly backup completes the record again if the checks still pass.
 
 ## Owner artifact-integrity verification (offline)
 
@@ -206,7 +285,11 @@ a complete recovery source for that incident.
    - Staff accounts exist but need password resets.
    - Webhooks are disabled with placeholder secrets; re-enable after rotating.
    - API keys are disabled; issue new ones.
-   - Reconnect payment processing (Stripe state is not replayed).
+   - Reconnect payment processing (Stripe state is not replayed). If the clinic
+     pays for OpenVPM Cloud, put back its Stripe customer, subscription, and
+     billing account on the practice row before releasing the hold. Without them
+     it looks like a new clinic, and Checkout would start a second subscription
+     while the first keeps charging.
    - Re-provision/reconcile texting before enabling it. SMS send, outcome, and
      delivery ledgers are visible in the source export for audit but are not
      replayed by clinic restore. Durable provider-event inbox rows are global
@@ -272,6 +355,14 @@ practice row through the provider call; recovery's hold update therefore waits
 for a provider operation that already started, and no provider operation can
 start after the hold commits. Local usage evidence and authenticated inbound
 Stripe facts remain durable for later reconciliation.
+
+The booking page and its appointment slots are unavailable during a hold.
+Existing client portal sessions can read messages until they expire. The
+portal pauses new sign-ins, appointment requests, new messages, read receipts
+and session renewal. A sign-in link opened during a hold stays unused, so it
+works again after release if it has not expired. Public booking and portal
+writes already in progress finish before the hold takes effect. After release,
+clients with expired sessions need a fresh sign-in.
 
 Intentional exceptions are narrow: password-reset and verification email stay
 available so authorized staff can recover access; read-only provider searches

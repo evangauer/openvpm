@@ -14,6 +14,7 @@ import { withSystem } from "@/lib/tenant-db";
 import { reportCronHeartbeat } from "@/lib/cron-heartbeat";
 import { formatDateInputForTimeZone } from "@/lib/date-input";
 import { billingContactEmail } from "@/lib/billing/contact";
+import { sendFirstMonthRenewalNotices } from "@/lib/billing/first-month-renewal-notices";
 import {
   practiceUsageByIds,
   type PracticeUsage,
@@ -183,12 +184,19 @@ export async function GET(request: Request) {
       }
     }
 
+    const renewals = await sendFirstMonthRenewalNotices(now);
+    sent += renewals.sent;
+    deduped += renewals.deduped;
+    suppressed += renewals.suppressed;
+    failed += renewals.failed;
+    skipped += renewals.skipped;
+
     await reportCronHeartbeat({
       job: "billing-lifecycle",
       status: failed > 0 ? "degraded" : "ok",
       detail: `${sent} sent, ${deduped} deduped, ${suppressed} suppressed, ${failed} failed, ${skipped} skipped`,
       metrics: {
-        candidates: trialingPractices.length,
+        candidates: trialingPractices.length + renewals.candidates,
         sent,
         deduped,
         suppressed,

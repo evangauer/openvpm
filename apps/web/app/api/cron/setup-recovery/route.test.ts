@@ -232,6 +232,20 @@ describe("setup recovery cron", () => {
     await expect(recheck({ execute: async () => [preview] })).resolves.toBe(false);
   });
 
+  it("reminds a clinic that paid at signup and never had a trial", async () => {
+    const paid = candidate({
+      billingStatus: "active",
+      trialEndsAt: null,
+      stripeSubscriptionId: "sub_paid",
+    });
+    mocks.execute.mockResolvedValueOnce([paid]);
+    const response = await GET(new Request("https://openvpm.test/api/cron/setup-recovery"));
+    await expect(response.json()).resolves.toMatchObject({ sent: 1, skipped: 0 });
+    const recheck = mocks.sendOptionalPlatformEmail.mock.calls[0]![0].stillEligible!;
+    await expect(recheck({ execute: async () => [paid] })).resolves.toBe(true);
+    await expect(recheck({ execute: async () => [{ ...paid, billingStatus: "canceled" }] })).resolves.toBe(false);
+  });
+
   it("queries the registering admin and filters ineligible practices before the batch limit", () => {
     expect(ROUTE_SOURCE).toContain("u.email_verified_at is not null");
     expect(ROUTE_SOURCE).toContain("email_history.email_count = 0 or admin.verified");

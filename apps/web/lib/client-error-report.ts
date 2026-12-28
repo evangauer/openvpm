@@ -82,6 +82,8 @@ const DYNAMIC_ROUTES: Array<[RegExp, string]> = [
 ];
 
 export function classifyClientError(error: Error): ClientErrorFamily {
+  // A DOMException goes by its own kind, such as "NotFoundError".
+  if (error instanceof DOMException) return "DOMException";
   return CLIENT_ERROR_FAMILY_SET.has(error.name)
     ? (error.name as ClientErrorFamily)
     : "Error";

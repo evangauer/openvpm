@@ -11,6 +11,7 @@
 <p align="center">
   <a href="https://demo.openvpm.com/login">Live Demo</a> &middot;
   <a href="https://openvpm.com">Website</a> &middot;
+  <a href="https://app.openvpm.com/community">Put yourself on the map</a> &middot;
   <a href="https://docs.openvpm.com">Guides</a> &middot;
   <a href="#features">Features</a> &middot;
   <a href="#quick-start">Quick Start</a> &middot;
@@ -46,7 +47,7 @@ OpenVPM brings appointments, patient records, clinical notes, and billing into o
 </p>
 
 <p align="center">
-  <sub>Real product footage with fictional demo data. The API segment illustrates documented interfaces. <a href="docs/media/product-tour.en.srt">English captions</a> · <a href="docs/clinic-pilot-readiness.md">Clinic pilot readiness guide</a>.</sub>
+  <sub>Real product footage with fictional demo data. The API segment illustrates documented interfaces. <a href="docs/media/product-tour.en.srt">English captions</a> · <a href="docs/clinic-readiness.md">Clinic readiness guide</a>.</sub>
 </p>
 
 <p align="center">
@@ -82,7 +83,7 @@ OpenVPM is a modern, cloud-native veterinary practice information management sys
 
 ## Help & Guides
 
-[OpenVPM Help](https://docs.openvpm.com) has step-by-step guides with real screens for the front desk, clinical team, and practice managers, a tour of every screen, and a training path for each role. The site lives in [apps/docs](apps/docs), and its screenshots are captured from the seeded demo clinic ([how](apps/docs/capture/README.md)). Self-hosting setup guides stay in [docs/help](docs/help/README.md). Before evaluating OpenVPM for live clinic use, read the [Clinic Pilot Readiness Guide](docs/clinic-pilot-readiness.md) for the current supported, configuration-dependent, and not-yet-supported boundaries. Switching from another PIMS? Start with [Migrating to OpenVPM](docs/migrating-to-openvpm.md).
+[OpenVPM Help](https://docs.openvpm.com) has step-by-step guides with real screens for the front desk, clinical team, and practice managers, a tour of every screen, and a training path for each role. The site lives in [apps/docs](apps/docs), and its screenshots are captured from the seeded demo clinic ([how](apps/docs/capture/README.md)). Self-hosting setup guides stay in [docs/help](docs/help/README.md). Before using OpenVPM for live clinic work, read the [Clinic Readiness Guide](docs/clinic-readiness.md) for what works today, what needs setup, and what is not supported yet. Switching from another PIMS? Start with [Migrating to OpenVPM](docs/migrating-to-openvpm.md).
 
 ## Features
 
@@ -138,7 +139,7 @@ Structured data models queryable by AI agents. Signed webhook events for agent s
 | **UI**           | shadcn/ui + Radix UI + Tailwind CSS                                |
 | **API**          | tRPC dashboard API + versioned `/api/v1` REST                      |
 | **Database**     | PostgreSQL 16 + Drizzle ORM                                        |
-| **Auth**         | NextAuth.js, role-based access, optional TOTP MFA, recovery codes  |
+| **Auth**         | NextAuth.js, role-based access, revocable sessions                 |
 | **Events**       | Signed webhook delivery for integrations                           |
 | **Email/SMS**    | Resend + Telnyx SMS (Twilio fallback)                              |
 | **Payments**     | Stripe                                                             |
@@ -184,7 +185,7 @@ Dashboard tRPC routers cover the product's clinic workflows, including patients,
 
 - **Multi-tenancy:** Tenant-scoped application queries plus database row-level security for clinic-owned data
 - **RBAC:** Admin, Veterinarian, Technician, Front Desk, and read-only Viewer roles enforced at the API layer
-- **Auth:** NextAuth.js with bcrypt password hashing, database sessions, optional TOTP MFA, recovery codes, and privileged-action confirmation
+- **Auth:** NextAuth.js with bcrypt password hashing and sign-in rate limits. Every request re-checks the account, so a password reset or a removed staff member ends their open sessions. Two-step sign-in is not built yet; it is on the [roadmap](ROADMAP.md).
 - **Headers:** CSP, HSTS, Permissions-Policy, X-Content-Type-Options, X-Frame-Options, X-XSS-Protection, Referrer-Policy
 - **Audit:** Audit records for security-sensitive and high-risk clinical and financial workflows; coverage is expanded as workflows mature
 
@@ -259,7 +260,7 @@ The Compose service name `minio`, volume name `minio_data`, S3 endpoint, and `MI
 
 Before using a self-hosted installation with real clinic data, complete the
 [open-source release checklist](docs/open-source-release-checklist.md) and the
-[clinic pilot readiness guide](docs/clinic-pilot-readiness.md). A successful
+[clinic readiness guide](docs/clinic-readiness.md). A successful
 local build is not, by itself, a production-readiness assessment.
 
 ### Deploy with Docker
@@ -398,7 +399,7 @@ Self-hosting stays fully unlocked and free. Leave `HOSTED_BILLING_ENABLED` unset
 
 OpenVPM Cloud is the hosted service for clinics that do not want to run infrastructure. Billing starts at secure Stripe checkout and renews automatically until canceled in Plan & Billing.
 
-- $0.99 for the first month on new monthly subscriptions, then $99/month per active, non-deleted location, with unlimited staff (all roles included)
+- $99/month per active, non-deleted location, with unlimited staff (all roles included). A clinic's first monthly subscription starts with a $0.99 first month, also when an earlier free trial has ended
 - $790/year per active location, with unlimited staff
 - Included monthly AI allowance and, for activated texting pilots, an SMS allowance; configured overages use Stripe meters
 - Enterprise deployments are custom/contact-sales
@@ -424,6 +425,8 @@ We believe the best software for veterinary medicine should be built _with_ the 
 
 ## Contributing
 
+Exploring OpenVPM, building a fork, or using it in a clinic? [Put yourself on the map](https://app.openvpm.com/community). Share your country and how you use OpenVPM in a one-time check-in. You choose whether your country can appear on the [community globe](https://openvpm.com/#community). [How it works and how to remove a response](docs/community-map.md).
+
 We welcome contributions from developers, veterinary professionals, and anyone who believes in open-source healthcare software.
 
 See [CONTRIBUTING.md](CONTRIBUTING.md) for development setup, coding standards, and how to submit pull requests.
@@ -442,6 +445,7 @@ translated UI or supported card payments.
 Thanks to [everyone who contributes](https://github.com/evangauer/openvpm/graphs/contributors) to OpenVPM, including:
 
 - [@katsushi2441](https://github.com/katsushi2441) — Japan clinic region, locale formatting, and regional defaults ([#343](https://github.com/evangauer/openvpm/pull/343)).
+- [@likrant](https://github.com/likrant) — [Ukrainian terminology for client and patient registration](https://github.com/evangauer/openvpm/issues/544) and [draft translations in four languages](https://github.com/likrant/openvpm/pull/1).
 
 ### Areas Where We Need Help
 

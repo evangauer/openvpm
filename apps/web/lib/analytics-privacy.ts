@@ -1,9 +1,9 @@
 import type { BeforeSend } from "@vercel/analytics";
 
-const CAPABILITY_PATH_PATTERN = /^\/(?:capture|scribe-capture|sign|treatment-plan|newsletter\/confirm)(?:\/|$)/;
+const CAPABILITY_PATH_PATTERN = /^\/(?:community|capture|scribe-capture|sign|treatment-plan|newsletter\/confirm)(?:\/|$)/;
 
 /**
- * Capability URLs are credentials. Drop every analytics event emitted while a
+ * Exclude voluntary check-ins and URLs that carry credentials. Drop every analytics event emitted while a
  * visitor is on one of those pages so the raw token never leaves the browser.
  */
 export const filterVercelAnalyticsEvent: BeforeSend = (event) => {

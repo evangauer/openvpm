@@ -1,5 +1,5 @@
 import { test as base, expect, chromium, webkit, type Page, type BrowserContext } from "@playwright/test";
-import { randomUUID } from "node:crypto";
+import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { readFile, mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { createRequire } from "node:module";
@@ -280,6 +280,51 @@ test("a stale tab cannot overwrite the winning encrypted draft or submit its sta
   const expected = { subjective: await page.getByRole("textbox", { name: "Subjective", exact: true }).innerHTML() };
   await saved(page);
   await expectNote(clinic, expected);
+});
+
+test("a Scribe review marker blocks signing until the clinician resolves it", async ({ page, clinic }, info) => {
+  await login(page.context(), clinic);
+  await page.goto(`/records/new-soap/${clinic.patientId}?appointmentId=${clinic.appointmentId}`);
+  // The four editors, in order: Subjective, Objective, Assessment, Plan.
+  const section = page.getByRole("textbox", { name: "SOAP note section", exact: true });
+  await expect(section).toHaveCount(4);
+  await section.nth(0).fill("Synthetic vomiting since yesterday.");
+  await section.nth(3).fill("Synthetic maropitant 1 mg/kg [confirm] SQ once.");
+  const finalize = page.getByRole("button", { name: "Finalize SOAP note", exact: true });
+  await expect(page.getByRole("alert").filter({ hasText: "Scribe marked what it could not confirm" })).toBeVisible();
+  await expect(finalize).toBeDisabled();
+  await expect(page.getByText(/^Draft saved/)).toBeVisible();
+  await page.getByRole("alert").filter({ hasText: "Scribe marked what it could not confirm" }).scrollIntoViewIfNeeded();
+  await page.screenshot({ path: info.outputPath("review-marker-notice.png") });
+  await finalize.scrollIntoViewIfNeeded();
+  await page.screenshot({ path: info.outputPath("review-marker-blocks-signing.png") });
+
+  // The server refuses the saved draft too, whatever the page shows.
+  const [draft] = await clinic.sql`select id, revision from soap_notes where appointment_id = ${clinic.appointmentId}`;
+  const refused = await page.request.post("/api/trpc/records.finalizeSoapNote", {
+    data: { json: { patientId: clinic.patientId, appointmentId: clinic.appointmentId, noteId: draft!.id, expectedRevision: draft!.revision } },
+    headers: { origin: baseURL },
+  });
+  expect(refused.status()).toBe(400);
+  expect(await refused.text()).toContain("[confirm]");
+
+  await section.nth(3).fill("Synthetic maropitant 1 mg/kg SQ once.");
+  await expect(finalize).toBeEnabled();
+  await expect(page.getByRole("alert").filter({ hasText: "Scribe marked what it could not confirm" })).toHaveCount(0);
+  const rows = await clinic.sql`select status from soap_notes where appointment_id = ${clinic.appointmentId}`;
+  expect(rows.map((row) => row.status)).toEqual(["draft"]);
+
+  page.once("dialog", (dialog) => dialog.accept());
+  await finalize.click();
+  await expect.poll(async () => {
+    const [note] = await clinic.sql`select status, plan from soap_notes where id = ${draft!.id}`;
+    return note;
+  }).toMatchObject({ status: "finalized", plan: expect.stringContaining("SQ once.") });
+  const audit = await clinic.sql`select action, changes from audit_log where entity_id = ${draft!.id}`;
+  expect(audit.map((row) => row.action)).toEqual(
+    expect.arrayContaining(["saveSoapDraft", "finalizeSoapNote"]),
+  );
+  expect(JSON.stringify(audit)).not.toContain("Synthetic maropitant");
 });
 
 test("expired offline authorization locks charts while retaining drafts for renewed online access", async ({ page, clinic, browserName }) => {
@@ -602,4 +647,242 @@ test("deep: a service-worker update waits for the old tab and retains encrypted 
   await expect(page.getByRole("textbox", { name: "Plan", exact: true })).toHaveText("Synthetic draft across a worker update");
   await originAvailable(clinic, true);
   await saved(page);
+});
+
+const patientName = "Synthetic Offline Patient";
+
+/** What someone at the screen can read; a hidden page still holds its text. */
+function canRead(page: Page, text: string) {
+  return page
+    .evaluate((wanted) => getComputedStyle(document.documentElement).opacity !== "0" && document.body.innerText.includes(wanted), text)
+    .catch(() => false); // The page is loading.
+}
+async function signOut(page: Page) {
+  // A narrow screen keeps the sidebar behind a button.
+  const menu = page.getByRole("button", { name: "Open navigation", exact: true });
+  if (await menu.isVisible()) await menu.click();
+  await page.getByRole("button", { name: "Sign out", exact: true }).filter({ visible: true }).click();
+}
+async function writeUnsavedNote(page: Page, text: string) {
+  await page.getByLabel("Chart note", { exact: true }).click();
+  await page.keyboard.type(text);
+}
+
+/**
+ * Answers and lists every dialog. A test has to listen for the browser's own
+ * "Leave site?": without a listener, Playwright quietly accepts it.
+ */
+function answerDialogs(tabs: Page[]) {
+  const dialogs = { asked: [] as string[], confirm: false };
+  for (const tab of tabs) tab.on("dialog", async (dialog) => {
+    dialogs.asked.push(dialog.message() || dialog.type());
+    if (dialog.type() === "confirm" && dialogs.confirm) await dialog.accept();
+    else await dialog.dismiss();
+  });
+  return dialogs;
+}
+
+test("signing out asks once about unsaved text, then takes records off every tab", async ({ page, clinic }) => {
+  await login(page.context(), clinic);
+  const other = await page.context().newPage();
+  for (const tab of [page, other]) {
+    await tab.goto(`/patients/${clinic.patientId}`);
+    await expect.poll(() => canRead(tab, patientName)).toBe(true);
+    await writeUnsavedNote(tab, "Synthetic unsaved note");
+  }
+  const question = "Some changes aren't saved, here or in another tab. Sign out and lose them?";
+  const dialogs = answerDialogs([page, other]);
+  const signOutButton = page.getByRole("button", { name: "Sign out", exact: true }).filter({ visible: true });
+  await page.bringToFront();
+
+  // After Cancel, or when the server can't be reached, everyone keeps their text.
+  await signOut(page);
+  await expect.poll(() => dialogs.asked).toEqual([question]);
+  dialogs.confirm = true;
+  await page.route("**/api/auth/csrf", (route) => route.abort());
+  await signOutButton.click();
+  await expect(page.getByText("You're still signed in. Check your connection and try again.", { exact: true })).toBeVisible();
+  for (const tab of [page, other]) {
+    await expect(tab.getByLabel("Chart note", { exact: true })).toHaveValue("Synthetic unsaved note");
+    expect(await canRead(tab, patientName)).toBe(true);
+  }
+  await page.unroute("**/api/auth/csrf");
+
+  // Records go when the session ends, however long the sign-in page takes. The
+  // page reports what it draws: Safari stops drawing once it asks for the next
+  // page, and until then its styles can say hidden while the screen doesn't.
+  const hidden = page.waitForEvent("console", (message) => message.text() === "records hidden");
+  await page.evaluate(() => {
+    const look = () => {
+      if (getComputedStyle(document.documentElement).opacity === "0") console.log("records hidden");
+      else requestAnimationFrame(look);
+    };
+    look();
+  });
+  let showSignIn = () => {};
+  const slowly = new Promise<void>((resolve) => { showSignIn = resolve; });
+  await page.route("**/login", async (route) => { await slowly; await route.continue(); });
+  await signOutButton.click();
+  await hidden;
+  expect(page.url()).toContain(clinic.patientId);
+  showSignIn();
+  for (const tab of [page, other]) {
+    await expect(tab).toHaveURL(/\/login/);
+    expect(await canRead(tab, patientName)).toBe(false);
+  }
+  expect(dialogs.asked).toEqual([question, question, question]);
+});
+
+test("a corrected note keeps all of its text, also through a lost connection", async ({ page, clinic }) => {
+  const plan = "PCV <normal, WBC >normal";
+  const [note] = await clinic.sql`insert into soap_notes
+      (practice_id, patient_id, author_id, author_name, status, finalized_at, finalized_by, finalizer_name, subjective, objective, plan)
+    select practice_id, id, ${clinic.userId}, 'Synthetic Offline Clinician', 'finalized', now(), ${clinic.userId}, 'Synthetic Offline Clinician',
+      '<p>BAR.</p><!--<p>Template: normal exam</p>--><p>Grade 3 murmur.</p>',
+      '<table><tr><td>T4</td><td>2.1</td></tr><tr><td>PCV</td><td>45</td></tr></table>', ${plan}
+    from patients where id = ${clinic.patientId} returning id`;
+  await login(page.context(), clinic);
+  await page.goto(`/records/replace-soap/${clinic.patientId}?sourceNoteId=${note!.id}`);
+  const editors = page.getByRole("textbox", { name: "SOAP note section", exact: true });
+  await expect(editors.nth(3)).toHaveText(plan);
+  for (const [section, text] of [" Louder today.", " Recheck today.", "Synthetic corrected assessment"].entries()) {
+    await editors.nth(section).press("ControlOrMeta+End");
+    await page.keyboard.type(text);
+  }
+
+  // Coming back to a tab makes next-auth look up the session. Without an answer
+  // it reports that nobody is signed in, and then the page itself checks.
+  let unanswered = 0;
+  page.on("requestfailed", (request) => { if (request.url().endsWith("/api/auth/session")) unanswered += 1; });
+  const comeBack = () => page.evaluate(() => {
+    document.dispatchEvent(new Event("visibilitychange"));
+    window.dispatchEvent(new Event("focus"));
+  });
+  await originAvailable(clinic, false);
+  await comeBack();
+  await expect.poll(() => unanswered).toBeGreaterThan(1);
+  await expect(editors.nth(2)).toHaveText("Synthetic corrected assessment");
+
+  await originAvailable(clinic, true);
+  const answered = page.waitForResponse("**/api/auth/session");
+  await comeBack();
+  await answered;
+  await expect(editors.nth(2)).toHaveText("Synthetic corrected assessment");
+  await expect(editors.nth(3)).toHaveText(plan);
+  expect(await canRead(page, patientName)).toBe(true);
+
+  // Someone else who signs in goes on under their own name, not the first one's.
+  await login(page.context(), clinic, clinic.secondEmail);
+  await comeBack();
+  const menu = page.getByRole("button", { name: "Open navigation", exact: true });
+  if (await menu.isVisible()) await menu.click();
+  await expect(page.getByText("Synthetic Second Clinician", { exact: true }).filter({ visible: true })).toBeVisible();
+  if (await menu.isVisible()) await page.keyboard.press("Escape");
+  page.on("dialog", (dialog) => void dialog.accept());
+  await page.getByLabel("Permanent correction reason", { exact: true }).fill("Synthetic correction of the exam");
+  await page.getByRole("button", { name: "Finalize replacement", exact: true }).click();
+  await expect.poll(async () => (await clinic.sql`select author_name, subjective, objective, assessment, plan from soap_notes
+    where patient_id = ${clinic.patientId} and id <> ${note!.id}`).map((row) => ({ ...row }))).toEqual([{
+    author_name: "Synthetic Second Clinician",
+    subjective: '<p class="mb-2">BAR.</p><p class="mb-2">Grade 3 murmur. Louder today.</p>',
+    objective: '<p class="mb-2">T4 2.1</p><p class="mb-2">PCV 45 Recheck today.</p>',
+    assessment: '<p class="mb-2">Synthetic corrected assessment</p>',
+    plan,
+  }]);
+
+  // Once nobody is signed in, records go.
+  await page.context().clearCookies();
+  await comeBack();
+  await expect(page).toHaveURL(/\/login/);
+});
+
+test("a draft typed as plain text keeps its results in the full editor", async ({ page, clinic }) => {
+  await clinic.sql`insert into soap_notes (practice_id, patient_id, appointment_id, author_id, author_name, status, plan)
+    select practice_id, id, ${clinic.appointmentId}, ${clinic.userId}, 'Synthetic Offline Clinician', 'draft', 'PCV <normal, WBC >normal'
+    from patients where id = ${clinic.patientId}`;
+  await login(page.context(), clinic);
+  await page.goto(`/records/new-soap/${clinic.patientId}?appointmentId=${clinic.appointmentId}`);
+  const plan = page.getByRole("textbox", { name: "SOAP note section", exact: true }).nth(3);
+  await expect(plan).toHaveText("PCV <normal, WBC >normal");
+
+  // Typing saves what the editor shows in place of what was typed before.
+  await plan.press("ControlOrMeta+End");
+  await page.keyboard.type(", recheck Friday");
+  await expect(plan).toHaveText("PCV <normal, WBC >normal, recheck Friday");
+  await expect.poll(async () => (await clinic.sql`select plan from soap_notes where appointment_id = ${clinic.appointmentId}`)[0]!.plan)
+    .toBe('<p class="mb-2">PCV &lt;normal, WBC &gt;normal, recheck Friday</p>');
+});
+
+test("signing out of the client portal clears its other tabs", async ({ page, clinic }) => {
+  const token = randomBytes(32).toString("hex");
+  await clinic.sql`update clients set access_token = ${createHash("sha256").update(token).digest("hex")},
+    portal_access_token_expires_at = now() + interval '10 minutes', portal_access_token_used_at = null
+    where id = (select client_id from patients where id = ${clinic.patientId})`;
+  await page.goto(`/portal/access/${token}`);
+  await page.getByRole("button", { name: "Continue securely", exact: true }).click();
+  await expect.poll(() => canRead(page, patientName)).toBe(true);
+  const other = await page.context().newPage();
+  await other.goto("/portal");
+  await expect.poll(() => canRead(other, patientName)).toBe(true);
+
+  await other.getByRole("button", { name: "Sign out", exact: true }).click();
+  for (const tab of [other, page]) await expect.poll(() => canRead(tab, patientName)).toBe(false);
+});
+
+test("Back brings records from the browser's memory only while their reader is signed in", async ({ browserName, clinic }) => {
+  test.skip(browserName !== "chromium" || !baseURL.startsWith("https:"), "Only a production build in full Chromium keeps pages in memory here.");
+  const browser = await chromium.launch({
+    channel: "chromium",
+    ignoreDefaultArgs: ["--disable-back-forward-cache"],
+    args: ["--ignore-certificate-errors"],
+  });
+  try {
+    const context = await browser.newContext({ baseURL, ignoreHTTPSErrors: true });
+    await login(context, clinic);
+    // Reports when the browser brings a page back, and when it can be read again.
+    await context.addInitScript(() => {
+      addEventListener("pageshow", (event) => {
+        if (!event.persisted) return;
+        console.log("from memory: hidden");
+        const look = () => {
+          if (getComputedStyle(document.documentElement).opacity === "0") requestAnimationFrame(look);
+          else console.log("from memory: shown");
+        };
+        look();
+      });
+    });
+    const page = await context.newPage();
+    let seen: string[] = [];
+    page.on("console", (message) => {
+      if (message.text().startsWith("from memory: ")) seen.push(message.text().slice("from memory: ".length));
+    });
+    // Playwright's goBack waits for a load, which a page from memory never has.
+    const back = () => { seen = []; return page.evaluate(() => { setTimeout(() => history.back()); }); };
+    // Chromium keeps the client list, and never keeps a patient's own page.
+    await page.goto("/clients");
+    const search = page.getByPlaceholder("Search clients", { exact: false });
+    await search.fill("Synthetic");
+    await expect.poll(() => canRead(page, "Synthetic Owner")).toBe(true);
+
+    // A lost connection must not cost a signed-in person the page they were on.
+    await page.goto("/legal/privacy");
+    await originAvailable(clinic, false);
+    await back();
+    await expect.poll(() => seen).toEqual(["hidden", "shown"]);
+    expect(await canRead(page, "Synthetic Owner")).toBe(true);
+    await expect(search).toHaveValue("Synthetic");
+    await originAvailable(clinic, true);
+
+    await page.goto("/clients");
+    await expect.poll(() => canRead(page, "Synthetic Owner")).toBe(true);
+    await signOut(page);
+    await expect(page).toHaveURL(/\/login/);
+    await back();
+    await expect(page).toHaveURL(/\/login\?/);
+    await expect(page.getByRole("button", { name: "Sign in", exact: true })).toBeVisible();
+    expect(seen).toEqual(["hidden"]);
+    expect(await canRead(page, "Synthetic Owner")).toBe(false);
+  } finally {
+    await browser.close();
+  }
 });

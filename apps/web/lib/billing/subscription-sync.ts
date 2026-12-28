@@ -4,6 +4,7 @@ import { db as rootDb, type Database } from "@openpims/db/client";
 import { withSystem } from "@/lib/tenant-db";
 import { alertOps } from "@/lib/alerts";
 import { stripe as legacyStripe, subscriptionStripe } from "@/lib/stripe";
+import { inFirstMonthOffer } from "./first-month-offer";
 import { subscriptionBillingAccount } from "./stripe-accounts";
 import {
   STRIPE_PRICE_CLOUD_LEGACY_ENV,
@@ -217,6 +218,11 @@ export async function syncPracticeSubscriptionQuantities(opts: {
     const updates: Promise<unknown>[] = [
       stripe.subscriptionItems.update(locationItem.id, {
         quantity: counts.locationCount,
+        // Stripe prorates a changed quantity by default, at the regular price.
+        // A location added in the discounted month joins at the renewal.
+        ...(inFirstMonthOffer(subscription, billingAccount)
+          ? { proration_behavior: "none" as const }
+          : {}),
       }),
     ];
     if (seatItem) {

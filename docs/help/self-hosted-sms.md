@@ -6,7 +6,7 @@ OpenVPM has Telnyx and Twilio transports, signed inbound callbacks, delivery his
 
 The built-in number purchase and carrier-registration workflow is for **Telnyx US local SMS numbers**. Existing-number text hosting is not currently enabled. The Twilio adapter can send and process callbacks, but there is no complete Twilio location-onboarding wizard. International and existing-number setups require additional implementation and validation; setting a global sender number is not a substitute.
 
-The supported Telnyx path requires both a clinic administrator and the installation operator. The operator uses the platform administration console for carrier submission and activation. On a self-hosted installation, configure `PLATFORM_ADMIN_EMAILS` with the intended operator's sign-in email; this grants sensitive installation-wide access and is separate from the clinic admin role.
+The supported Telnyx path requires both a clinic administrator and the installation operator. The operator uses the platform administration console for carrier submission and activation. On a self-hosted installation, create the intended operator's account first, then add its sign-in email to `PLATFORM_ADMIN_EMAILS`. This grants sensitive installation-wide access and is separate from the clinic admin role, so never list an address that has no account yet.
 
 Provider number orders and carrier submissions may incur charges. Keep provisioning off until the provider account, country, consent wording, and expected charges have been reviewed.
 

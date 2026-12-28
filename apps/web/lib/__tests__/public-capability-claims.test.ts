@@ -2,10 +2,10 @@ import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 
 describe("public capability claims", () => {
-  it("keeps the README aligned with clinic-pilot boundaries", () => {
+  it("keeps the README aligned with the clinic readiness guide", () => {
     const source = readFileSync("../../README.md", "utf8");
 
-    expect(source).toContain("Clinic Pilot Readiness Guide");
+    expect(source).toContain("Clinic Readiness Guide");
     expect(source).toContain("controlled, one-location clinic pilot");
     expect(source).toContain(
       "General-purpose bulk marketing campaigns are not included",

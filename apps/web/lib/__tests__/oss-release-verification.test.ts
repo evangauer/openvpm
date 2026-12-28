@@ -13,7 +13,7 @@ const requiredPublicFiles = [
   "README.md",
   "SECURITY.md",
   "docker/docker-compose.yml",
-  "docs/clinic-pilot-readiness.md",
+  "docs/clinic-readiness.md",
   "docs/production-deployment.md",
   "docs/security.md",
 ];

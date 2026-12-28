@@ -130,6 +130,7 @@ export type CloudSignupUrlOptions = {
   appOrigin?: string | null;
   tool?: FunnelToolId | string | null;
   source?: string;
+  utmSource?: string;
   medium?: string;
   campaign?: string;
   visitorId?: string | null;
@@ -149,7 +150,7 @@ export function buildCloudSignupUrl(opts: CloudSignupUrlOptions = {}): string {
     cleanParam(opts.tool ? `demo_${opts.tool}` : "demo_cta") ??
     "demo_cta";
   params.set("source", source);
-  params.set("utm_source", source);
+  params.set("utm_source", cleanParam(opts.utmSource) ?? source);
   params.set("utm_medium", medium);
   params.set("utm_campaign", campaign);
   const visitorId = cleanFunnelId(opts.visitorId);
@@ -235,6 +236,7 @@ export function buildDemoLoginSignupUrl(
   return buildCloudSignupUrl({
     appOrigin: options.appOrigin,
     source: attribution.source ?? "demo",
+    utmSource: attribution.utm_source,
     medium: attribution.utm_medium ?? "product",
     campaign: attribution.utm_campaign ?? "demo_login",
     visitorId: options.visitorId,

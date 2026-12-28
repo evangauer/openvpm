@@ -1,14 +1,21 @@
 import { NextRequest, NextResponse } from "next/server";
-import { and, eq, isNull, or } from "drizzle-orm";
+import { and, eq, inArray, isNull, or } from "drizzle-orm";
 import type Stripe from "stripe";
 import { db } from "@openpims/db/client";
 import { practices } from "@openpims/db";
 import { constructSubscriptionWebhookEvent, stripe as legacyStripe, subscriptionStripe } from "@/lib/stripe";
 import type { SubscriptionBillingAccount } from "./stripe-accounts";
 import {
+  cloudLocationPriceIds,
   tierForStripePrice,
   normalizeBillingStatus,
 } from "@/lib/billing/plans";
+import {
+  firstMonthRenewal,
+  renewalTerms,
+  type FirstMonthRenewal,
+} from "@/lib/billing/first-month-offer";
+import { billingDate, billingMoney } from "@/lib/billing/format";
 import { syncPracticeSubscriptionQuantities } from "@/lib/billing/subscription-sync";
 import {
   CLEARED_USAGE_BILLING_FIELDS,
@@ -224,6 +231,7 @@ export function createSubscriptionWebhookHandler(account: SubscriptionBillingAcc
             if (customerId && (inv.amount_paid ?? 0) > 0) {
               const subscriptionId = subscriptionIdForInvoice(inv);
               let subscriptionPracticeId: string | null = null;
+              let renewal: FirstMonthRenewal | null = null;
               if (subscriptionId) {
                 if (!stripe) {
                   throw new Error(
@@ -239,6 +247,17 @@ export function createSubscriptionWebhookHandler(account: SubscriptionBillingAcc
                   tx,
                   subscription,
                 );
+                renewal = firstMonthRenewal(subscription, account);
+                if (!subscriptionPracticeId) {
+                  // The clinic paid and got nothing for it: it is deleted, has
+                  // another subscription, or is saved on the other account.
+                  postCommitEffects.push(() =>
+                    alertOps(
+                      "Subscription payment matches no clinic",
+                      `invoice=${inv.id} subscription=${subscriptionId} practice=${subscription.metadata?.practiceId ?? "unknown"} account=${account}`,
+                    ),
+                  );
+                }
               }
               const practice = subscriptionPracticeId
                 ? await practiceById(tx, subscriptionPracticeId)
@@ -267,9 +286,13 @@ export function createSubscriptionWebhookHandler(account: SubscriptionBillingAcc
                       sendPaymentReceiptEmail({
                         to,
                         practiceName,
-                        amount: formatMoney(inv.amount_paid, inv.currency),
+                        amount: billingMoney(inv.amount_paid, inv.currency),
                         periodLabel: invoicePeriodLabel(inv, practice.timezone),
                         invoiceUrl: inv.hosted_invoice_url ?? undefined,
+                        // The low first month has to say what comes next.
+                        ...(renewal
+                          ? { nextCharge: renewalTerms(renewal, practice.timezone) }
+                          : {}),
                         idempotencyKey: dedupeKey,
                       }),
                   }),
@@ -298,7 +321,15 @@ export function createSubscriptionWebhookHandler(account: SubscriptionBillingAcc
                 ? await practiceById(tx, practiceId)
                 : null;
               const to = billingContactEmail(practice?.email);
-              if (practice && to && authoritativeStatus === "past_due") {
+              // Stripe reports a failed bank payment just before it marks the
+              // subscription past due. While it still reads as active, the
+              // invoice says whether the payment is still owed.
+              const stillOwed =
+                authoritativeStatus === "past_due" ||
+                (authoritativeStatus === "active" &&
+                  !!inv.id &&
+                  (await stripe.invoices.retrieve(inv.id)).status === "open");
+              if (practice && to && stillOwed) {
                 const practiceName = practice.name ?? "your practice";
                 const dedupeKey = `lc:dunning:${inv.id}:${inv.attempt_count ?? 0}`;
                 postCommitEffects.push(() =>
@@ -315,7 +346,10 @@ export function createSubscriptionWebhookHandler(account: SubscriptionBillingAcc
                         .where(
                           and(
                             eq(practices.id, practice.id),
-                            eq(practices.billingStatus, "past_due"),
+                            inArray(practices.billingStatus, [
+                              authoritativeStatus,
+                              "past_due",
+                            ]),
                             eq(practices.stripeSubscriptionId, subscriptionId),
                             isNull(practices.deletedAt), accountWhere,
                           ),
@@ -327,7 +361,7 @@ export function createSubscriptionWebhookHandler(account: SubscriptionBillingAcc
                       sendPaymentFailedEmail({
                         to,
                         practiceName,
-                        amount: formatMoney(inv.amount_due, inv.currency),
+                        amount: billingMoney(inv.amount_due, inv.currency),
                         nextRetryDate: formatUnixDate(
                           inv.next_payment_attempt,
                           practice.timezone,
@@ -624,41 +658,40 @@ export function createSubscriptionWebhookHandler(account: SubscriptionBillingAcc
     return practice ?? null;
   }
 
-  function formatMoney(
-    cents: number | null | undefined,
-    currency: string | null | undefined,
-  ): string {
-    return new Intl.NumberFormat("en-US", {
-      style: "currency",
-      currency: (currency ?? "usd").toUpperCase(),
-    }).format((cents ?? 0) / 100);
-  }
-
   function formatUnixDate(
     sec: number | null | undefined,
     timeZone?: string | null,
   ): string | undefined {
-    if (!sec) return undefined;
-    const options: Intl.DateTimeFormatOptions = {
-      timeZone: timeZone?.trim() || "UTC",
-      month: "long",
-      day: "numeric",
-      year: "numeric",
-    };
-    const date = new Date(sec * 1000);
-    try {
-      return date.toLocaleDateString("en-US", options);
-    } catch {
-      return date.toLocaleDateString("en-US", { ...options, timeZone: "UTC" });
-    }
+    return sec ? billingDate(new Date(sec * 1000), timeZone) : undefined;
   }
 
+  /**
+   * The dates a payment covers. Stripe's invoice-level period looks back at the
+   * time before the invoice (a single day on the first one), so read the plan's
+   * own line. An invoice with only extra usage covers the period of that usage.
+   */
   function invoicePeriodLabel(
     inv: Stripe.Invoice,
     timeZone?: string | null,
   ): string {
-    const s = formatUnixDate(inv.period_start, timeZone);
-    const e = formatUnixDate(inv.period_end, timeZone);
+    const planPriceIds = new Set(
+      cloudLocationPriceIds(account).map((entry) => entry.priceId),
+    );
+    const lines = inv.lines?.data ?? [];
+    const planLine = lines.find((line) => {
+      const price = line.pricing?.price_details?.price;
+      const priceId = typeof price === "string" ? price : price?.id;
+      return (
+        Boolean(priceId && planPriceIds.has(priceId)) &&
+        !line.parent?.subscription_item_details?.proration
+      );
+    });
+    const period = (planLine ?? lines[0])?.period ?? {
+      start: inv.period_start,
+      end: inv.period_end,
+    };
+    const s = formatUnixDate(period.start, timeZone);
+    const e = formatUnixDate(period.end, timeZone);
     if (s && e) return `${s} – ${e}`;
     return e ?? s ?? "";
   }

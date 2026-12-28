@@ -241,6 +241,20 @@ describe("S3 object reads", () => {
     ).resolves.toEqual({ status: "failed" });
   });
 
+  it("passes on when storage says the bytes were saved", async () => {
+    const lastModified = new Date("2026-07-20T15:04:07.000Z");
+    mocks.send.mockResolvedValueOnce({
+      Body: {
+        transformToByteArray: vi.fn(async () => new Uint8Array([1, 2, 3])),
+      },
+      LastModified: lastModified,
+    });
+
+    await expect(
+      readPrimaryObject("practice/consents/signed.pdf"),
+    ).resolves.toMatchObject({ status: "available", lastModified });
+  });
+
   it("distinguishes a definitive missing object from a provider outage", async () => {
     mocks.send.mockRejectedValueOnce({
       name: "NoSuchKey",
@@ -315,6 +329,7 @@ describe("private Blob storage", () => {
         size: body.byteLength,
         contentType: "application/pdf",
         etag: "primary-etag-1",
+        uploadedAt: new Date("2026-07-20T15:04:07.000Z"),
       },
     });
     mocks.blobDel.mockResolvedValueOnce(undefined);
@@ -355,6 +370,7 @@ describe("private Blob storage", () => {
       contentType: "application/pdf",
       etag: "primary-etag-1",
       versionId: "primary-etag-1",
+      lastModified: new Date("2026-07-20T15:04:07.000Z"),
     });
     expect(mocks.blobGet).toHaveBeenCalledWith(
       "attachments/file",

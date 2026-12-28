@@ -17,6 +17,14 @@ const mocks = vi.hoisted(() => {
     sendTrialWinbackEmail: sendOk(),
     sendAdoptionEmail: sendOk(),
     sendNpsSurveyEmail: sendOk(),
+    sendComebackOffers: vi.fn(async () => ({
+      candidates: 0,
+      sent: 0,
+      deduped: 0,
+      suppressed: 0,
+      failed: 0,
+      skipped: 0,
+    })),
     sendOptionalPlatformEmail: vi.fn(
       async (opts: {
         stillEligible?: (tx: unknown) => Promise<boolean>;
@@ -55,6 +63,9 @@ vi.mock("@/lib/email", () => ({
   sendTrialWinbackEmail: mocks.sendTrialWinbackEmail,
   sendAdoptionEmail: mocks.sendAdoptionEmail,
   sendNpsSurveyEmail: mocks.sendNpsSurveyEmail,
+}));
+vi.mock("@/lib/growth/comeback-offer", () => ({
+  sendComebackOffers: mocks.sendComebackOffers,
 }));
 vi.mock("@/lib/email-lifecycle", () => ({
   sendOptionalPlatformEmail: mocks.sendOptionalPlatformEmail,
@@ -254,6 +265,25 @@ describe("customer lifecycle cron", () => {
 
     expect(body.nps).toMatchObject({ candidates: 0, sent: 0 });
     expect(mocks.sendNpsSurveyEmail).not.toHaveBeenCalled();
+  });
+
+  it("runs the come-back offer last and counts it in the job's result", async () => {
+    mocks.sendComebackOffers.mockResolvedValueOnce({
+      candidates: 3,
+      sent: 2,
+      deduped: 0,
+      suppressed: 0,
+      failed: 1,
+      skipped: 0,
+    });
+
+    const body = await (await GET(request())).json();
+
+    expect(mocks.sendComebackOffers).toHaveBeenCalledWith(NOW);
+    expect(body.comebackOffer).toMatchObject({ candidates: 3, sent: 2 });
+    expect(mocks.reportCronHeartbeat).toHaveBeenCalledWith(
+      expect.objectContaining({ status: "degraded", detail: "2 sent, 1 failed" }),
+    );
   });
 
   it("keeps running other campaigns when one query fails", async () => {

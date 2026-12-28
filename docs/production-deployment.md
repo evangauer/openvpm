@@ -22,7 +22,7 @@ Examples below use `https://app.example.com` for the app and
 own origins.
 
 Before a clinic moves real work onto the service, review the
-[clinic readiness boundary](clinic-pilot-readiness.md) for what OpenVPM does
+[clinic readiness guide](clinic-readiness.md) for what OpenVPM does
 and does not support today.
 
 ## Tenant Database Model
@@ -147,7 +147,7 @@ OPS_ALERT_WEBHOOK_URL=...
 CRON_SECRET=...
 CRON_HEARTBEAT_URL=...
 CRON_HEARTBEAT_FILE_REPLICAS_URL=...
-PLATFORM_ADMIN_EMAILS=... # operators allowed into the cross-tenant /admin dashboard
+PLATFORM_ADMIN_EMAILS=... # operators allowed into the cross-tenant /admin dashboard, once each address is confirmed
 ```
 
 `STRIPE_PRICE_CLOUD_USER` and `STRIPE_PRICE_CLOUD` are legacy-only. They must
@@ -188,6 +188,26 @@ Keep `HOSTED_NO_CARD_TRIAL=false`. Leave existing subscriptions in place.
 Verify in a sandbox that the first monthly invoice is $0.99 per location
 before tax and the renewal is $99. Annual checkout charges $790 up front.
 Canceled signups can resume in Settings → Plan & Billing.
+
+The first-month price is for a clinic's first subscription: a new clinic, or one
+whose free trial ended without one. `firstMonthOfferAvailable` in
+`apps/web/lib/billing/first-month-offer.ts` holds that rule for both Checkout and
+the billing page. Checkout marks these subscriptions with `offer: first_month` in
+their Stripe metadata. While that first month runs:
+
+- The daily `billing-lifecycle` job emails the clinic twice before the first
+  regular charge, a little over a week ahead and again three to four days
+  ahead, with the date, the amount, and how to cancel. If a location is added
+  or closed after a notice, the next run sends the new amount. Visa and
+  Mastercard require notice before a low first period renews at a higher price,
+  so keep this job and email delivery running.
+- The first receipt states the next charge.
+- A location added before the renewal joins the bill at the renewal, with no
+  prorated charge at the regular price.
+
+After any price change, check `/api/health` on the new build before promoting
+it. Billing fails there while a setting signup needs is missing, or while the
+current and previous monthly prices are the same.
 
 ### Release lock
 
@@ -440,6 +460,34 @@ installing the new key, and keep former keys for as long as delivered links must
 work. Keep both kinds of key separate from each other and from
 `NEXTAUTH_SECRET`.
 
+#### Diagnose a deployment before changing email settings
+
+If readiness reports a mismatched identity key, keep optional sends paused.
+From `apps/web`, set `DIAGNOSE_DATABASE_URL` through your secret manager for
+the intended database. Use an authorized connection with complete visibility
+of the four platform email tables. Supply the known configurations in
+environment variables. Pass **only their names** on the command line.
+
+```sh
+pnpm email-identity:diagnose --candidate CONFIG_A --candidate CONFIG_B
+```
+
+The command runs a read-only transaction. It never registers a key, changes
+preferences or sends mail. It prints aggregate counts and the positions of
+matching configurations, starting at 1. For example, `currentMatches: [2]`
+identifies `CONFIG_B`. No key, fingerprint or recipient identifier is printed.
+An active opt-out count includes delivery suppressions.
+
+| Result | What to do |
+| --- | --- |
+| `candidate_matches` (exit 0) | Verify the deployment and configuration with the owner. Check readiness, unsubscribe handling and suppressions before resuming sends. A match alone does not establish delivery readiness. |
+| `rotation_in_progress` (exit 2) | Compare both match lists with the registered rotation. Preserve both keys and consult the rotation owner. |
+| `review_required` (exit 2) | Stop. Some history or configuration is inconsistent with the registry, even if a candidate matched. Preserve the data for review. |
+| `registry_empty`, `no_match_no_history` or `no_match_with_history` (exit 2) | Verify the database and locate the registered configuration. An empty result does not authorize resetting a key or deleting records. |
+| No report (exit 1) | Check the supplied names, database access and row visibility. Ask the database owner to run the check if row security is active. Leave policies intact. |
+
+#### Rotate the identity key
+
 Identity-key rotation is a separate, fail-closed operation. Deploy the
 dual-key-capable schema and application while the existing key remains current
 and `EMAIL_PREFERENCE_IDENTITY_SECRET_PREVIOUS` is unset. Prepare a deployment
@@ -496,9 +544,9 @@ Store this endpoint secret as `RESEND_WEBHOOK_SECRET`.
 
 The hosted build includes several default-off email programs for clinics that
 sign up but have not finished setting up. None run on self-hosted deployments.
-Each is prospective: set the `*_ENABLED` flag and an exact ISO
-`*_ROLLOUT_AT` timestamp, and only clinics or leads whose trigger happens after
-that time are eligible. Every send goes through the shared preference and
+All but the come-back offer and the tool update are prospective: set the `*_ENABLED` flag and an
+exact ISO `*_ROLLOUT_AT` timestamp, and only clinics or leads whose trigger
+happens after that time are eligible. Every send goes through the shared preference and
 suppression gate with a versioned idempotency key, re-checks eligibility under
 the send lock, and never includes patient data.
 
@@ -508,9 +556,32 @@ the send lock, and never includes patient data.
 | First clinic win | `FIRST_CLINIC_WIN_ENABLED`, `FIRST_CLINIC_WIN_ROLLOUT_AT` | A note after the clinic's first real completed visit |
 | Checkout recovery | `CHECKOUT_RECOVERY_ENABLED`, `CHECKOUT_RECOVERY_ROLLOUT_AT` | Up to four plain-text follow-ups to registrations that never started a trial; unverified addresses get two |
 | Customer lifecycle | `CUSTOMER_LIFECYCLE_ENABLED`, `CUSTOMER_LIFECYCLE_ROLLOUT_AT` | Team-invite nudge, trial win-back, adoption tips, and a periodic Net Promoter question |
+| Come-back offer | `COMEBACK_OFFER_ACTIVE_AT`, `COMEBACK_OFFER_OTHERS_AT` | One email, once, to clinics that left without subscribing before the first-month price existed; sent by the customer lifecycle job |
 | Demo follow-up | `DEMO_FOLLOWUP_ENABLED`, `DEMO_FOLLOWUP_ROLLOUT_AT`, `LEAD_CAPTURE_SECRET` | Up to four notes to demo visitors who gave an email, never more than the demo gate disclosed |
 | Build follow-up | `BUILD_FOLLOWUP_ENABLED`, `BUILD_FOLLOWUP_ROLLOUT_AT` | A resume link and one offer of help after someone saves a guided signup by email |
 | Newsletter | `NEWSLETTER_SIGNUP_ENABLED`, `NEWSLETTER_FOLLOWUP_ENABLED`, `NEWSLETTER_FOLLOWUP_ROLLOUT_AT` | Confirmed newsletter signup and paced welcome email; see [newsletter-subscriptions.md](newsletter-subscriptions.md) |
+| Tool update | `TOOL_UPDATE_AT`, `TOOL_UPDATE_PREVIEW_TO`, `LEAD_CAPTURE_SECRET` | News of a new tool, once, to people who left their email on the website to hear about them |
+
+The come-back offer looks back, so it starts on ISO dates you choose. From
+`COMEBACK_OFFER_ACTIVE_AT` it goes to trial clinics that added their own clients
+and visits, and from `COMEBACK_OFFER_OTHERS_AT` to the rest. Leave the first
+blank to keep it off, or the second blank to hold the rest. Each group closes
+two weeks after its date. At most 40 emails go out a day, so a longer list takes
+several days. It leaves out clinics that were here in the 30 days before the
+first date, chose to self-host, already said why they stopped, were told an
+earlier email was the last one, or signed up with an address nobody confirmed.
+Once the first date is set, every run logs a `[comeback-offer]` line with counts
+of who is waiting, left out, emailed, and subscribed.
+
+The tool update goes to people who asked for it. The website sends each address
+to `/api/growth/leads` with `LEAD_CAPTURE_SECRET`, and the app keeps when they
+asked and which promise they saw. Set `TOOL_UPDATE_AT` to the ISO time the email
+should start going out. Everyone who asked before then gets it once, at most 40
+a day, within two weeks. It leaves out anyone who unsubscribed or already has an
+account. `TOOL_UPDATE_PREVIEW_TO` gets the same email within an hour of the
+deployment, whatever the date. Every run logs a `[tool-update]` line with counts
+of who is waiting and emailed. For the next tool, write its email in
+`packages/email` and change the tool name in `apps/web/lib/growth/tool-update.ts`.
 
 Personal follow-ups use `GROWTH_SENDER_NAME` as the display name and
 `GROWTH_SENDER_REPLY_TO` as the reply inbox; `GROWTH_BOOKING_URL` adds an
@@ -519,12 +590,14 @@ optional scheduling link. Answers to the signed `/feedback/stop-reason` and
 when it is set. Feedback links are signed with `EMAIL_PREFERENCE_SIGNING_SECRET`
 and only preselect an answer, so link scanners never submit one.
 
-Signup experiments are also hosted-only and default to 0%:
-`HOSTED_PREVIEW_PERCENT` sends that share of card-required signups into a 72-hour
-preview on sample data before the card step (email, texting, AI, uploads, and
-payments wait for a card-backed trial), and `HOSTED_BUILDER_PERCENT` sends that
-share to the guided `/start` signup. Assignment is a stable hash of the anonymous
-funnel visitor id. The platform-admin page compares the arms.
+New visitors to `/register` and `/start` get the same single-page signup.
+Hosted clinics can reopen a saved build or use `/start?walkthrough=1` for
+the guided setup. The legacy `HOSTED_BUILDER_PERCENT` setting still affects
+experiment reporting but no longer routes visitors.
+
+`HOSTED_PREVIEW_PERCENT` defaults to 0 and assigns a stable share of
+card-required signups to a 72-hour preview using the anonymous visitor ID.
+Email, texting, AI, uploads, and payments wait for a card-backed trial.
 
 ## Stripe Setup
 
@@ -634,19 +707,23 @@ subscriptions to a second account without moving existing clinics or
 clinic-owned client payments. Configure the complete `STRIPE_OPENVPM_*` group
 from `.env.example`, then check it with
 `node apps/web/scripts/verify-openvpm-subscription-account.mjs`, which verifies
-identity, prices, meter tiers, cancellation, and the registered webhook without
-creating a customer or subscription. Add an event destination at
+identity, the first-month coupon, prices, meter tiers, the customer portal, and
+the registered webhook without creating a customer or subscription. The portal
+must cancel at the end of the paid period and must not offer the previous
+monthly price. Add an event destination at
 `https://app.example.com/api/webhooks/stripe-openvpm-subscription` for the same
 six subscription events listed above.
 
 New registrations record the second account once `STRIPE_OPENVPM_ACCOUNT_ID` is
-set; existing clinics keep the original key, prices, portal, meters, and
-webhook. Each handler verifies its own secret and scopes every clinic lookup to
-its account, and unknown account ownership fails closed. Prices, meters, portal
-configuration, tax registrations, and payment-method settings are
-account-specific; never copy IDs between accounts. Once any clinic is assigned
-to the second account, keep its credentials, webhook, and the account-routing
-code in place. To stop new assignments, unset `STRIPE_OPENVPM_ACCOUNT_ID`.
+set. An existing clinic with no Stripe customer or subscription moves to it when
+it opens Checkout; one that has been billed keeps the original key, prices,
+portal, meters, and webhook. Each handler verifies its own secret and scopes
+every clinic lookup to its account, and unknown account ownership fails closed.
+Prices, meters, portal configuration, tax registrations, and payment-method
+settings are account-specific; never copy IDs between accounts. Once any clinic
+is assigned to the second account, keep its credentials, webhook, and the
+account-routing code in place. To stop new assignments, unset
+`STRIPE_OPENVPM_ACCOUNT_ID`.
 
 ## Scheduled Jobs
 
@@ -661,14 +738,15 @@ refuses to run. Hosted-only jobs return early on self-hosted deployments.
 | `backup` | 03:00 daily | Practice backups |
 | `file-replicas` | every 5 minutes | Copy attachments to the replica store |
 | `usage-reconcile` | hourly | Report usage that has not reached Stripe meters yet |
-| `billing-lifecycle` | 14:00 daily | Trial reminders and lapsed-trial handling |
+| `billing-lifecycle` | 14:00 daily | Trial reminders, lapsed-trial handling, and first-month renewal notices |
 | `first-clinic-win` | hourly | First-real-visit email (hosted, default-off) |
-| `setup-recovery` | 15:00 daily | Setup nudges (hosted) |
+| `setup-recovery` | 15:00 daily | Setup nudges during a preview, trial, or first paid month (hosted) |
 | `checkout-recovery` | hourly | Checkout follow-up (hosted, default-off) |
 | `demo-followup` | hourly | Demo visitor follow-up (hosted, default-off) |
 | `build-followup` | hourly | Guided signup follow-up (hosted, default-off) |
 | `customer-lifecycle` | 16:00 daily | Lifecycle email (hosted, default-off) |
 | `newsletter-followup` | hourly | Newsletter welcome email (default-off) |
+| `tool-update` | hourly | News of a new tool to people who asked (hosted, default-off) |
 | `wellness-billing` | 05:00 daily | Wellness plan billing |
 | `rate-limit-cleanup` | 04:30 daily | Expire rate-limit rows and Scribe transcripts, and delete form uploads never sent |
 | `auth-cleanup` | 04:45 daily | Expire auth tokens |
@@ -705,6 +783,7 @@ job-specific URLs (`CRON_HEARTBEAT_REMINDERS_URL`,
 `CRON_HEARTBEAT_CUSTOMER_LIFECYCLE_URL`,
 `CRON_HEARTBEAT_BUILD_FOLLOWUP_URL`,
 `CRON_HEARTBEAT_NEWSLETTER_FOLLOWUP_URL`,
+`CRON_HEARTBEAT_TOOL_UPDATE_URL`,
 `CRON_HEARTBEAT_WELLNESS_BILLING_URL`,
 `CRON_HEARTBEAT_RATE_LIMIT_CLEANUP_URL`,
 `CRON_HEARTBEAT_AUTH_CLEANUP_URL`,
@@ -735,10 +814,23 @@ pnpm db:seed
 ```
 
 The demo login shows one-click role buttons. Never give the demo production
-Stripe, SMS, or email credentials. To hand demo visitors' email addresses to the
-app for follow-up, set the same `LEAD_CAPTURE_SECRET` on the demo and app
-deployments; without it nothing is forwarded. `NEXT_PUBLIC_DEMO_URL` on the app
-points sign-up pages at the demo.
+Stripe, SMS, or email credentials. Visitors choose a role to enter the sample clinic.
+The demo issues a signed cookie after rate limiting and sends no email leads.
+`NEXT_PUBLIC_DEMO_URL` on the app points sign-up pages at the demo.
+
+All visitors share the one sample clinic, so whatever they enter stays until you
+clear it:
+
+```sh
+pnpm db:refresh-demo            # rehearse every step, then undo it
+pnpm db:refresh-demo --apply    # keep the result
+```
+
+This deletes everything entered in the sample clinic for good and fills in the
+sample data again, with visits from a week ago to a week ahead. It only touches
+the clinic whose staff use the sample `@neighborhoodvet.example.com` addresses,
+and refuses one with a subscription. Once the `DEMO_DATABASE_URL` repository
+secret is set, the `Refresh demo` workflow does this every night.
 
 ## Keeping operator data out of the repository
 

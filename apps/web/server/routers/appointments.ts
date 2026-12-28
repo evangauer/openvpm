@@ -1390,8 +1390,8 @@ export const appointmentsRouter = createRouter({
         patientId: z.string().guid(),
       }),
     )
-    .mutation(async ({ ctx, input }) =>
-      ctx.db.transaction(async (tx) => {
+    .mutation(async ({ ctx, input }) => {
+      const appointment = await ctx.db.transaction(async (tx) => {
         const [current] = await tx
           .select({
             id: appointments.id,
@@ -1512,8 +1512,14 @@ export const appointmentsRouter = createRouter({
           });
         }
         return updated;
-      }),
-    ),
+      });
+      await recordActivationAfterAppointmentCreated(
+        ctx.db,
+        ctx.practiceId,
+        "appointments.attachPatient",
+      );
+      return appointment;
+    }),
 
   delete: protectedProcedure
     .use(requireRole("admin", "veterinarian", "technician", "front_desk"))

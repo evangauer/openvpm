@@ -12,6 +12,10 @@ import {
   billingEnforced,
 } from "@/lib/billing/plans";
 import {
+  newSubscriptionBillingAccount,
+  subscriptionBillingEnv,
+} from "@/lib/billing/stripe-accounts";
+import {
   hostedRlsRoleViolations,
   inspectHostedRlsRole,
   shouldAssertHostedRlsRole,
@@ -73,6 +77,15 @@ const HOSTED_BILLING_ENV_NAMES = [
   "STRIPE_SUBSCRIPTION_WEBHOOK_SECRET",
   STRIPE_PRICE_CLOUD_LOCATION_ENV,
   STRIPE_PRICE_CLOUD_LOCATION_ANNUAL_ENV,
+];
+// Signup needs these on whichever Stripe account new clinics join. Without one
+// of them Checkout refuses to open, so catch it here and not at a signup.
+const NEW_CLINIC_BILLING_ENV_NAMES = [
+  "STRIPE_SECRET_KEY",
+  "STRIPE_SUBSCRIPTION_WEBHOOK_SECRET",
+  STRIPE_PRICE_CLOUD_LOCATION_ENV,
+  STRIPE_PRICE_CLOUD_LOCATION_ANNUAL_ENV,
+  "STRIPE_COUPON_FIRST_MONTH",
 ];
 const HOSTED_SUBSCRIPTION_TAX_ENV_NAME = "STRIPE_TAX_ENABLED";
 
@@ -180,6 +193,35 @@ function hostedEnvCheck(
           } missing`
         : presentDetail,
   };
+}
+
+function hostedBillingCheck(): { ok: boolean; detail: string } {
+  const account = newSubscriptionBillingAccount();
+  const names = new Set([
+    ...HOSTED_BILLING_ENV_NAMES,
+    ...NEW_CLINIC_BILLING_ENV_NAMES.map((name) =>
+      subscriptionBillingEnv(name, account),
+    ),
+    ...(account === "openvpm"
+      ? ["STRIPE_OPENVPM_BILLING_PORTAL_CONFIGURATION"]
+      : []),
+  ]);
+  const check = hostedEnvCheck([...names], "Hosted billing envs present");
+  if (!check.ok) return check;
+
+  // A price change moves the old price to its own setting. Finding the same
+  // price in both means the new one was never put in place.
+  const price = subscriptionBillingEnv(STRIPE_PRICE_CLOUD_LOCATION_ENV, account);
+  const previous = subscriptionBillingEnv(
+    "STRIPE_PRICE_CLOUD_LOCATION_PREVIOUS",
+    account,
+  );
+  return envValue(price) === envValue(previous)
+    ? {
+        ok: false,
+        detail: "The current monthly price is still the previous one",
+      }
+    : check;
 }
 
 async function hostedEmailCheck(): Promise<{ ok: boolean; detail: string }> {
@@ -641,10 +683,7 @@ export async function GET() {
       "Hosted core envs present",
     );
     checks.hostedAppUrls = hostedAppUrlCheck();
-    checks.hostedBilling = hostedEnvCheck(
-      HOSTED_BILLING_ENV_NAMES,
-      "Hosted billing envs present",
-    );
+    checks.hostedBilling = hostedBillingCheck();
     checks.hostedSubscriptionTax = hostedSubscriptionTaxCheck();
     const hostedStorageEnv = hostedStorageEnvCheck();
     checks.hostedStorage = hostedStorageEnv.ok
