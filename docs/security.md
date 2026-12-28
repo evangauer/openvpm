@@ -39,7 +39,7 @@ Every response gets a strict header set (`apps/web/lib/security-headers.js`, app
 
 ## Audit log
 
-Mutations are recorded to an `audit_log` table with the practice, user, IP address, action, entity, and a redacted copy of the change (`apps/web/lib/audit.ts`). Secret-like fields (passwords, tokens, keys) are stripped before storage. Audit writes are best-effort and never block or fail the underlying request.
+Mutations are recorded to an `audit_log` table with the practice, user, IP address, action, entity, and a redacted copy of the change (`apps/web/lib/audit.ts`). Secret-like fields (passwords, tokens, keys) are stripped before storage. Most audit writes are best-effort and never block or fail the underlying request. SOAP notes and chart notes are stricter: their entries hold record ids, never what was written, and a note is saved only together with its entry.
 
 ## Capability URLs
 

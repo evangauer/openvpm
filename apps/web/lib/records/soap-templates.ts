@@ -179,6 +179,37 @@ export function hasUnresolvedSoapTemplatePrompts(sections: {
   });
 }
 
+/**
+ * Markers Scribe asks the clinician to resolve: "[add]" where the visit did not
+ * cover something a note records, "[confirm]" beside a drug, dose or value it
+ * may have misheard, and "[inaudible]" carried over from the transcript. A
+ * note must not be signed while any remains.
+ */
+export const SCRIBE_REVIEW_MARKERS = ["[add]", "[confirm]", "[inaudible]"] as const;
+/** Also with more inside, such as "[confirm dose]"; "[add-on]" and "[add'l]" are words. */
+const REVIEW_MARKER_RE =
+  /\[\s*(?:add(?!-on\b)|confirm|inaudible)(?![\w'’])[^\]]*\]/i;
+
+export function hasUnresolvedScribeReviewMarkers(sections: {
+  [K in keyof SoapSections]?: string | null;
+}): boolean {
+  return Object.values(sections).some(containsScribeReviewMarker);
+}
+
+export function containsScribeReviewMarker(value: string | null | undefined): boolean {
+  // Compare only plain text. The editor can split a marker across inline
+  // nodes, which soapSectionText represents as whitespace.
+  const text = soapSectionText(value);
+  const joined = text.toLowerCase().replace(/\s+/g, "");
+  return (
+    REVIEW_MARKER_RE.test(text) ||
+    SCRIBE_REVIEW_MARKERS.some((marker) => joined.includes(marker))
+  );
+}
+
+export const SCRIBE_REVIEW_MARKER_MESSAGE =
+  "Resolve every [add], [confirm] and [inaudible] marker before finalizing.";
+
 export function soapTemplateSectionsFit(template: SoapTemplate): boolean {
   return Object.values(template.sections).every(
     (section) => soapSectionText(section).length <= SOAP_SECTION_MAX_LENGTH
