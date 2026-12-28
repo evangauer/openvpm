@@ -87,8 +87,16 @@ vi.mock("@/lib/recovery-hold", () => ({
 }));
 
 const resetAt = new Date("2099-01-01T00:00:00.000Z");
+// The only query of a run with these mocks: the practice's time zone.
+let practiceRow: { timezone: string } | undefined;
 const context = {
-  db: {} as never,
+  db: {
+    select: () => ({
+      from: () => ({
+        where: () => ({ limit: async () => (practiceRow ? [practiceRow] : []) }),
+      }),
+    }),
+  } as never,
   practiceId: "practice-1",
   userId: "user-1",
 };
@@ -104,6 +112,7 @@ function deferred<T = void>() {
 }
 
 beforeEach(() => {
+  practiceRow = { timezone: "America/New_York" };
   vi.stubEnv("AI_MODEL", "claude-sonnet-4-6");
   vi.stubEnv("ANTHROPIC_API_KEY", "sk-ant-test");
 
@@ -502,5 +511,43 @@ describe("runAgent rate limiting", () => {
     expect(mocks.rateLimit).not.toHaveBeenCalled();
     expect(mocks.generateText).not.toHaveBeenCalled();
     expect(mocks.recordUsage).not.toHaveBeenCalled();
+  });
+});
+
+describe("runAgent clinic time", () => {
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  async function systemPromptAt(now: string, timezone: string) {
+    vi.useFakeTimers({ now: new Date(now) });
+    practiceRow = { timezone };
+    await runAgent({ instruction: "Summarize today's appointments", context });
+    return mocks.generateText.mock.calls[0]![0].system as string;
+  }
+
+  it.each([
+    ["America/New_York", "Wednesday 2027-01-13, 15:00"],
+    ["Australia/Sydney", "Thursday 2027-01-14, 07:00"],
+  ])("tells the model the date and time in %s", async (timezone, expected) => {
+    const system = await systemPromptAt("2027-01-13T20:00:00Z", timezone);
+    expect(system).toContain(
+      `It is now ${expected} at the practice (time zone: ${timezone}).`,
+    );
+  });
+
+  it("falls back to UTC when the saved time zone is not a real one", async () => {
+    const system = await systemPromptAt("2027-01-13T20:00:00Z", "Mars/Base");
+    expect(system).toContain(
+      "It is now Wednesday 2027-01-13, 20:00 at the practice (time zone: UTC).",
+    );
+  });
+
+  it("does not call the model for a practice that is gone", async () => {
+    practiceRow = undefined;
+    await expect(
+      runAgent({ instruction: "Summarize today", context }),
+    ).rejects.toThrow("Practice not found");
+    expect(mocks.generateText).not.toHaveBeenCalled();
   });
 });
