@@ -21,7 +21,10 @@ import {
 } from "@/lib/request-ip";
 import { knownDeviceCookieFromHeader } from "@/lib/known-device";
 import { sessionVersionIsCurrent } from "@/lib/session-version";
-import { externallyVisibleRequestOrigin } from "@/lib/request-origin";
+import {
+  externallyVisibleRequestOrigin,
+  isOwnOrigin,
+} from "@/lib/request-origin";
 import { isPlatformAdmin } from "@/lib/platform-admin";
 import { noteAuthenticatedActivity } from "@/lib/activity/user-activity";
 import { scheduleTelemetryCheck } from "@/lib/telemetry/send";
@@ -441,7 +444,7 @@ export const portalProcedure = publicProcedure.use(
       type === "mutation" &&
       ctx.requestOrigin &&
       ctx.requestUrlOrigin &&
-      ctx.requestOrigin !== ctx.requestUrlOrigin
+      !isOwnOrigin(ctx.requestOrigin, ctx.requestUrlOrigin)
     ) {
       throw new TRPCError({ code: "FORBIDDEN", message: "Invalid request origin" });
     }

@@ -45,7 +45,7 @@ Mutations are recorded to an `audit_log` table with the practice, user, IP addre
 
 Public links are capability URLs: possession of the unguessable token is the credential, and the token grants only one narrow capability.
 
-- Client portal links (`/portal/<token>`) use a unique per-client access token and expose only that client's own data.
+- Client portal sign-in links (`/portal/access/<token>`) work once, for 15 minutes. Opening one starts a session that shows only that client's own data. It ends after 30 minutes without use, after seven days, or at sign-out.
 - The practice calendar feed (`/api/calendar/<token>`) uses a unique practice-level token that can be rotated, which invalidates every previously shared URL.
 
 ## Authentication
