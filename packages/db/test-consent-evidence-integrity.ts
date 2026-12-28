@@ -36,6 +36,8 @@ const ids = {
   deferredConsent: randomUUID(),
   deferredFile: randomUUID(),
   ordinaryFile: randomUUID(),
+  legacyConsent: randomUUID(),
+  legacyFile: randomUUID(),
   unreservedConsent: randomUUID(),
   restoreConsent: randomUUID(),
   restoreFile: randomUUID(),
@@ -302,6 +304,103 @@ try {
   }
   console.log("  ✓ system recovery is exact-byte, tenant-bound, and CAS-scoped");
 
+  // The first e-sign version saved a PDF without its fingerprint. Today's
+  // guards refuse such a row, so recreate it with triggers off.
+  const legacyKey = `${ids.practiceA}/consents/${ids.legacyFile}.pdf`;
+  await owner.begin(async (transaction) => {
+    const tx = transaction as unknown as Sql;
+    await tx`set local session_replication_role = replica`;
+    await tx`insert into files
+      (id, practice_id, uploaded_by, file_name, file_key, file_url, mime_type,
+       file_size_bytes, category, entity_type, entity_id, patient_id)
+      values (${ids.legacyFile}, ${ids.practiceA}, ${ids.userA}, 'legacy.pdf',
+        ${legacyKey}, ${`/api/files/${legacyKey}`}, 'application/pdf',
+        ${pdfSize}, 'consents', 'patient', ${ids.patientA}, ${ids.patientA})`;
+    await tx`insert into consent_requests
+      (id, practice_id, patient_id, created_by, token, expires_at, title,
+       body_text, status, signer_name, signed_at, file_id)
+      values (${ids.legacyConsent}, ${ids.practiceA}, ${ids.patientA},
+        ${ids.userA}, ${"e".repeat(64)}, clock_timestamp(), 'Legacy consent',
+        'Legacy disclosure', 'signed', 'Client A', clock_timestamp(),
+        ${ids.legacyFile})`;
+  });
+  const recordLegacy = async (
+    over: {
+      system?: "off";
+      practice?: string;
+      consent?: string;
+      file?: string;
+      key?: string;
+      size?: number;
+      checksum?: string;
+      storedAt?: null;
+    } = {},
+  ) =>
+    withPractice(app, ids.practiceA, async (tx) => {
+      await tx`select set_config('app.rls_bypass', ${over.system ?? "on"}, true)`;
+      const [row] = await tx`select record_legacy_signed_consent_file(
+        ${over.practice ?? ids.practiceA}, ${over.consent ?? ids.legacyConsent},
+        ${over.file ?? ids.legacyFile}, ${over.key ?? legacyKey},
+        ${over.size ?? pdfSize}, ${over.checksum ?? pdfHash},
+        ${over.storedAt === null ? null : new Date()}, 'etag-legacy', null
+      ) as recorded`;
+      return row?.recorded;
+    });
+  for (const [name, over] of Object.entries({
+    "tenant context": { system: "off" as const },
+    "another practice": { practice: ids.practiceB },
+    "another file": { file: ids.file },
+    "another key": { key: `${legacyKey}.old` },
+    "another size": { size: pdfSize + 1 },
+    "a malformed checksum": { checksum: "not-a-checksum" },
+    "no storage date": { storedAt: null },
+    "a form that already has its record": {
+      consent: ids.consent,
+      file: ids.file,
+      key: fileKey,
+    },
+  })) {
+    if ((await recordLegacy(over)) !== false) {
+      throw new Error(`legacy record accepted ${name}`);
+    }
+  }
+  const [stillLegacy] = await owner`select signed_file_key from consent_requests
+    where id = ${ids.legacyConsent}`;
+  if (stillLegacy?.signed_file_key !== null) {
+    throw new Error("a refused legacy record changed the form");
+  }
+  if ((await recordLegacy()) !== true || (await recordLegacy()) !== false) {
+    throw new Error("legacy record did not complete exactly once");
+  }
+  const [legacyRecord] = await owner`select consent.signer_name,
+      consent.signed_file_checksum_sha256 as checksum, file.storage_status,
+      (select count(*)::integer from audit_log
+        where entity_id = consent.id and action = 'record_signed_file') as notes,
+      (select count(*)::integer from file_storage_events
+        where file_id = file.id and event_kind = 'primary_recorded') as events,
+      has_function_privilege('public',
+        'record_legacy_signed_consent_file(uuid,uuid,uuid,text,integer,text,timestamptz,text,text)',
+        'execute') as public_execute
+    from consent_requests as consent join files as file on file.id = consent.file_id
+    where consent.id = ${ids.legacyConsent}`;
+  if (
+    legacyRecord?.signer_name !== "Client A" ||
+    legacyRecord?.checksum !== pdfHash ||
+    legacyRecord?.storage_status !== "available" ||
+    legacyRecord?.notes !== 1 ||
+    legacyRecord?.events !== 1 ||
+    legacyRecord?.public_execute !== false
+  ) {
+    throw new Error("legacy record is incomplete, unaudited, or public");
+  }
+  await expectRejected("completed legacy evidence is immutable", () =>
+    withPractice(app, ids.practiceA, (tx) =>
+      tx`update consent_requests set signed_file_checksum_sha256 = ${wrongHash}
+        where id = ${ids.legacyConsent} and practice_id = ${ids.practiceA}`,
+    ),
+  );
+  console.log("  ✓ legacy signed file is recorded once, in system context, with a note");
+
   await expectRejected("receipt expiry cannot be moved beyond the DB-time window", () =>
     withPractice(app, ids.practiceA, (tx) =>
       tx`insert into consent_receipt_capabilities
@@ -562,8 +661,10 @@ try {
 } finally {
   try {
     await owner`delete from consent_receipt_capabilities where id = ${ids.receipt}`;
-    await owner`delete from consent_requests where id in (${ids.consent}, ${ids.deferredConsent}, ${ids.unreservedConsent}, ${ids.restoreConsent}, ${ids.legacyRestoreConsent})`;
-    await owner`delete from files where id in (${ids.file}, ${ids.deferredFile}, ${ids.ordinaryFile}, ${ids.restoreFile}, ${ids.legacyRestoreFile})`;
+    await owner`delete from audit_log where practice_id = ${ids.practiceA}`;
+    await owner`delete from file_storage_events where practice_id = ${ids.practiceA}`;
+    await owner`delete from consent_requests where id in (${ids.consent}, ${ids.legacyConsent}, ${ids.deferredConsent}, ${ids.unreservedConsent}, ${ids.restoreConsent}, ${ids.legacyRestoreConsent})`;
+    await owner`delete from files where id in (${ids.file}, ${ids.legacyFile}, ${ids.deferredFile}, ${ids.ordinaryFile}, ${ids.restoreFile}, ${ids.legacyRestoreFile})`;
     await owner`delete from consent_forms where id = ${ids.restoreForm}`;
     await owner`delete from patients where id in (${ids.patientA}, ${ids.patientB})`;
     await owner`delete from clients where id in (${ids.clientA}, ${ids.clientB})`;

@@ -85,6 +85,14 @@ jobs:
           TOOL_UPDATE_DB_INTEGRATION: "1"
         run: pnpm --filter @openpims/web exec vitest run server/__tests__/tool-update.integration.test.ts
 
+      # A signed form from the first e-sign version must stop neither a restore
+      # nor a clinic's own export once the nightly backup has run.
+      - name: Verify old signed forms can be restored
+        if: matrix.test == 'disposable-restore'
+        env:
+          LEGACY_SIGNED_CONSENT_DB_INTEGRATION: "1"
+        run: pnpm --filter @openpims/web exec vitest run server/__tests__/legacy-signed-consents.integration.test.ts
+
       - name: Verify lab report intake and recovery
         if: matrix.test == 'golden-clinic'
         env:

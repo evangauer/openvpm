@@ -124,6 +124,10 @@ REVOKE ALL ON FUNCTION public.transition_signed_consent_file_storage(uuid,uuid,t
   FROM PUBLIC;
 GRANT EXECUTE ON FUNCTION public.transition_signed_consent_file_storage(uuid,uuid,text,text,integer,public.file_storage_status,public.file_storage_status,timestamptz,text,text)
   TO openpims_app;
+REVOKE ALL ON FUNCTION public.record_legacy_signed_consent_file(uuid,uuid,uuid,text,integer,text,timestamptz,text,text)
+  FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION public.record_legacy_signed_consent_file(uuid,uuid,uuid,text,integer,text,timestamptz,text,text)
+  TO openpims_app;
 REVOKE ALL ON FUNCTION public.delete_expired_consent_receipt_capabilities(timestamptz,integer)
   FROM PUBLIC;
 GRANT EXECUTE ON FUNCTION public.delete_expired_consent_receipt_capabilities(timestamptz,integer)

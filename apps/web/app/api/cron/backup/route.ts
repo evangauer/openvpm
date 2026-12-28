@@ -3,6 +3,7 @@ import { isNull } from "drizzle-orm";
 import { db } from "@openpims/db/client";
 import { practices } from "@openpims/db";
 import { backupKey, readPracticeExport } from "@/lib/backup/export";
+import { recordLegacySignedConsents } from "@/lib/backup/legacy-signed-consents";
 import {
   readPrimaryObject,
   readReplicaObject,
@@ -16,6 +17,7 @@ import {
 import { alertOps } from "@/lib/alerts";
 import { withSystem, withTenantReadOnlySnapshot } from "@/lib/tenant-db";
 import { cronAuthError } from "@/lib/cron-auth";
+import { errorReason } from "@/lib/db/error-reason";
 import { reportCronHeartbeat } from "@/lib/cron-heartbeat";
 import { formatDateInputForTimeZone } from "@/lib/date-input";
 import { checksumSha256Hex } from "@/lib/file-replication";
@@ -104,6 +106,13 @@ export async function GET(request: Request) {
   let needsRepair = 0;
 
   try {
+    // Runs first so tonight's backup already has the completed records. It must
+    // never keep a clinic from being backed up.
+    const legacyForms = await recordLegacySignedConsents(db).catch((error) => {
+      void alertOps("Old signed form repair failed", errorReason(error));
+      return { recorded: 0, stopped: [] };
+    });
+
     // Cross-tenant sweep → system context (RLS bypass).
     const allPractices = await withSystem(db, (tx) =>
       tx
@@ -216,9 +225,12 @@ export async function GET(request: Request) {
         }
         if (restoreErrors.length > 0) {
           needsRepair++;
+          const notRepaired = legacyForms.stopped
+            .filter((form) => form.practiceId === p.id)
+            .map((form) => `automatic repair stopped: ${form.reason}`);
           void alertOps(
             "Practice backup needs repair",
-            `practice ${p.id}: saved, but a restore would refuse it: ${restoreErrors.join("; ")}`,
+            `practice ${p.id}: saved, but a restore would refuse it: ${[...restoreErrors, ...notRepaired].join("; ")}`,
           );
         }
         ok++;
@@ -273,6 +285,7 @@ export async function GET(request: Request) {
         replicaOk,
         replicaFailed,
         needsRepair,
+        legacyFormsRecorded: legacyForms.recorded,
         notReached,
       },
     });
@@ -289,6 +302,7 @@ export async function GET(request: Request) {
       replicaOk,
       replicaFailed,
       needsRepair,
+      legacyFormsRecorded: legacyForms.recorded,
       notReached,
     });
   } catch (error) {
