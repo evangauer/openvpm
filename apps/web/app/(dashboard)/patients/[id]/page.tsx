@@ -723,9 +723,18 @@ export default function PatientDetailPage() {
       const vaccinations = vaccinationsResult.data;
       const soapNotes = soapNotesResult.data;
       const prescriptions = prescriptionsResult.data;
-      const { generateMedicalSummaryPdf } = await import("@/lib/pdf");
+      const { generateMedicalSummaryPdf, loadMedicalSummaryFont, medicalSummaryNeedsUnicodeFont } = await import("@/lib/pdf");
+      const font = medicalSummaryNeedsUnicodeFont({
+        practiceName: recordsPracticeName,
+        patient: patientData,
+        problems,
+        vaccinations,
+        soapNotes,
+        prescriptions,
+      }) ? await loadMedicalSummaryFont() : null;
 
       generateMedicalSummaryPdf({
+        font,
         practiceName: recordsPracticeName,
         practicePhone: recordsPracticePhone ?? undefined,
         patientName: patientData.name,

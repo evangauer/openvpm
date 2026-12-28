@@ -453,7 +453,14 @@ export function generatePrescriptionLabelPdf(
 // 3. Medical Record Summary PDF
 // ---------------------------------------------------------------------------
 
+export interface MedicalSummaryFonts {
+  regular: string;
+  bold: string;
+  italic: string;
+}
+
 export interface MedicalSummaryData {
+  font?: MedicalSummaryFonts | null;
   practiceName: string;
   practiceAddress?: string;
   practicePhone?: string;
@@ -512,8 +519,55 @@ export interface MedicalSummaryData {
   generatedDate?: string;
 }
 
+async function readPdfFont(path: string): Promise<string> {
+  const response = await fetch(path);
+  if (!response.ok) throw new Error(`Unable to load PDF font: ${path}`);
+  const bytes = new Uint8Array(await response.arrayBuffer());
+  let binary = "";
+  for (let i = 0; i < bytes.length; i += 8192) {
+    binary += String.fromCharCode(...bytes.subarray(i, i + 8192));
+  }
+  return btoa(binary);
+}
+
+export async function loadMedicalSummaryFont(): Promise<MedicalSummaryFonts | null> {
+  try {
+    const [regular, bold, italic] = await Promise.all([
+      readPdfFont("/fonts/NotoSans-Regular.ttf"),
+      readPdfFont("/fonts/NotoSans-Bold.ttf"),
+      readPdfFont("/fonts/NotoSans-Italic.ttf"),
+    ]);
+    return { regular, bold, italic };
+  } catch {
+    // Keep PDF export available with jsPDF's built-in font if Noto Sans is unavailable.
+    return null;
+  }
+}
+
+const BUILT_IN_FONT_LACKS =
+  /[^\t\n\r\x20-\x7e\xa0-\xff€‚ƒ„…†‡ˆ‰Š‹ŒŽ‘’“”•–—˜™š›œžŸ]/u;
+
+export function medicalSummaryNeedsUnicodeFont(value: unknown): boolean {
+  if (typeof value === "string") return BUILT_IN_FONT_LACKS.test(value);
+  if (Array.isArray(value)) return value.some(medicalSummaryNeedsUnicodeFont);
+  if (!value || typeof value !== "object") return false;
+  return Object.values(value as Record<string, unknown>).some(
+    medicalSummaryNeedsUnicodeFont,
+  );
+}
+
 export function generateMedicalSummaryPdf(data: MedicalSummaryData): jsPDF {
   const doc = createPdf();
+  const medicalFont = data.font?.regular ? "NotoSans" : FONT;
+  if (data.font?.regular) {
+    doc.addFileToVFS("NotoSans-Regular.ttf", data.font.regular);
+    doc.addFileToVFS("NotoSans-Bold.ttf", data.font.bold);
+    doc.addFileToVFS("NotoSans-Italic.ttf", data.font.italic);
+    doc.addFont("NotoSans-Regular.ttf", medicalFont, "normal", "Identity-H");
+    doc.addFont("NotoSans-Bold.ttf", medicalFont, "bold", "Identity-H");
+    doc.addFont("NotoSans-Italic.ttf", medicalFont, "italic", "Identity-H");
+    doc.setFont(medicalFont);
+}
   let y = PAGE_MARGIN;
 
   function writeWrappedText(

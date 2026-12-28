@@ -9,6 +9,30 @@ import {
 describe("medical summary header", () => {
   const source = readFileSync("lib/pdf.ts", "utf8");
 
+  it("embeds a Unicode font for Ukrainian patient data", () => {
+    const font = {
+      regular: readFileSync("public/fonts/NotoSans-Regular.ttf").toString("base64"),
+      bold: readFileSync("public/fonts/NotoSans-Bold.ttf").toString("base64"),
+      italic: readFileSync("public/fonts/NotoSans-Italic.ttf").toString("base64"),
+    };
+    const doc = generateMedicalSummaryPdf({
+      font,
+      practiceName: "Клініка",
+      patientName: "Луна",
+      species: "Canine",
+      clientName: "Ірина",
+      allergies: [],
+      problems: [],
+      vaccinations: [],
+      recentNotes: [],
+      prescriptions: [],
+      generatedDate: "11.07.2026",
+    });
+    expect(doc.output()).toContain("/FontFile2");
+    expect(source).toContain("NotoSans-Bold.ttf");
+    expect(source).toContain("NotoSans-Italic.ttf");
+  });
+
   it("stacks logo, clinic name, then the title so long names cannot collide", () => {
     const headerSection = source.slice(
       source.indexOf("export function generateMedicalSummaryPdf"),
