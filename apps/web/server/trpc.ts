@@ -498,7 +498,7 @@ export const protectedProcedure = t.procedure.use(
     if (
       type === "query" &&
       meta?.platformAdminRead === true &&
-      isPlatformAdmin(user.email)
+      isPlatformAdmin(user)
     ) {
       return next({
         ctx: {
