@@ -5,7 +5,9 @@ import {
   SOAP_TEMPLATE_PROMPT_MARKER,
   applySoapTemplateToSections,
   getSoapTemplateById,
+  hasUnresolvedScribeReviewMarkers,
   hasUnresolvedSoapTemplatePrompts,
+  SCRIBE_REVIEW_MARKERS,
   soapTemplateSectionsFit,
 } from "../soap-templates";
 
@@ -114,5 +116,78 @@ describe("SOAP note templates", () => {
     );
 
     expect(next).toEqual(template!.sections);
+  });
+});
+
+describe("Scribe review markers", () => {
+  it("finds each marker Scribe writes, in any section and any case", () => {
+    for (const marker of SCRIBE_REVIEW_MARKERS) {
+      expect(
+        hasUnresolvedScribeReviewMarkers({
+          subjective: "Vomiting since Tuesday.",
+          plan: `Maropitant 1 mg/kg ${marker.toUpperCase()} SQ once.`,
+        }),
+      ).toBe(true);
+    }
+    expect(
+      hasUnresolvedScribeReviewMarkers({ objective: "Weight [add]" }),
+    ).toBe(true);
+  });
+
+  it("finds markers inside formatted note text", () => {
+    expect(
+      hasUnresolvedScribeReviewMarkers({
+        assessment: "<p>Gastroenteritis</p><ul><li>Dehydration [confirm]</li></ul>",
+      }),
+    ).toBe(true);
+  });
+
+  it("finds inline formatting that splits an unresolved marker", () => {
+    expect(
+      hasUnresolvedScribeReviewMarkers({ plan: "&#91;con<strong>firm</strong>&#93;" }),
+    ).toBe(true);
+  });
+
+  it("checks visible text across editor nodes and ignores formatting attributes", () => {
+    expect(hasUnresolvedScribeReviewMarkers({
+      plan: '<span title="[add]">Reviewed</span>',
+    })).toBe(false);
+    expect(hasUnresolvedScribeReviewMarkers({
+      objective: "<p>[in<em>aud</em>ible]</p>",
+    })).toBe(true);
+  });
+
+  it("finds markers that hold a few words", () => {
+    for (const plan of [
+      "Maropitant [confirm dose] SQ",
+      "<p>Maropitant [Confirm: 1 mg/kg]</p>",
+      "Owner said [inaudible 0:12] overnight",
+      "[add weight]",
+      "Maropitant [confirm?] SQ",
+      "Maropitant [confirm-dose] SQ",
+      "Owner said [inaudible...] and [Inaudible\u2026]",
+    ]) {
+      expect(hasUnresolvedScribeReviewMarkers({ plan })).toBe(true);
+    }
+  });
+
+  it("finds a marker between results written with < and >", () => {
+    expect(
+      hasUnresolvedScribeReviewMarkers({ objective: "BUN <30 [confirm], ALT >100" }),
+    ).toBe(true);
+    expect(
+      hasUnresolvedScribeReviewMarkers({ objective: "T4 <LOD [confirm], TSH >0.5" }),
+    ).toBe(true);
+  });
+
+  it("passes a reviewed note, including ordinary brackets", () => {
+    expect(
+      hasUnresolvedScribeReviewMarkers({
+        subjective: "Owner reports vomiting [x3 overnight].",
+        objective: "T 39.1 C [rectal], T4 [add-on], BUN <30, ALT >100",
+        assessment: null,
+        plan: "Recheck in 3 days [additional labs, confirmed by owner] [add'l CBC].",
+      }),
+    ).toBe(false);
   });
 });

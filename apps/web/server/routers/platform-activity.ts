@@ -15,7 +15,7 @@ import { loadSelfHostedInstanceSummary } from "@/lib/admin/self-hosted-instances
 const operatorReadProcedure = protectedProcedure
   .meta({ platformAdminRead: true })
   .use(async ({ ctx, next }) => {
-    if (!isPlatformAdmin(ctx.session?.user?.email)) {
+    if (!isPlatformAdmin(ctx.session?.user)) {
       throw new TRPCError({
         code: "FORBIDDEN",
         message: "Platform admin access only.",

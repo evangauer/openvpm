@@ -139,7 +139,7 @@ Structured data models queryable by AI agents. Signed webhook events for agent s
 | **UI**           | shadcn/ui + Radix UI + Tailwind CSS                                |
 | **API**          | tRPC dashboard API + versioned `/api/v1` REST                      |
 | **Database**     | PostgreSQL 16 + Drizzle ORM                                        |
-| **Auth**         | NextAuth.js, role-based access, optional TOTP MFA, recovery codes  |
+| **Auth**         | NextAuth.js, role-based access, revocable sessions                 |
 | **Events**       | Signed webhook delivery for integrations                           |
 | **Email/SMS**    | Resend + Telnyx SMS (Twilio fallback)                              |
 | **Payments**     | Stripe                                                             |
@@ -185,7 +185,7 @@ Dashboard tRPC routers cover the product's clinic workflows, including patients,
 
 - **Multi-tenancy:** Tenant-scoped application queries plus database row-level security for clinic-owned data
 - **RBAC:** Admin, Veterinarian, Technician, Front Desk, and read-only Viewer roles enforced at the API layer
-- **Auth:** NextAuth.js with bcrypt password hashing, database sessions, optional TOTP MFA, recovery codes, and privileged-action confirmation
+- **Auth:** NextAuth.js with bcrypt password hashing and sign-in rate limits. Every request re-checks the account, so a password reset or a removed staff member ends their open sessions. Two-step sign-in is not built yet; it is on the [roadmap](ROADMAP.md).
 - **Headers:** CSP, HSTS, Permissions-Policy, X-Content-Type-Options, X-Frame-Options, X-XSS-Protection, Referrer-Policy
 - **Audit:** Audit records for security-sensitive and high-risk clinical and financial workflows; coverage is expanded as workflows mature
 
