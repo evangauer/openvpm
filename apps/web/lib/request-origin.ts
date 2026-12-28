@@ -1,3 +1,5 @@
+import { normalizeAppBaseUrl } from "@/lib/app-url";
+
 function firstHeaderValue(value: string | null): string | null {
   const first = value?.split(",", 1)[0]?.trim();
   return first || null;
@@ -27,9 +29,22 @@ export function externallyVisibleRequestOrigin(
   }
 }
 
+/**
+ * Whether a browser's Origin is this site: the address it used, or the site's
+ * own address from settings. The second still holds behind a proxy that ends
+ * HTTPS without passing that on.
+ */
+export function isOwnOrigin(origin: string, requestOrigin: string): boolean {
+  return (
+    origin === requestOrigin ||
+    origin === normalizeAppBaseUrl(process.env.NEXT_PUBLIC_APP_URL) ||
+    origin === normalizeAppBaseUrl(process.env.NEXTAUTH_URL)
+  );
+}
+
 export function isSameOriginRequest(
   request: Pick<Request, "headers" | "url">,
 ): boolean {
   const origin = request.headers.get("origin");
-  return !origin || origin === externallyVisibleRequestOrigin(request);
+  return !origin || isOwnOrigin(origin, externallyVisibleRequestOrigin(request));
 }

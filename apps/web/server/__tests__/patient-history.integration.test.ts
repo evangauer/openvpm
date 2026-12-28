@@ -12,7 +12,13 @@ import {
   addFinalizedSoapAddendum,
   replaceFinalizedSoapNote,
 } from "@/lib/records/soap-lifecycle";
-import { buildPatientHistoryQuery } from "../patient-history";
+import { soapSectionText } from "@/lib/records/soap-content";
+import {
+  DAMAGED_NOTES,
+  SAVED_NOTES,
+  TYPED_NOTES,
+} from "@/lib/records/__tests__/saved-notes";
+import { buildPatientHistoryQuery, visibleClinicalText } from "../patient-history";
 import { recordsRouter } from "../routers/records";
 
 const repoRoot = resolve(process.cwd(), "../..");
@@ -224,6 +230,7 @@ describeWithPatientHistoryPostgres(
               finalizedAt: new Date("2026-08-13T14:00:00.000Z"),
               finalizedBy: userA.id,
               finalizerName: "Synthetic Clinician A",
+              objective: "BUN <30, ALT >100",
               plan: String.raw`Literal 50%_off\plan`,
               createdAt: new Date("2026-08-13T14:00:00.000Z"),
             },
@@ -600,6 +607,25 @@ describeWithPatientHistoryPostgres(
           query: "PRIVATE_",
         });
         expect(privateNotes.total).toBe(0);
+
+        const labResults = await caller().searchPatientHistory({
+          patientId: patientA.id,
+          query: "BUN <30, ALT >100",
+        });
+        expect(labResults.items.map((item) => item.id)).toEqual([literalSoap.id]);
+
+        // Search reads a note exactly as the chart shows it.
+        for (const saved of [
+          ...TYPED_NOTES,
+          ...[...SAVED_NOTES, ...DAMAGED_NOTES].map(([html]) => html),
+          "<o:p>Typed as &amp;lt;b&amp;gt; and it&#39;s kept&nbsp;</o:p><BR />",
+          "Recheck\n\n  ALT >100",
+        ]) {
+          const [row] = await ownerDb.execute<{ shown: string }>(
+            drizzleSql`select ${visibleClinicalText(drizzleSql`${saved}`)} as shown`,
+          );
+          expect(row!.shown).toBe(soapSectionText(saved));
+        }
 
         const literal = await caller().searchPatientHistory({
           patientId: patientA.id,

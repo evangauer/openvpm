@@ -6,6 +6,7 @@ import { createTRPCClient, httpBatchLink, TRPCClientError } from "@trpc/client";
 import superjson from "superjson";
 import type { AppRouter } from "../server/routers/_app";
 import { Button } from "../components/ui/button";
+import { soapVisibleText } from "../lib/records/soap-content";
 import { useOnlineStatus } from "../lib/use-online-status";
 import {
   fieldTotals,
@@ -943,7 +944,7 @@ export function FieldApp() {
                           {Object.entries(n.sections).map(([key, text]) => (
                             <p key={key} className="whitespace-pre-wrap">
                               <strong>{key}: </strong>
-                              {text.replace(/<[^>]*>/g, " ")}
+                              {soapVisibleText(text)}
                             </p>
                           ))}
                         </div>
