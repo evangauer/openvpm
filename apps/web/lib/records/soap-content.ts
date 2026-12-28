@@ -177,6 +177,27 @@ export function soapSectionHtml(value: string | null | undefined): string {
     .join("");
 }
 
+const SECTION_NAMES = {
+  subjective: "Subjective",
+  objective: "Objective",
+  assessment: "Assessment",
+  plan: "Plan",
+} as const;
+
+/** Says which sections are too long to save. Formatting counts toward the limit. */
+export function soapLengthMessage(sections: {
+  [K in keyof typeof SECTION_NAMES]?: string | null;
+}): string | null {
+  const messages = Object.entries(SECTION_NAMES).flatMap(([key, name]) => {
+    const length = sections[key as keyof typeof SECTION_NAMES]?.length ?? 0;
+    const over = length - SOAP_SECTION_MAX_LENGTH;
+    if (over <= 0) return [];
+    const characters = over === 1 ? "character" : "characters";
+    return `${name} is ${over.toLocaleString("en-US")} ${characters} too long to save.`;
+  });
+  return messages.join(" ") || null;
+}
+
 export function normalizeSoapSection(
   value: string | null | undefined
 ): string | undefined {

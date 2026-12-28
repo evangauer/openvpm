@@ -2,6 +2,8 @@ import { describe, expect, it } from "vitest";
 import {
   hasSoapContent,
   normalizeSoapSection,
+  SOAP_SECTION_MAX_LENGTH,
+  soapLengthMessage,
   soapSectionHtml,
   soapSectionText,
   soapVisibleText,
@@ -69,6 +71,16 @@ describe("SOAP content helpers", () => {
     // It would read on to the next quote, and drop the text before it.
     expect(soapSectionHtml('<p class="mb-2>Grade 3 murmur</p><p class="x">BAR</p>')).toBe(
       '<p>Grade 3 murmur</p><p class="x">BAR</p>',
+    );
+  });
+
+  it("says which sections are too long to save", () => {
+    const plan = "x".repeat(SOAP_SECTION_MAX_LENGTH);
+    expect(soapLengthMessage({ subjective: null, plan })).toBeNull();
+    expect(
+      soapLengthMessage({ objective: `${plan}x`, plan: plan + "x".repeat(1_499) }),
+    ).toBe(
+      "Objective is 1 character too long to save. Plan is 1,499 characters too long to save.",
     );
   });
 

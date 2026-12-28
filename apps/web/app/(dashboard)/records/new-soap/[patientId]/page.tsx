@@ -30,6 +30,7 @@ import { toast } from "sonner";
 import {
   hasSoapContent,
   normalizeSoapSection,
+  soapLengthMessage,
   soapSectionText,
 } from "@/lib/records/soap-content";
 import {
@@ -169,7 +170,14 @@ export default function NewSoapNotePage() {
     assessment,
     plan,
   });
-  const canSubmit = canSave && !hasTemplatePrompts && !hasReviewMarkers;
+  const tooLong = soapLengthMessage({
+    subjective,
+    objective,
+    assessment,
+    plan,
+  });
+  const canSubmit =
+    canSave && !hasTemplatePrompts && !hasReviewMarkers && !tooLong;
   const selectedTemplate = getSoapTemplateById(selectedTemplateId);
 
   const {
@@ -328,9 +336,10 @@ export default function NewSoapNotePage() {
         } else {
           setSaveState("error");
           toast.error(
-            error instanceof Error
-              ? error.message
-              : "SOAP draft could not be saved",
+            soapLengthMessage(sections) ??
+              (error instanceof Error
+                ? error.message
+                : "SOAP draft could not be saved"),
           );
         }
         return null;
@@ -1235,6 +1244,10 @@ export default function NewSoapNotePage() {
           ) : hasReviewMarkers ? (
             <p className="text-sm text-amber-700 dark:text-amber-300">
               {SCRIBE_REVIEW_MARKER_MESSAGE}
+            </p>
+          ) : tooLong ? (
+            <p className="text-sm text-amber-700 dark:text-amber-300">
+              {tooLong}
             </p>
           ) : null}
           <Button
