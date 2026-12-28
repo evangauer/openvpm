@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 
 const mocks = vi.hoisted(() => ({
   recordAuditLog: vi.fn(async () => undefined),
@@ -350,5 +350,24 @@ describe("waitlist display join scoping", () => {
       /eq\(appointmentWaitlist\.practiceId, ctx\.practiceId\),\s*eq\(appointmentWaitlist\.status, current\.status\),\s*activePracticePredicate\(ctx\.practiceId\),\s*isNull\(appointmentWaitlist\.deletedAt\)/
     );
     expect(source).toContain("Waitlist status changed. Refresh and try again.");
+  });
+});
+
+describe("staff waitlist list page", () => {
+  const pagePath = new URL(
+    "../../app/(dashboard)/schedule/waitlist/page.tsx",
+    import.meta.url
+  );
+
+  it("exists and reads only the waiting list through the existing list procedure", () => {
+    expect(existsSync(pagePath)).toBe(true);
+    const source = readFileSync(pagePath, "utf8");
+    expect(source).toContain('trpc.waitlist.list.useQuery({ status: "waiting" })');
+  });
+
+  it("stays read-only: no add, status change, or slot matching mutations", () => {
+    const source = readFileSync(pagePath, "utf8");
+    expect(source).not.toContain("useMutation");
+    expect(source).not.toMatch(/trpc\.waitlist\.(add|setStatus|matchesForSlot)/);
   });
 });
