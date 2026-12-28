@@ -19,6 +19,7 @@ import {
   locations,
 } from "@openpims/db";
 import { rateLimit } from "@/lib/rate-limit";
+import { lockPracticeForExternalSideEffects } from "@/lib/recovery-hold";
 import { dateInputTimeUtcInstant } from "@/lib/date-input";
 import {
   appointmentCreatedWebhookPayload,
@@ -200,6 +201,7 @@ async function getLivePage(db: any, slug: string) {
         eq(bookingPages.published, true),
         isNull(bookingPages.deletedAt),
         isNull(practices.deletedAt),
+        eq(practices.recoveryHold, false),
       ),
     )
     .limit(1);
@@ -551,6 +553,12 @@ export const bookingRouter = createRouter({
 
       const { practice, config } = await getLivePage(ctx.db, input.slug);
       assertBookingBillingAccess(practice);
+
+      // A hold may have started since the page lookup. Recheck while taking
+      // a shared row lock and keep it until the booking transaction commits.
+      if (!(await lockPracticeForExternalSideEffects(ctx.db, practice.id))) {
+        throw pageNotFound();
+      }
 
       const intake = await resolveBookingIntake(ctx.db, practice.id, config);
       const refreshIntake = () =>

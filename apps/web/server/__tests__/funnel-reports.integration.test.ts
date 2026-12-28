@@ -6,8 +6,13 @@ import { drizzle } from "drizzle-orm/postgres-js";
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 import * as schema from "@openpims/db";
 import type { Database } from "@openpims/db/client";
+import { computeActivationRecovery } from "@/lib/admin/activation-recovery";
 import { computeActivationFunnel } from "@/lib/admin/activation-funnel";
 import { computeJourneyFunnel } from "@/lib/admin/journey-funnel";
+import {
+  projectActivationMilestone,
+  reconcileConversionMilestones,
+} from "@/lib/conversion-milestones";
 import { reconcileRegistrationFirstTouches } from "@/lib/funnel-events-server";
 
 // The unit tests check the text of these queries. This runs them, because the
@@ -52,6 +57,9 @@ integration("signup and activation reports (PostgreSQL)", () => {
 
   afterEach(async () => {
     await db.delete(schema.funnelEvents);
+    await db.delete(schema.appointments);
+    await db.delete(schema.patients);
+    await db.delete(schema.locations);
     await db.delete(schema.clients);
     await db.delete(schema.practiceConversionMilestones);
     await db.delete(schema.practices);
@@ -101,6 +109,7 @@ integration("signup and activation reports (PostgreSQL)", () => {
       })
       .returning();
     const practiceId = practice!.id;
+    await db.insert(schema.locations).values({ practiceId, name: "Main", isPrimary: true });
     await db.insert(schema.practiceConversionMilestones).values([
       {
         practiceId,
@@ -259,6 +268,74 @@ integration("signup and activation reports (PostgreSQL)", () => {
   });
 
   describe("clinic progress", () => {
+    it("requires the booked patient and its own client, and repairs stale activation", async () => {
+      const practiceId = await clinic({ activated: true, card: true });
+      const unrelated = await addClient(practiceId);
+      const clientId = await addClient(practiceId);
+      const [patient] = await db.insert(schema.patients).values({
+        practiceId, clientId, name: "Pippin", species: "canine",
+      }).returning();
+      const patientId = patient!.id;
+      const startTime = new Date(Date.now() + DAY);
+      const slot = { practiceId, startTime, endTime: new Date(+startTime + 30 * MINUTE) };
+      await db.insert(schema.appointments).values([
+        slot, { ...slot, clientId }, { ...slot, patientId },
+        { ...slot, patientId, clientId: unrelated },
+      ]);
+      expect(await projectActivationMilestone(db, practiceId)).toBe(false);
+      expect((await reconcileConversionMilestones(db)).activationsRepaired).toBe(1);
+      const before = await computeActivationFunnel(db, 30);
+      expect(before.totals).toMatchObject({ activated: 0, paymentMethodCollected: 1 });
+      expect(before.stalls.clientNoAppointment).toBe(1);
+      expect((await computeActivationRecovery(db))[0]?.realAppointmentCount).toBe(0);
+      expect(before.dataQuality.missingActivationMilestones).toBe(0);
+
+      const [linked] = await db.insert(schema.appointments)
+        .values({ ...slot, patientId, clientId }).returning();
+      expect((await computeActivationFunnel(db, 30)).dataQuality.missingActivationMilestones).toBe(1);
+      expect(await projectActivationMilestone(db, practiceId)).toBe(true);
+      const [evidence] = await client!`
+        select evidence_key, occurred_at from practice_conversion_milestones
+        where practice_id = ${practiceId} and milestone = 'activated'
+      `;
+      expect(evidence!.evidence_key).toBe(`client:${clientId}|appointment:${linked!.id}`);
+      expect(new Date(evidence!.occurred_at)).toEqual(linked!.createdAt);
+      expect((await computeActivationRecovery(db))[0]?.realAppointmentCount).toBe(1);
+      expect(await projectActivationMilestone(db, practiceId)).toBe(false);
+      await client!`update appointments set deleted_at = now() where id = ${linked!.id}`;
+      await reconcileConversionMilestones(db);
+      expect((await computeActivationFunnel(db, 30)).totals.activated).toBe(1);
+      expect((await reconcileConversionMilestones(db)).activationsRepaired).toBe(0);
+    });
+
+    it("rejects sample records on any side and replaces earlier unrelated evidence", async () => {
+      const practiceId = await clinic({ activated: true });
+      const clientId = await addClient(practiceId);
+      const [pet] = await db.insert(schema.patients).values({
+        practiceId, clientId, name: "Pippin", species: "canine",
+      }).returning();
+      const [visit] = await db.insert(schema.appointments).values({
+        practiceId, clientId, patientId: pet!.id,
+        startTime: new Date(), endTime: new Date(Date.now() + 30 * MINUTE),
+      }).returning();
+      expect((await reconcileConversionMilestones(db)).activationsRepaired).toBe(1);
+      const [row] = await client!`
+        select evidence_key, occurred_at from practice_conversion_milestones
+        where practice_id = ${practiceId} and milestone = 'activated'
+      `;
+      expect(row!.evidence_key).toBe(`client:${clientId}|appointment:${visit!.id}`);
+      expect(new Date(row!.occurred_at)).toEqual(visit!.createdAt);
+      for (const demoData of [
+        { patientIds: [pet!.id] }, { clientIds: [clientId] }, { appointmentIds: [visit!.id] },
+      ]) {
+        await client!`update practices set settings = ${JSON.stringify({ demoData })}::text::jsonb
+          where id = ${practiceId}`;
+        expect(await projectActivationMilestone(db, practiceId)).toBe(false);
+        await reconcileConversionMilestones(db);
+        expect((await computeActivationFunnel(db, 30)).totals.activated).toBe(0);
+      }
+    });
+
     it("treats a real client as proof that the clinic reached its workspace", async () => {
       await addClient(await clinic({ card: true }));
 

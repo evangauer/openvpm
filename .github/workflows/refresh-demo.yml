@@ -1,0 +1,66 @@
+name: Refresh demo
+
+# Visitors to the public demo share one sample clinic. Every night this deletes
+# what they entered and fills the schedule in again around today. Started by
+# hand it is a rehearsal that undoes every change, unless "apply" is ticked.
+
+on:
+  schedule:
+    - cron: "10 8 * * *" # 3:10 or 4:10 am in New York, the sample clinic's time zone
+  workflow_dispatch:
+    inputs:
+      apply:
+        description: Keep the result instead of rehearsing
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  # The queue that demo migrations use, so the two never overlap.
+  group: apply-migrations-demo
+  queue: max
+  cancel-in-progress: false
+
+jobs:
+  demo:
+    name: demo
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
+        with:
+          node-version-file: .nvmrc
+          cache: "pnpm"
+      - run: pnpm install --frozen-lockfile
+
+      - name: Check environment is configured
+        id: configured
+        env:
+          DATABASE_URL: ${{ secrets.DEMO_DATABASE_URL }}
+        run: |
+          if [ -z "$DATABASE_URL" ]; then
+            echo "::notice::DEMO_DATABASE_URL is not set — skipping demo."
+            echo "ready=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "ready=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Refresh the sample clinic
+        if: steps.configured.outputs.ready == 'true'
+        env:
+          DATABASE_URL: ${{ secrets.DEMO_DATABASE_URL }}
+          TZ: America/New_York
+          APPLY: ${{ github.event_name == 'schedule' || inputs.apply }}
+        run: |
+          if [ "$APPLY" = "true" ]; then
+            pnpm db:refresh-demo --apply
+          else
+            pnpm db:refresh-demo
+          fi

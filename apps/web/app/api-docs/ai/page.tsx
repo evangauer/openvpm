@@ -233,7 +233,8 @@ Content-Type: application/json`}
           <p className="mt-4 text-sm text-gray-500">
             Admins can create webhook subscriptions in Settings or through the
             <code>webhooks.create</code> API. The signing secret is returned once
-            at creation time.
+            at creation time. Use a public HTTPS destination that accepts the
+            POST directly. OpenVPM does not follow redirects.
           </p>
         </Section>
 

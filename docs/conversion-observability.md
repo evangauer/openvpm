@@ -14,13 +14,18 @@ conversion evidence below.
 | Milestone                | Exact source                                                                                                                         | Occurrence time                                     |
 | ------------------------ | ------------------------------------------------------------------------------------------------------------------------------------ | --------------------------------------------------- |
 | Registered               | committed `practices` row                                                                                                            | `practices.created_at`                              |
-| Activated                | earliest non-demo client plus earliest non-demo appointment                                                                          | later of practice, client, and appointment creation |
+| Activated                | earliest non-demo appointment linked to its patient and matching client in the same practice                                                                          | latest creation time of practice, client, patient and appointment |
 | Payment method collected | signed subscription `checkout.session.completed` with `mode=subscription`, `payment_method_collection=always`, and a subscription id | signed Stripe `event.created`                       |
 | First positive payment   | signed subscription `invoice.payment_succeeded` with `amount_paid > 0`, valid currency, and a subscription id                        | signed Stripe `event.created`                       |
 
 `observed_at` is when the projection first saw evidence. It is never used as a
 conversion timestamp. Reconciliation may repair `occurred_at` to an earlier
-exact source event but never moves it later.
+exact source event. For activation it can also replace a false match with a
+later qualifying visit, or remove the derived activation if no match exists.
+This changes no source records. Sample IDs on any of the three records exclude
+the booking. A later soft deletion preserves historical evidence. Attaching a
+patient triggers another check, using creation times rather than an inferred
+time of attachment.
 
 Current `billing_status=active` is reported separately as current state. It does
 not prove when a payment happened. A subscription id does not prove that a card

@@ -27,7 +27,8 @@ export default defineConfig({
       !process.env.CI &&
       process.env.AMBULATORY_E2E !== "1" &&
       process.env.PATIENT_DOCUMENTS_E2E !== "1" &&
-      process.env.COMMUNITY_CHECKIN_E2E !== "1",
+      process.env.COMMUNITY_CHECKIN_E2E !== "1" &&
+      process.env.FIRST_VISIT_E2E !== "1",
     timeout: 30000,
   },
 });

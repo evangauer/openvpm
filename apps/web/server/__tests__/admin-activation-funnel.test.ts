@@ -317,7 +317,7 @@ describe("admin activation funnel", () => {
     const source = readFileSync("lib/admin/activation-funnel.ts", "utf8");
 
     // Demo ids seeded into practices.settings.demoData never count.
-    expect(source).toContain("p.settings -> 'demoData' -> 'clientIds'");
+    expect(source).toContain("activationAppointments(sql`p.id`, sql`p.settings`)");
     expect(source).toContain("p.settings -> 'demoData' -> 'appointmentIds'");
     // Soft-deleted/test practices are excluded from cohorts.
     expect(source).toContain("p.deleted_at is null");
