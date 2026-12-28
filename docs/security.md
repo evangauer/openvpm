@@ -39,13 +39,13 @@ Every response gets a strict header set (`apps/web/lib/security-headers.js`, app
 
 ## Audit log
 
-Mutations are recorded to an `audit_log` table with the practice, user, IP address, action, entity, and a redacted copy of the change (`apps/web/lib/audit.ts`). Secret-like fields (passwords, tokens, keys) are stripped before storage. Audit writes are best-effort and never block or fail the underlying request.
+Mutations are recorded to an `audit_log` table with the practice, user, IP address, action, entity, and a redacted copy of the change (`apps/web/lib/audit.ts`). Secret-like fields (passwords, tokens, keys) are stripped before storage. Most audit writes are best-effort and never block or fail the underlying request. SOAP notes and chart notes are stricter: their entries hold record ids, never what was written, and a note is saved only together with its entry.
 
 ## Capability URLs
 
 Public links are capability URLs: possession of the unguessable token is the credential, and the token grants only one narrow capability.
 
-- Client portal links (`/portal/<token>`) use a unique per-client access token and expose only that client's own data.
+- Client portal sign-in links (`/portal/access/<token>`) work once, for 15 minutes. Opening one starts a session that shows only that client's own data. It ends after 30 minutes without use, after seven days, or at sign-out.
 - The practice calendar feed (`/api/calendar/<token>`) uses a unique practice-level token that can be rotated, which invalidates every previously shared URL.
 
 ## Authentication

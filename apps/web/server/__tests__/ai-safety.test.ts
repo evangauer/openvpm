@@ -1,7 +1,10 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { readFileSync } from "node:fs";
 import { SOAP_SECTION_MAX_LENGTH } from "@/lib/records/soap-content";
-import { SOAP_NOTE_TEMPLATES } from "@/lib/records/soap-templates";
+import {
+  SCRIBE_REVIEW_MARKER_MESSAGE,
+  SOAP_NOTE_TEMPLATES,
+} from "@/lib/records/soap-templates";
 
 const mocks = vi.hoisted(() => ({
   recordAuditLog: vi.fn(async () => undefined),
@@ -178,6 +181,16 @@ describe("AI SOAP note safety", () => {
       source: "scribe",
     });
 
+    expect(mocks.recordAuditLog).not.toHaveBeenCalled();
+    expect(insertValues).toHaveBeenLastCalledWith({
+      practiceId: PRACTICE_ID,
+      userId: USER_ID,
+      action: "createSoapFromAI",
+      entityType: "ai",
+      entityId: NOTE_ID,
+      ipAddress: null,
+      changes: { patientId: PATIENT_ID, appointmentId: APPOINTMENT_ID, noteId: NOTE_ID },
+    });
     expect(insertValues).toHaveBeenCalledWith(
       expect.objectContaining({
         patientId: PATIENT_ID,
@@ -222,6 +235,30 @@ describe("AI SOAP note safety", () => {
     });
 
     expect(select).not.toHaveBeenCalled();
+    expect(insertValues).not.toHaveBeenCalled();
+  });
+
+  it("refuses to save unresolved Scribe review markers", async () => {
+    const { db, insertValues } = createDb({
+      selectResults: [
+        [{ id: PRACTICE_ID }],
+        [{ id: PATIENT_ID }],
+        [{ id: APPOINTMENT_ID, doctorId: USER_ID, status: "in_exam" }],
+      ],
+    });
+
+    await expect(
+      callerWithDb(db).createSoapFromAI({
+        patientId: PATIENT_ID,
+        appointmentId: APPOINTMENT_ID,
+        plan: "Maropitant 1 mg/kg [confirm] SQ",
+        source: "scribe",
+      }),
+    ).rejects.toMatchObject({
+      code: "BAD_REQUEST",
+      message: SCRIBE_REVIEW_MARKER_MESSAGE,
+    });
+
     expect(insertValues).not.toHaveBeenCalled();
   });
 

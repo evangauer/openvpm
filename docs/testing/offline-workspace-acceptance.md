@@ -72,6 +72,15 @@ pastes, storage failure combined with automatic locking, and service-worker
 update waiting/activation with an existing draft. The worker update changes
 only the public cache version in the test proxy; clinical routes stay real.
 
+The same run covers signing out on a shared computer. Unsaved text gets a
+warning, every open tab leaves the records, and the client portal clears its
+other tabs too. A PDF or image opened in a tab of its own stays there until
+someone closes it. Back never shows a page the browser kept in memory after
+sign-out. A lost connection still brings a signed-in person's page back, and
+keeps a corrected note open with its text.
+Under automation only full Chromium keeps pages in memory, so check Back by hand
+in Safari.
+
 A persistent-profile test closes and restarts the browser process. Chromium
 must reopen offline directly. The pinned WebKit automation has also been
 observed losing its cached shell across a process restart. That branch records

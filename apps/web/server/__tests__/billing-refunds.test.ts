@@ -164,6 +164,7 @@ describe("billing refunds", () => {
         [cardPayment], // payment lookup
         [paidInvoice], // invoice identity
         [], // no existing refund
+        [paidInvoice], // invoice once its row is locked
         [], // adjustments
       ],
     });
@@ -208,7 +209,7 @@ describe("billing refunds", () => {
 
   it("audits only a due date that the refund actually persisted", async () => {
     const { db, insertValues, updateSet } = createDb({
-      selectResults: [[cardPayment], [paidInvoice], [], []],
+      selectResults: [[cardPayment], [paidInvoice], [], [paidInvoice], []],
     });
 
     await callerWithDb(db).refundPayment({
@@ -305,7 +306,7 @@ describe("billing refunds", () => {
 
   it("surfaces a Stripe refund failure and records nothing", async () => {
     const { db } = createDb({
-      selectResults: [[cardPayment], [paidInvoice], [], []],
+      selectResults: [[cardPayment], [paidInvoice], [], [paidInvoice], []],
     });
     const errorSpy = vi
       .spyOn(console, "error")
@@ -337,7 +338,7 @@ describe("billing refunds", () => {
       externalId: null,
     };
     const { db, insertValues } = createDb({
-      selectResults: [[manualPayment], [paidInvoice], [], []],
+      selectResults: [[manualPayment], [paidInvoice], [], [paidInvoice], []],
     });
 
     await callerWithDb(db).refundPayment({

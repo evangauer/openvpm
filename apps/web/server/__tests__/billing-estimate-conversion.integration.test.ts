@@ -129,7 +129,7 @@ function assertSingleDomainRejection(
 }
 
 describeWithPostgres("atomic estimate conversion PostgreSQL contract", () => {
-  it("serializes competing invoices and rolls back conversion failures under RLS", async () => {
+  it("serializes competing invoices, credits and payments and rolls back conversion failures under RLS", async () => {
     const adminUrl = process.env.DATABASE_URL?.trim();
     if (!adminUrl) throw new Error("DATABASE_URL is required");
     const hostname = new URL(adminUrl).hostname;
@@ -1079,6 +1079,86 @@ describeWithPostgres("atomic estimate conversion PostgreSQL contract", () => {
           ),
         );
       expect(actualInvoices).toHaveLength(1);
+
+      // Credits and payments on one invoice take turns. The row is held until
+      // both requests are waiting for it, so neither can rely on having read
+      // the balance after the other finished.
+      const settlementFixture = await createFixture();
+      const settleTogether = async (
+        ...actions: Array<["credit" | "payment", string]>
+      ) => {
+        const invoiceId = randomUUID();
+        await ownerDb.insert(schema.invoices).values({
+          id: invoiceId,
+          practiceId: settlementFixture.practiceId,
+          clientId: settlementFixture.clientId,
+          patientId: settlementFixture.patientId,
+          status: "sent",
+          subtotal: "100.00",
+          total: "100.00",
+          paidAmount: "0.00",
+        });
+        let race!: Promise<PromiseSettledResult<unknown>[]>;
+        await ownerSql!.begin(async (holdTx) => {
+          await (holdTx as unknown as SqlClient)`
+            select id from invoices where id = ${invoiceId} for update
+          `;
+          race = Promise.allSettled(
+            actions.map(([kind, amount]) => {
+              const input = { invoiceId, operationId: randomUUID(), amount };
+              return kind === "credit"
+                ? caller(settlementFixture).applyInvoiceAdjustment({
+                    ...input,
+                    type: "credit",
+                  })
+                : caller(settlementFixture).recordPayment({
+                    ...input,
+                    method: "cash",
+                  });
+            }),
+          );
+          await waitForBlockedQueries(
+            adminSql,
+            databaseName,
+            actions.length,
+            "%invoices%",
+          );
+        });
+        const results = await within(race, "invoice settlement");
+        assertNoDeadlock(results);
+        const [invoice] = await ownerSql!<
+          Array<{ status: string; settled: string }>
+        >`
+          select status, paid_amount + coalesce((
+            select sum(amount) from invoice_adjustments
+            where invoice_id = invoices.id
+          ), 0) as settled
+          from invoices where id = ${invoiceId}
+        `;
+        return { results, invoice };
+      };
+
+      for (const second of ["credit", "payment"] as const) {
+        const { results, invoice } = await settleTogether(
+          ["credit", "60.00"],
+          [second, "60.00"],
+        );
+        assertSingleDomainRejection(results, "BAD_REQUEST");
+        expect(invoice).toEqual({ status: "sent", settled: "60.00" });
+      }
+      // Two that fit are both kept, and the one that finishes the balance
+      // marks the invoice paid.
+      const exactSettlement = await settleTogether(
+        ["credit", "60.00"],
+        ["payment", "40.00"],
+      );
+      expect(
+        exactSettlement.results.map((result) => result.status),
+      ).toEqual(["fulfilled", "fulfilled"]);
+      expect(exactSettlement.invoice).toEqual({
+        status: "paid",
+        settled: "100.00",
+      });
 
       const [postRouteNoContext] = await appSql<Array<{ count: number }>>`
         select count(*)::int as count from invoices

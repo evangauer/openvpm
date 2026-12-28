@@ -143,7 +143,7 @@ import { envFlagEnabled } from "@/lib/env-bool";
  * gated by the PLATFORM_ADMIN_EMAILS allowlist (not the practice "admin" role).
  */
 const platformAdminProcedure = protectedProcedure.meta({ platformAdminRead: true }).use(async ({ ctx, next }) => {
-  if (!isPlatformAdmin(ctx.session?.user?.email)) {
+  if (!isPlatformAdmin(ctx.session?.user)) {
     throw new TRPCError({
       code: "FORBIDDEN",
       message: "Platform admin access only.",
@@ -1102,7 +1102,7 @@ function conversionContext(value: unknown) {
 export const adminRouter = createRouter({
   /** Am I a platform admin? (drives whether the /admin nav shows.) */
   isPlatformAdmin: protectedProcedure.query(({ ctx }) => {
-    return isPlatformAdmin(ctx.session?.user?.email);
+    return isPlatformAdmin(ctx.session?.user);
   }),
 
   /** Bounded, recipient-free verification-email recovery queue. */
