@@ -1,4 +1,5 @@
-import jsPDF from "jspdf";
+import type jsPDF from "jspdf";
+import { createPdf } from "@/lib/pdf-text";
 import { soapSectionText } from "@/lib/records/soap-content";
 
 // ---------------------------------------------------------------------------
@@ -110,7 +111,7 @@ export interface InvoiceData {
 }
 
 export function generateInvoicePdf(data: InvoiceData): jsPDF {
-  const doc = new jsPDF();
+  const doc = createPdf();
   let y = PAGE_MARGIN;
 
   // --- Header: Practice info -------------------------------------------------
@@ -329,7 +330,7 @@ export function generatePrescriptionLabelPdf(
   data: PrescriptionLabelData,
 ): jsPDF {
   // 4" x 2" landscape at 72 DPI  ➜  288 x 144 points
-  const doc = new jsPDF({ format: [144, 288], orientation: "landscape" });
+  const doc = createPdf({ format: [144, 288], orientation: "landscape" });
 
   // Convert points to mm for internal use (1 pt = 0.3528 mm)
   const W = 288 * 0.3528; // ~101.6 mm
@@ -475,7 +476,7 @@ export interface MedicalSummaryData {
 }
 
 export function generateMedicalSummaryPdf(data: MedicalSummaryData): jsPDF {
-  const doc = new jsPDF();
+  const doc = createPdf();
   let y = PAGE_MARGIN;
 
   function writeWrappedText(
@@ -964,7 +965,7 @@ export interface VaccinationCertificateData {
 export function generateVaccinationCertificatePdf(
   data: VaccinationCertificateData,
 ): jsPDF {
-  const doc = new jsPDF();
+  const doc = createPdf();
   let y = PAGE_MARGIN;
 
   doc.setFont(FONT, "bold");
@@ -1240,7 +1241,7 @@ function drawCertificateFooter(
 export function generateVaccinationHistoryCertificatePdf(
   data: StaffVaccinationCertificateData,
 ): jsPDF {
-  const doc = new jsPDF();
+  const doc = createPdf();
   let y = drawCertificateHeader(doc, data, "VACCINATION CERTIFICATE");
   y = drawCertificateIdentity(doc, data, y);
 
@@ -1334,7 +1335,7 @@ export function generateVaccinationHistoryCertificatePdf(
 export function generateRabiesVaccinationCertificatePdf(
   data: RabiesVaccinationCertificateData,
 ): jsPDF {
-  const doc = new jsPDF();
+  const doc = createPdf();
   let y = drawCertificateHeader(doc, data, "RABIES VACCINATION CERTIFICATE");
   y = drawCertificateIdentity(doc, data, y);
 
@@ -1452,7 +1453,7 @@ export interface ReportPdfData {
 }
 
 export function generateReportPdf(data: ReportPdfData): jsPDF {
-  const doc = new jsPDF({
+  const doc = createPdf({
     orientation: data.columns.length > 4 ? "landscape" : "portrait",
   });
   const margin = 16;
@@ -1574,7 +1575,7 @@ export interface DischargeInstructionsData {
 export function generateDischargeInstructions(
   data: DischargeInstructionsData,
 ): jsPDF {
-  const doc = new jsPDF();
+  const doc = createPdf();
   let y = PAGE_MARGIN;
 
   // Header
