@@ -81,7 +81,6 @@ import {
 import {
   PATIENT_WEIGHT_MAX_KG,
   PATIENT_WEIGHT_MIN_KG,
-  PATIENT_WEIGHT_STEP,
   isPatientWeightInputValid,
 } from "@/lib/records/patient-weight-policy";
 import {
@@ -97,12 +96,8 @@ import {
   VITALS_PAIN_SCORE_MIN,
   VITALS_RESPIRATORY_RATE_MAX_BPM,
   VITALS_RESPIRATORY_RATE_MIN_BPM,
-  VITALS_TEMPERATURE_MAX_C,
-  VITALS_TEMPERATURE_MIN_C,
-  VITALS_TEMPERATURE_STEP,
   VITALS_WEIGHT_MAX_KG,
   VITALS_WEIGHT_MIN_KG,
-  VITALS_WEIGHT_STEP,
   isVitalsOptionalBodyConditionInputValid,
   isVitalsOptionalCapillaryRefillInputValid,
   isVitalsOptionalHeartRateInputValid,
@@ -113,15 +108,17 @@ import {
   isVitalsOptionalWeightInputValid,
 } from "@/lib/records/vitals-policy";
 import { PATIENT_SPECIES_EMOJI } from "@/lib/patients/species";
+import { type BodyConditionScale } from "@/lib/ambulatory-workspace";
 import {
-  celsiusToFahrenheit,
-  fahrenheitToCelsius,
-  kilogramsToPounds,
-  poundsToKilograms,
-  roundClinicalMeasurement,
-  type BodyConditionScale,
-  type MeasurementSystem,
-} from "@/lib/ambulatory-workspace";
+  formatTemperature,
+  formatWeight,
+  temperatureEntryBounds,
+  temperatureInputToCelsius,
+  weightEntryBounds,
+  weightInputToKilograms,
+  type ClinicUnits,
+} from "@/lib/clinic-units";
+import { MALFORMED_ENTRY_MESSAGE, useEntryUnits } from "@/lib/use-entry-units";
 
 function PatientChartChunkLoading() {
   return (
@@ -262,42 +259,6 @@ function initialVitalsForm(): VitalsFormState {
   };
 }
 
-function canonicalMeasurementInput(
-  value: string,
-  converter: ((value: number) => number) | undefined,
-  scale: number,
-): string {
-  const trimmed = value.trim();
-  if (!trimmed || !converter) return trimmed;
-  const parsed = Number(trimmed);
-  if (!Number.isFinite(parsed)) return trimmed;
-  return String(roundClinicalMeasurement(converter(parsed), scale));
-}
-
-function formatClinicalTemperature(
-  value: number | string | null | undefined,
-  measurementSystem: MeasurementSystem,
-): string {
-  if (value === null || value === undefined || value === "") return "—";
-  const parsed = Number(value);
-  if (!Number.isFinite(parsed)) return "—";
-  return measurementSystem === "us_customary"
-    ? `${roundClinicalMeasurement(celsiusToFahrenheit(parsed))} F`
-    : `${roundClinicalMeasurement(parsed)} C`;
-}
-
-function formatClinicalWeight(
-  value: number | string | null | undefined,
-  measurementSystem: MeasurementSystem,
-): string {
-  if (value === null || value === undefined || value === "") return "—";
-  const parsed = Number(value);
-  if (!Number.isFinite(parsed)) return "—";
-  return measurementSystem === "us_customary"
-    ? `${roundClinicalMeasurement(kilogramsToPounds(parsed))} lb`
-    : `${roundClinicalMeasurement(parsed, 3)} kg`;
-}
-
 function PatientDetailErrorPanel({ message }: { message: string }) {
   return (
     <div className="rounded-lg border border-destructive bg-destructive/10 p-4 text-sm text-destructive">
@@ -379,8 +340,6 @@ export default function PatientDetailPage() {
   } = trpc.records.settings.useQuery();
   const ambulatoryEnabled =
     recordsSettings?.ambulatoryWorkspace.enabled === true;
-  const chartMeasurementSystem =
-    recordsSettings?.ambulatoryWorkspace.measurementSystem ?? "metric";
   const chartBodyConditionScale =
     recordsSettings?.ambulatoryWorkspace.bodyConditionScale ?? 9;
   const fieldVisitLocationsQuery = trpc.appointments.listLocations.useQuery(
@@ -515,11 +474,22 @@ export default function PatientDetailPage() {
     Boolean(
       weightMeasuredInstant && weightMeasuredInstant.getTime() <= Date.now(),
     );
-  const canonicalPatientWeight = canonicalMeasurementInput(
+  // Null only while the page shows its loading or error state below.
+  const {
+    entryUnits: weightEntryUnit,
+    malformed: malformedWeight,
+    formProps: weightFormProps,
+  } = useEntryUnits(verifiedRecordsSettings?.units.weightEntryUnit ?? null, {
     weightKg,
-    chartMeasurementSystem === "us_customary" ? poundsToKilograms : undefined,
-    3,
-  );
+  });
+  const canonicalPatientWeight = weightEntryUnit
+    ? weightInputToKilograms(
+        weightKg,
+        weightEntryUnit,
+        PATIENT_WEIGHT_MIN_KG,
+        PATIENT_WEIGHT_MAX_KG,
+      )
+    : "";
   const addWeight = trpc.patients.addWeight.useMutation({
     onSuccess: () => {
       toast.success("Weight recorded");
@@ -532,6 +502,7 @@ export default function PatientDetailPage() {
   const canSubmitWeight =
     canManagePatientDetail &&
     isPatientWeightInputValid(canonicalPatientWeight) &&
+    malformedWeight.length === 0 &&
     weightTimeValid &&
     !addWeight.isPending;
 
@@ -630,6 +601,7 @@ export default function PatientDetailPage() {
 
   const patientData = patient;
   const recordsTimeZone = verifiedRecordsSettings.timezone;
+  const chartUnits = verifiedRecordsSettings.units;
   const recordsPracticeName =
     verifiedRecordsSettings.name ?? "Veterinary Practice";
   const recordsPracticePhone = verifiedRecordsSettings.phone;
@@ -660,9 +632,7 @@ export default function PatientDetailPage() {
   );
   const latestWeightKg = patient.weights[0]?.weightKg;
   const latestWeight = latestWeightKg
-    ? ambulatoryProfile.measurementSystem === "us_customary"
-      ? `${roundClinicalMeasurement(kilogramsToPounds(Number(latestWeightKg)))} lb`
-      : `${roundClinicalMeasurement(Number(latestWeightKg), 3)} kg`
+    ? formatWeight(latestWeightKg, chartUnits.weightEntryUnit)
     : "Not recorded";
   const latestVisit = recentVisitsQuery.data?.[0];
   const latestSnapshotVitals = snapshotVitalsQuery.data?.find(
@@ -674,9 +644,9 @@ export default function PatientDetailPage() {
   const latestVitalsSummary = latestSnapshotVitals
     ? [
         latestSnapshotVitals.temperatureC != null
-          ? formatClinicalTemperature(
+          ? formatTemperature(
               latestSnapshotVitals.temperatureC,
-              ambulatoryProfile.measurementSystem,
+              chartUnits.temperatureUnit,
             )
           : null,
         latestSnapshotVitals.heartRateBpm != null
@@ -686,9 +656,9 @@ export default function PatientDetailPage() {
           ? "RR " + latestSnapshotVitals.respiratoryRateBpm
           : null,
         latestSnapshotVitals.weightKg != null
-          ? formatClinicalWeight(
+          ? formatWeight(
               latestSnapshotVitals.weightKg,
-              ambulatoryProfile.measurementSystem,
+              chartUnits.weightEntryUnit,
             )
           : null,
       ]
@@ -1571,39 +1541,31 @@ export default function PatientDetailPage() {
             </p>
             {canManagePatientDetail && (
               <form
+                {...weightFormProps}
                 onSubmit={handleRecordWeight}
                 className="rounded-lg border border-border bg-card p-4"
               >
                 <div className="flex flex-col gap-3 sm:flex-row sm:items-end sm:justify-between">
                   <div className="w-full sm:max-w-xs">
                     <label className="mb-1 block text-xs font-medium text-muted-foreground">
-                      Weight (
-                      {chartMeasurementSystem === "us_customary" ? "lb" : "kg"})
+                      Weight ({weightEntryUnit})
                     </label>
                     <input
                       type="number"
-                      min={
-                        chartMeasurementSystem === "us_customary"
-                          ? roundClinicalMeasurement(
-                              kilogramsToPounds(PATIENT_WEIGHT_MIN_KG),
-                              3,
-                            )
-                          : PATIENT_WEIGHT_MIN_KG
-                      }
-                      max={
-                        chartMeasurementSystem === "us_customary"
-                          ? roundClinicalMeasurement(
-                              kilogramsToPounds(PATIENT_WEIGHT_MAX_KG),
-                              3,
-                            )
-                          : PATIENT_WEIGHT_MAX_KG
-                      }
-                      step={PATIENT_WEIGHT_STEP}
+                      name="weightKg"
+                      {...(weightEntryUnit
+                        ? weightEntryBounds(
+                            weightEntryUnit,
+                            PATIENT_WEIGHT_MIN_KG,
+                            PATIENT_WEIGHT_MAX_KG,
+                          )
+                        : { disabled: true })}
                       value={weightKg}
                       required
                       aria-invalid={
-                        weightKg.trim().length > 0 &&
-                        !isPatientWeightInputValid(canonicalPatientWeight)
+                        malformedWeight.length > 0 ||
+                        (weightKg.trim().length > 0 &&
+                          !isPatientWeightInputValid(canonicalPatientWeight))
                       }
                       onChange={(event) => setWeightKg(event.target.value)}
                       className="w-full rounded-md border border-border bg-background px-2 py-1.5 text-sm outline-none focus:ring-2 focus:ring-primary/30"
@@ -1640,14 +1602,20 @@ export default function PatientDetailPage() {
                     {addWeight.isPending ? "Saving..." : "Record weight"}
                   </Button>
                 </div>
+                {malformedWeight.length > 0 ? (
+                  <p className="mt-2 text-xs text-destructive" role="alert">
+                    {MALFORMED_ENTRY_MESSAGE}
+                  </p>
+                ) : null}
               </form>
             )}
 
             {patient.weights && patient.weights.length > 0 ? (
               <>
-                {chartMeasurementSystem === "metric" ? (
-                  <WeightTrendChart data={weightTrend} />
-                ) : null}
+                <WeightTrendChart
+                  data={weightTrend}
+                  unit={chartUnits.weightEntryUnit}
+                />
                 <div className="overflow-x-auto rounded-lg border border-border">
                   <table className="w-full text-sm">
                     <thead>
@@ -1656,11 +1624,7 @@ export default function PatientDetailPage() {
                           Date
                         </th>
                         <th className="px-4 py-3 text-left font-medium text-muted-foreground">
-                          Weight (
-                          {chartMeasurementSystem === "us_customary"
-                            ? "lb"
-                            : "kg"}
-                          )
+                          Weight ({chartUnits.weightEntryUnit})
                         </th>
                         <th className="px-4 py-3 text-left font-medium text-muted-foreground">
                           Recorded By
@@ -1686,9 +1650,9 @@ export default function PatientDetailPage() {
                             )}
                           </td>
                           <td className="px-4 py-3 font-medium">
-                            {formatClinicalWeight(
+                            {formatWeight(
                               weight.weightKg,
-                              chartMeasurementSystem,
+                              chartUnits.weightEntryUnit,
                             )}
                           </td>
                           <td className="px-4 py-3 text-muted-foreground">
@@ -1708,7 +1672,7 @@ export default function PatientDetailPage() {
                                 <WeightCorrectionDialog
                                   patientId={patient.id}
                                   weight={weight}
-                                  measurementSystem={chartMeasurementSystem}
+                                  weightUnit={chartUnits.weightEntryUnit}
                                   timeZone={recordsSettingsTimeZone}
                                   onSaved={() => {
                                     void refreshPatientDetail();
@@ -1733,7 +1697,7 @@ export default function PatientDetailPage() {
           <VitalsTab
             patientId={patient.id}
             timeZone={recordsTimeZone}
-            measurementSystem={chartMeasurementSystem}
+            units={chartUnits}
             bodyConditionScale={chartBodyConditionScale}
             canRecordVitals={canRecordVitals}
             canCorrectClinicalRecords={canCorrectClinicalRecords}
@@ -1806,14 +1770,14 @@ export default function PatientDetailPage() {
 function VitalsTab({
   patientId,
   timeZone,
-  measurementSystem,
+  units,
   bodyConditionScale,
   canRecordVitals,
   canCorrectClinicalRecords,
 }: {
   patientId: string;
   timeZone?: string | null;
-  measurementSystem: MeasurementSystem;
+  units: ClinicUnits;
   bodyConditionScale: BodyConditionScale;
   canRecordVitals: boolean;
   canCorrectClinicalRecords: boolean;
@@ -1852,23 +1816,29 @@ function VitalsTab({
   });
 
   const [form, setForm] = useState<VitalsFormState>(() => initialVitalsForm());
+  const { entryUnits, malformed, formProps } = useEntryUnits(units, {
+    temperatureC: form.temperatureC,
+    weightKg: form.weightKg,
+  });
   const set =
-    (k: keyof VitalsFormState) => (e: React.ChangeEvent<HTMLInputElement>) =>
-      setForm((f) => ({ ...f, [k]: e.target.value }));
+    (k: keyof VitalsFormState) => (e: React.ChangeEvent<HTMLInputElement>) => {
+      const value = e.target.value;
+      setForm((f) => ({ ...f, [k]: value }));
+    };
   const num = (v?: string) => {
     if (v === undefined || v.trim() === "") return undefined;
     const n = Number(v);
     return Number.isFinite(n) ? n : undefined;
   };
-  const canonicalTemperature = canonicalMeasurementInput(
+  const canonicalTemperature = temperatureInputToCelsius(
     form.temperatureC,
-    measurementSystem === "us_customary" ? fahrenheitToCelsius : undefined,
-    1,
+    entryUnits.temperatureUnit,
   );
-  const canonicalWeight = canonicalMeasurementInput(
+  const canonicalWeight = weightInputToKilograms(
     form.weightKg,
-    measurementSystem === "us_customary" ? poundsToKilograms : undefined,
-    3,
+    entryUnits.weightEntryUnit,
+    VITALS_WEIGHT_MIN_KG,
+    VITALS_WEIGHT_MAX_KG,
   );
   const hasVitalsFormContent = Object.values(form).some(
     (value) => value.trim().length > 0,
@@ -1876,6 +1846,7 @@ function VitalsTab({
   const canSubmitVitals =
     canRecordVitals &&
     hasVitalsFormContent &&
+    malformed.length === 0 &&
     isVitalsOptionalTemperatureInputValid(canonicalTemperature) &&
     isVitalsOptionalHeartRateInputValid(form.heartRateBpm) &&
     isVitalsOptionalRespiratoryRateInputValid(form.respiratoryRateBpm) &&
@@ -1915,33 +1886,22 @@ function VitalsTab({
     <div className="space-y-6">
       {canRecordVitals && (
         <form
+          {...formProps}
           onSubmit={submit}
           className="rounded-lg border border-border bg-card p-4"
         >
           <div className="grid grid-cols-2 gap-3 sm:grid-cols-3">
             <div>
               <label className="mb-1 block text-xs font-medium text-muted-foreground">
-                Temp ({measurementSystem === "us_customary" ? "F" : "C"})
+                Temp ({entryUnits.temperatureUnit})
               </label>
               <input
                 type="number"
-                min={
-                  measurementSystem === "us_customary"
-                    ? roundClinicalMeasurement(
-                        celsiusToFahrenheit(VITALS_TEMPERATURE_MIN_C),
-                      )
-                    : VITALS_TEMPERATURE_MIN_C
-                }
-                max={
-                  measurementSystem === "us_customary"
-                    ? roundClinicalMeasurement(
-                        celsiusToFahrenheit(VITALS_TEMPERATURE_MAX_C),
-                      )
-                    : VITALS_TEMPERATURE_MAX_C
-                }
-                step={VITALS_TEMPERATURE_STEP}
+                name="temperatureC"
+                {...temperatureEntryBounds(entryUnits.temperatureUnit)}
                 value={form.temperatureC}
                 aria-invalid={
+                  malformed.includes("temperatureC") ||
                   !isVitalsOptionalTemperatureInputValid(canonicalTemperature)
                 }
                 onChange={set("temperatureC")}
@@ -1986,26 +1946,19 @@ function VitalsTab({
             </div>
             <div>
               <label className="mb-1 block text-xs font-medium text-muted-foreground">
-                Weight ({measurementSystem === "us_customary" ? "lb" : "kg"})
+                Weight ({entryUnits.weightEntryUnit})
               </label>
               <input
                 type="number"
-                min={
-                  measurementSystem === "us_customary"
-                    ? roundClinicalMeasurement(
-                        kilogramsToPounds(VITALS_WEIGHT_MIN_KG),
-                        3,
-                      )
-                    : VITALS_WEIGHT_MIN_KG
-                }
-                max={
-                  measurementSystem === "us_customary"
-                    ? Math.floor(kilogramsToPounds(VITALS_WEIGHT_MAX_KG))
-                    : VITALS_WEIGHT_MAX_KG
-                }
-                step={VITALS_WEIGHT_STEP}
+                name="weightKg"
+                {...weightEntryBounds(
+                  entryUnits.weightEntryUnit,
+                  VITALS_WEIGHT_MIN_KG,
+                  VITALS_WEIGHT_MAX_KG,
+                )}
                 value={form.weightKg}
                 aria-invalid={
+                  malformed.includes("weightKg") ||
                   !isVitalsOptionalWeightInputValid(canonicalWeight)
                 }
                 onChange={set("weightKg")}
@@ -2090,6 +2043,11 @@ function VitalsTab({
             placeholder="Notes (optional)"
             className="mt-3 w-full rounded-md border border-border bg-background px-2 py-1.5 text-sm outline-none focus:ring-2 focus:ring-primary/30"
           />
+          {malformed.length > 0 ? (
+            <p className="mt-2 text-xs text-destructive" role="alert">
+              {MALFORMED_ENTRY_MESSAGE}
+            </p>
+          ) : null}
           <div className="mt-3 flex justify-end">
             <Button type="submit" disabled={!canSubmitVitals}>
               {record.isPending ? "Saving..." : "Record vitals"}
@@ -2110,8 +2068,11 @@ function VitalsTab({
         <EmptyState icon={Activity} title="No vitals recorded yet" />
       ) : (
         <>
-          {measurementSystem === "metric" && bodyConditionScale === 9 ? (
-            <VitalsTrendChart data={vitalTrend} />
+          {bodyConditionScale === 9 ? (
+            <VitalsTrendChart
+              data={vitalTrend}
+              temperatureUnit={units.temperatureUnit}
+            />
           ) : null}
           <div className="overflow-x-auto rounded-lg border border-border">
             <table className="w-full text-sm">
@@ -2140,15 +2101,12 @@ function VitalsTab({
                       {formatClinicalDateTime(v.recordedAt, timeZone, "—")}
                     </td>
                     <td className="px-3 py-2">
-                      {formatClinicalTemperature(
-                        v.temperatureC,
-                        measurementSystem,
-                      )}
+                      {formatTemperature(v.temperatureC, units.temperatureUnit)}
                     </td>
                     <td className="px-3 py-2">{v.heartRateBpm ?? "—"}</td>
                     <td className="px-3 py-2">{v.respiratoryRateBpm ?? "—"}</td>
                     <td className="px-3 py-2">
-                      {formatClinicalWeight(v.weightKg, measurementSystem)}
+                      {formatWeight(v.weightKg, units.weightEntryUnit)}
                     </td>
                     <td className="px-3 py-2">
                       {v.bodyConditionScore !== null ? (

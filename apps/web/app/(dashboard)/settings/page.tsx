@@ -52,6 +52,7 @@ import { ProviderHours } from "@/components/settings/provider-hours";
 import { MigrationHelpRequest } from "@/components/onboarding/migration-help-request";
 import { ServicesTab } from "@/components/settings/services-tab";
 import { AmbulatoryWorkspaceSettingsCard } from "@/components/settings/ambulatory-workspace-settings";
+import { ClinicUnitsSettingsCard } from "@/components/settings/clinic-units-settings";
 import {
   TemplateCatalogPicker,
   type TemplateCatalogItem,
@@ -1033,6 +1034,8 @@ function PracticeInfoTab() {
             </div>
           )}
         </div>
+
+        <ClinicUnitsSettingsCard settings={practice.settings} />
 
         <AmbulatoryWorkspaceSettingsCard
           settings={practice.settings}

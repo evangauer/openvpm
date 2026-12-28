@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { readFileSync } from "node:fs";
+import { PgDialect } from "drizzle-orm/pg-core";
 
 const mocks = vi.hoisted(() => ({
   createAuthToken: vi.fn(async () => "invite-token"),
@@ -100,7 +101,9 @@ function createDb(opts?: {
     })),
   }));
   const updateReturning = vi.fn(async () => opts?.updatedRows ?? []);
-  const updateWhere = vi.fn(() => ({ returning: updateReturning }));
+  const updateWhere = vi.fn((_condition: unknown) => ({
+    returning: updateReturning,
+  }));
   const updateSet = vi.fn(() => ({ where: updateWhere }));
   const update = vi.fn(() => ({ set: updateSet }));
   const insertReturning = vi.fn(async () => opts?.insertedRows ?? []);
@@ -125,6 +128,7 @@ function createDb(opts?: {
     transaction,
     execute,
     updateSet,
+    updateWhere,
     insertValues,
     deleteFrom,
     deleteWhere,
@@ -198,6 +202,108 @@ describe("settings admin stale target safety", () => {
 
     expect(updateSet).not.toHaveBeenCalled();
   });
+
+  it("saves clinic units in one merge that keeps other settings and unit keys", async () => {
+    vi.stubEnv("AMBULATORY_WORKSPACE_ENABLED", "false");
+    const input = {
+      weightEntryUnit: "oz" as const,
+      temperatureUnit: "F" as const,
+    };
+    const { db, updateSet, updateWhere } = createDb({
+      updatedRows: [{ settings: { units: { ...input, dualDisplay: false } } }],
+    });
+
+    await expect(callerWithDb(db).updateClinicUnits(input)).resolves.toEqual(
+      input,
+    );
+
+    const dialect = new PgDialect();
+    const [patch] = updateSet.mock.calls[0] as unknown as [
+      { settings: never },
+    ];
+    const merge = dialect.sqlToQuery(patch.settings);
+    const text = merge.sql.replace(/\s+/g, " ");
+    expect(Object.keys(patch)).toEqual(["settings"]);
+    expect(merge.params).toEqual([JSON.stringify(input)]);
+    // Merges with the row being updated, never a copy read earlier.
+    expect(text).toMatch(/^coalesce\(.*"settings", '\{\}'::jsonb\) \|\| /);
+    // The default comes first, stored keys override it, the new units come last.
+    expect(text).toMatch(
+      /'\{"dualDisplay": true\}'::jsonb \|\| \( case when jsonb_typeof\(.*->'units'\) = 'object' then .*->'units' else '\{\}'::jsonb end \) \|\| \$1::jsonb/,
+    );
+    const where = dialect.sqlToQuery(updateWhere.mock.calls[0]![0] as never);
+    expect(where.params).toContain(PRACTICE_ID);
+    expect(where.sql).toContain('"deleted_at" is null');
+  });
+
+  it("saves only the clinic unit that was sent", async () => {
+    // Weight was changed elsewhere, and temperature is still the older choice.
+    const { db, updateSet } = createDb({
+      updatedRows: [
+        {
+          settings: {
+            units: { weightEntryUnit: "g", dualDisplay: false },
+            ambulatoryWorkspace: { measurementSystem: "us_customary" },
+          },
+        },
+      ],
+    });
+    const caller = callerWithDb(db);
+    const written = (call: number) => {
+      const [patch] = updateSet.mock.calls[call] as unknown as [
+        { settings: never },
+      ];
+      return new PgDialect().sqlToQuery(patch.settings).params;
+    };
+
+    await expect(
+      caller.updateClinicUnits({ weightEntryUnit: "g" }),
+    ).resolves.toEqual({ weightEntryUnit: "g", temperatureUnit: "F" });
+    expect(written(0)).toEqual(['{"weightEntryUnit":"g"}']);
+
+    await caller.updateClinicUnits({
+      weightEntryUnit: undefined,
+      temperatureUnit: "C",
+    });
+    expect(written(1)).toEqual(['{"temperatureUnit":"C"}']);
+  });
+
+  it("keeps clinic units admin-only, bounded, and closed for a missing practice", async () => {
+    const input = {
+      weightEntryUnit: "lb" as const,
+      temperatureUnit: "C" as const,
+    };
+    for (const role of ["veterinarian", "technician", "front_desk", "viewer"]) {
+      const forbidden = createDb();
+      await expect(
+        callerWithDb(forbidden.db, role).updateClinicUnits(input),
+      ).rejects.toMatchObject({ code: "FORBIDDEN" });
+      expect(forbidden.updateSet).not.toHaveBeenCalled();
+    }
+
+    const invalid = createDb();
+    for (const bad of [
+      { ...input, weightEntryUnit: "stone" },
+      { ...input, temperatureUnit: "K" },
+      {},
+      { weightEntryUnit: undefined, temperatureUnit: undefined },
+      { weightEntryUnit: null },
+      { weightEntryUnit: "lb", temperatureUnit: "K" },
+      { dualDisplay: false },
+      { ...input, practiceId: "00000000-0000-0000-0000-0000000000bb" },
+    ]) {
+      await expect(
+        callerWithDb(invalid.db).updateClinicUnits(bad as never),
+      ).rejects.toMatchObject({ code: "BAD_REQUEST" });
+    }
+    expect(invalid.updateSet).not.toHaveBeenCalled();
+
+    const missing = createDb({ updatedRows: [] });
+    await expect(
+      callerWithDb(missing.db).updateClinicUnits(input),
+    ).rejects.toMatchObject({ code: "NOT_FOUND" });
+  });
+
   it.each(["onboarding", "settings"] as const)(
     "saves Japan defaults from %s while honoring explicit currency and tax overrides",
     async (jurisdictionSource) => {
