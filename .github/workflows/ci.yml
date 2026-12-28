@@ -131,6 +131,9 @@ jobs:
 
       - run: pnpm type-check
 
+      - name: Check translations
+        run: pnpm i18n:check
+
       - run: pnpm test
 
       - run: pnpm build

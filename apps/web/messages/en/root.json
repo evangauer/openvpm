@@ -1,0 +1,10 @@
+{
+  "skipToContent": "Skip to main content",
+  "language": "Language",
+  "errorTitle": "Something went wrong",
+  "errorDescription": "We logged the error. Try again, or return to the dashboard if it keeps happening.",
+  "errorTryAgain": "Try Again",
+  "notFoundTitle": "Page not found",
+  "notFoundDescription": "This page may have moved, or the link may no longer be available.",
+  "notFoundDashboard": "Go to Dashboard"
+}

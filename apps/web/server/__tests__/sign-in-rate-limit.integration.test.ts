@@ -6,6 +6,7 @@ import { drizzle } from "drizzle-orm/postgres-js";
 import { like } from "drizzle-orm";
 import postgres from "postgres";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+import { englishSignInError } from "@/i18n/__tests__/english-sign-in-error";
 import * as schema from "../../../../packages/db/schema/index";
 
 const mocks = vi.hoisted(() => ({
@@ -68,7 +69,6 @@ integration("Sign-in rate limiting PostgreSQL contract", () => {
   let ownerDb: ReturnType<typeof drizzle<typeof schema>>;
   let practiceId: string;
   let authorize: Authorize;
-  let loginErrorMessage: (error: string) => string;
 
   /** A browser's cookie jar for the known-device cookie. */
   type Browser = { cookie: string | null };
@@ -95,7 +95,7 @@ integration("Sign-in rate limiting PostgreSQL contract", () => {
       }
       return user ? "ok" : "invalid";
     } catch (err) {
-      return loginErrorMessage((err as Error).message);
+      return englishSignInError((err as Error).message);
     }
   }
 
@@ -195,7 +195,6 @@ integration("Sign-in rate limiting PostgreSQL contract", () => {
     authorize = (
       authOptions.providers[0] as unknown as { options: { authorize: Authorize } }
     ).options.authorize;
-    ({ loginErrorMessage } = await import("@/lib/login-error-message"));
     vi.spyOn(console, "warn").mockImplementation(() => undefined);
   }, 120_000);
 
