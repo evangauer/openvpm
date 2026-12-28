@@ -358,10 +358,11 @@ Stripe facts remain durable for later reconciliation.
 
 The booking page and its appointment slots are unavailable during a hold.
 Existing client portal sessions can read messages until they expire. The
-portal pauses appointment requests, new messages, read receipts and session
-renewal. Public booking and portal writes already in progress finish before
-the hold takes effect. After release, clients with expired sessions need a
-fresh sign-in.
+portal pauses new sign-ins, appointment requests, new messages, read receipts
+and session renewal. A sign-in link opened during a hold stays unused, so it
+works again after release if it has not expired. Public booking and portal
+writes already in progress finish before the hold takes effect. After release,
+clients with expired sessions need a fresh sign-in.
 
 Intentional exceptions are narrow: password-reset and verification email stay
 available so authorized staff can recover access; read-only provider searches

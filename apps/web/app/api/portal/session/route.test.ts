@@ -1,6 +1,12 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 const mocks = vi.hoisted(() => {
+  const selectRows: unknown[][] = [];
+  const select = vi.fn(() => ({
+    from: () => ({
+      where: () => ({ limit: async () => selectRows.shift() ?? [] }),
+    }),
+  }));
   const updateRows: unknown[][] = [];
   const updateWhere = vi.fn(() => ({
     returning: vi.fn(async () => updateRows.shift() ?? []),
@@ -11,15 +17,21 @@ const mocks = vi.hoisted(() => {
   const insertValues = vi.fn(async (values: Record<string, unknown>) => {
     inserted.push(values);
   });
-  const db = { update, insert: vi.fn(() => ({ values: insertValues })) };
+  const db = {
+    select,
+    update,
+    insert: vi.fn(() => ({ values: insertValues })),
+  };
   return {
     db,
+    selectRows,
     updateRows,
     updateSet,
     updateWhere,
     inserted,
     insertValues,
     withSystem: vi.fn(async (_db: unknown, fn: (tx: unknown) => unknown) => fn(db)),
+    lockPractice: vi.fn(async () => true),
     rateLimit: vi.fn(async () => ({
       success: true,
       remaining: 4,
@@ -31,6 +43,9 @@ const mocks = vi.hoisted(() => {
 vi.mock("@openpims/db/client", () => ({ db: mocks.db }));
 vi.mock("@/lib/tenant-db", () => ({ withSystem: mocks.withSystem }));
 vi.mock("@/lib/rate-limit", () => ({ rateLimit: mocks.rateLimit }));
+vi.mock("@/lib/recovery-hold", () => ({
+  lockPracticeForExternalSideEffects: mocks.lockPractice,
+}));
 
 const { DELETE, POST } = await import("./route");
 const { hashPortalAccessToken, hashPortalSessionToken } = await import(
@@ -56,6 +71,7 @@ function request(body: unknown, headers: HeadersInit = {}) {
 
 afterEach(() => {
   vi.clearAllMocks();
+  mocks.selectRows.length = 0;
   mocks.updateRows.length = 0;
   mocks.inserted.length = 0;
   mocks.rateLimit.mockResolvedValue({
@@ -67,9 +83,16 @@ afterEach(() => {
 
 describe("portal session exchange", () => {
   it("atomically consumes a one-time link and sets an opaque HttpOnly cookie", async () => {
+    mocks.selectRows.push([{ practiceId: PRACTICE_ID }]);
     mocks.updateRows.push([{ id: CLIENT_ID, practiceId: PRACTICE_ID }]);
     const response = await POST(
-      request({ token: RAW_LINK }, { "user-agent": "Portal Browser" }),
+      request(
+        { token: RAW_LINK },
+        {
+          "user-agent": "Portal Browser",
+          origin: "https://portal.example.test",
+        },
+      ),
     );
 
     expect(response.status).toBe(200);
@@ -79,6 +102,7 @@ describe("portal session exchange", () => {
     expect(setCookie).toContain("HttpOnly");
     expect(setCookie.toLowerCase()).toContain("samesite=lax");
     expect(setCookie).not.toContain(RAW_LINK);
+    expect(mocks.lockPractice).toHaveBeenCalledWith(mocks.db, PRACTICE_ID);
     expect(mocks.updateWhere).toHaveBeenCalledTimes(1);
     expect(mocks.inserted).toHaveLength(1);
     expect(mocks.inserted[0]?.tokenHash).toMatch(/^[0-9a-f]{64}$/);
@@ -86,11 +110,61 @@ describe("portal session exchange", () => {
     expect(hashPortalAccessToken(RAW_LINK)).not.toBe(RAW_LINK);
   });
 
-  it("rejects a replay without creating a second session", async () => {
+  it("rejects a used, expired or unknown link without creating a session", async () => {
+    mocks.selectRows.push([]);
+    const response = await POST(request({ token: RAW_LINK }));
+    expect(response.status).toBe(404);
+    expect(mocks.db.update).not.toHaveBeenCalled();
+    expect(mocks.insertValues).not.toHaveBeenCalled();
+  });
+
+  it("creates one session when the same link is opened twice at once", async () => {
+    // The other request claimed the link after this one looked it up.
+    mocks.selectRows.push([{ practiceId: PRACTICE_ID }]);
     mocks.updateRows.push([]);
     const response = await POST(request({ token: RAW_LINK }));
     expect(response.status).toBe(404);
     expect(mocks.insertValues).not.toHaveBeenCalled();
+  });
+
+  it("pauses sign-in during a recovery hold and leaves the link unused", async () => {
+    mocks.selectRows.push([{ practiceId: PRACTICE_ID }]);
+    mocks.lockPractice.mockResolvedValueOnce(false);
+    const response = await POST(request({ token: RAW_LINK }));
+    expect(response.status).toBe(503);
+    await expect(response.json()).resolves.toEqual({
+      error: "Signing in is temporarily paused. Please contact your clinic.",
+    });
+    expect(response.headers.get("set-cookie")).toBeNull();
+    expect(mocks.db.update).not.toHaveBeenCalled();
+    expect(mocks.insertValues).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ["another website", { origin: "https://attacker.example" }],
+    ["a page that hides where it came from", { origin: "null" }],
+    ["a plain form", { "content-type": "text/plain" }],
+    [
+      "a form that only mentions JSON",
+      { "content-type": "text/plain; application/json" },
+    ],
+  ])("refuses a sign-in started by %s", async (_source, headers) => {
+    const response = await POST(request({ token: RAW_LINK }, headers));
+    expect(response.status).toBe(403);
+    expect(response.headers.get("set-cookie")).toBeNull();
+    expect(mocks.withSystem).not.toHaveBeenCalled();
+  });
+
+  it("accepts a JSON sign-in that names its character set", async () => {
+    mocks.selectRows.push([{ practiceId: PRACTICE_ID }]);
+    mocks.updateRows.push([{ id: CLIENT_ID, practiceId: PRACTICE_ID }]);
+    const response = await POST(
+      request(
+        { token: RAW_LINK },
+        { "content-type": "Application/JSON; charset=utf-8" },
+      ),
+    );
+    expect(response.status).toBe(200);
   });
 
   it("fails closed when either abuse limiter is unavailable", async () => {

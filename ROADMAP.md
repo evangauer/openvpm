@@ -6,7 +6,7 @@ This roadmap is a living document. The fastest way to influence it: [open an iss
 
 _Last reviewed: September 2, 2026._
 
-For the operational boundary used in clinic evaluations, see the [Clinic Pilot Readiness Guide](docs/clinic-pilot-readiness.md). "Shipped" means the workflow exists in the product; external delivery, payment, and AI services still require the configuration called out below.
+For what a clinic can rely on today, see the [Clinic Readiness Guide](docs/clinic-readiness.md). "Shipped" means the workflow exists in the product; external delivery, payment, and AI services still require the configuration called out below.
 
 ## ✅ Shipped
 
@@ -19,7 +19,7 @@ For the operational boundary used in clinic evaluations, see the [Clinic Pilot R
 - **Online appointment requests** via the client portal and public booking page; clinic staff confirm the final time
 - **Reviewed CSV import** for clients, patients, vaccine history, and visit notes (pairs with full JSON export)
 - **Appointment and vaccination reminder workflows** with administrator opt-in and configured delivery providers
-- **Account security controls** — optional TOTP MFA, recovery codes, session revocation, and confirmation for sensitive actions
+- **Account security controls** — sign-in rate limits, and open sessions that end when a password is reset or a staff member is removed
 
 ## 🧪 Configuration-dependent / controlled pilot
 
@@ -32,7 +32,7 @@ For the operational boundary used in clinic evaluations, see the [Clinic Pilot R
 
 ## 🔜 Next (no external dependencies — community PRs very welcome)
 
-- Staff calendar UX: drag-to-reschedule on the live calendar (the API already supports it)
+- Staff calendar UX: drag a visit to another doctor or day (the day calendar already moves a visit to a new time)
 - Staff-facing appointment waitlist (the tenant-scoped backend exists)
 - Deeper agent tools and clearer review history for agent actions
 - Embeddable online-booking widget for clinic websites
@@ -41,6 +41,7 @@ For the operational boundary used in clinic evaluations, see the [Clinic Pilot R
 
 - Lab integrations (IDEXX, Antech, Zoetis) — order + auto-result matching
 - **PIMS-compatibility connectors** — mirror an incumbent's public API so existing integrations work against OpenVPM, and so a clinic can keep a live, owned copy of their data
+- Two-step sign-in with an authenticator app and recovery codes
 - Field and house-call workflows, herd/group medicine, and offline-capable mobile use
 - Imaging / DICOM, electronic prescribing, card-present payment terminals, production multi-location operations, general-purpose bulk marketing campaigns, localization, and a FHIR-inspired veterinary data standard
 

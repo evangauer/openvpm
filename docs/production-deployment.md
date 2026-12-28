@@ -22,7 +22,7 @@ Examples below use `https://app.example.com` for the app and
 own origins.
 
 Before a clinic moves real work onto the service, review the
-[clinic readiness boundary](clinic-pilot-readiness.md) for what OpenVPM does
+[clinic readiness guide](clinic-readiness.md) for what OpenVPM does
 and does not support today.
 
 ## Tenant Database Model
@@ -147,7 +147,7 @@ OPS_ALERT_WEBHOOK_URL=...
 CRON_SECRET=...
 CRON_HEARTBEAT_URL=...
 CRON_HEARTBEAT_FILE_REPLICAS_URL=...
-PLATFORM_ADMIN_EMAILS=... # operators allowed into the cross-tenant /admin dashboard
+PLATFORM_ADMIN_EMAILS=... # operators allowed into the cross-tenant /admin dashboard, once each address is confirmed
 ```
 
 `STRIPE_PRICE_CLOUD_USER` and `STRIPE_PRICE_CLOUD` are legacy-only. They must
