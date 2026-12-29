@@ -83,7 +83,7 @@ export const clinicalCare: Guide[] = [
         title: "Enter what you measured",
         body: [
           "On the chart's [[Vitals]] tab ((1)), enter temperature, heart rate, respiration, weight, body condition, pain score, and anything else you took. Then choose [[Record vitals]] ((2)).",
-          "Units are set for the whole clinic and shown in each label, like **Temp (C)** or **Weight (kg)**. Leave a field empty if you didn't measure it.",
+          "Units are set for the whole clinic and shown in each label, like **Temp (C)** or **Weight (kg)**. An admin can change them under **Clinic units** in [[Settings]] → [[Practice Info]]. Leave a field empty if you didn't measure it.",
         ],
         shot: {
           id: "patient-vitals",

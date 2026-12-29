@@ -155,6 +155,7 @@ import {
   type PatientHistoryRawRow,
 } from "../patient-history";
 import { effectiveAmbulatoryWorkspaceSettings } from "@/server/ambulatory-rollout";
+import { clinicUnits, type ClinicUnits } from "@/lib/clinic-units";
 
 export { PRESCRIPTION_INSTRUCTIONS_MAX_LENGTH } from "@/lib/records/prescription-policy";
 export {
@@ -265,6 +266,7 @@ async function practiceSettings(ctx: RecordsContext): Promise<{
   phone: string | null;
   email: string | null;
   timezone: string | null;
+  units: ClinicUnits;
   ambulatoryWorkspace: ReturnType<typeof effectiveAmbulatoryWorkspaceSettings>;
 }> {
   const [practice] = await ctx.db
@@ -293,6 +295,7 @@ async function practiceSettings(ctx: RecordsContext): Promise<{
     phone: practice.phone ?? null,
     email: practice.email ?? null,
     timezone: practice.timezone ?? null,
+    units: clinicUnits(practice.settings),
     ambulatoryWorkspace: effectiveAmbulatoryWorkspaceSettings(
       practice.settings,
     ),
