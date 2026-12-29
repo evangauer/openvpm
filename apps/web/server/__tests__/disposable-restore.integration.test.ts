@@ -1,4 +1,8 @@
+import { execFileSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
 import { eq } from "drizzle-orm";
 import { describe, expect, it, vi } from "vitest";
 import * as schema from "../../../../packages/db/schema/index";
@@ -21,6 +25,43 @@ const integration =
   process.env.DISPOSABLE_RESTORE_DB_INTEGRATION === "1"
     ? describe
     : describe.skip;
+/** Runs the owner's recovery commands exactly as the runbook has them. */
+function runRecoveryCommands(
+  backup: object,
+  clinic: { id: string; ownerUrl: string },
+): Record<string, unknown>[] {
+  const root = resolve(process.cwd(), "../..");
+  const commands = readFileSync(
+    join(root, "docs/backup-restore-runbook.md"),
+    "utf8",
+  )
+    .split("```sh")
+    .map((part) => part.split("```")[0]!)
+    .find((block) => block.includes("backup:recover-practice"))!;
+  const folder = mkdtempSync(join(tmpdir(), "openvpm-recovery-"));
+  try {
+    const file = join(folder, "backup.json");
+    writeFileSync(file, JSON.stringify(backup));
+    const output = execFileSync(
+      "sh",
+      [
+        "-ec",
+        commands
+          .replaceAll("<owner connection>", clinic.ownerUrl)
+          .replaceAll("PRACTICE_UUID", clinic.id)
+          .replaceAll("/verified/backup.json", file),
+      ],
+      { cwd: root, encoding: "utf8", timeout: 90_000 },
+    );
+    return output
+      .split("\n")
+      .filter((line) => line.startsWith("{"))
+      .map((line) => JSON.parse(line));
+  } finally {
+    rmSync(folder, { recursive: true, force: true });
+  }
+}
+
 integration("Disposable restore drill", () => {
   it("restores a completed synthetic clinic, rolls back a failed restore and retains the recovery hold", async () => {
     const source = await disposableClinic();
@@ -69,6 +110,40 @@ integration("Disposable restore drill", () => {
       }
       process.env.DATABASE_URL = originalUrl;
       target = await disposableClinic();
+
+      // The owner's command creates the clinic and brings everything back.
+      const sourceClinic = scenario.practice.id;
+      expect(
+        runRecoveryCommands(backup, {
+          id: sourceClinic,
+          ownerUrl: target.ownerUrl,
+        }),
+      ).toEqual([
+        expect.objectContaining({ status: "verified", dryRun: true }),
+        expect.objectContaining({
+          status: "restored",
+          shell: "created",
+          recoveryHold: "held",
+        }),
+      ]);
+      const recovered = await withTenantReadOnlySnapshot(
+        target.db,
+        sourceClinic,
+        (tx) => exportPracticeData(tx, sourceClinic, new Date().toISOString()),
+      );
+      for (const section of [
+        "soapNotes",
+        "soapNoteReplacements",
+        "soapNoteAddenda",
+        "invoiceItems",
+        "payments",
+      ] as const) {
+        expect(recovered[section].length, section).toBe(
+          exported[section].length,
+        );
+      }
+      await target.owner.unsafe("truncate practices, audit_log cascade");
+
       const practiceId = randomUUID();
       const [destination, unrelated] = await target.ownerDb
         .insert(schema.practices)

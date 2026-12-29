@@ -5,6 +5,7 @@ import { TRPCError } from "@trpc/server";
 import { createRouter, protectedProcedure, requireRole } from "../trpc";
 import { practices, webhooks } from "@openpims/db";
 import type { Database } from "@openpims/db/client";
+import { PRACTICE_EXPORT_SECRET_REPLACEMENTS } from "@/lib/backup/export";
 import { WEBHOOK_EVENTS } from "@/lib/webhook-events";
 import { canEnableWebhook } from "@/lib/webhook-delivery";
 import {
@@ -152,7 +153,11 @@ export const webhooksRouter = createRouter({
     .mutation(async ({ ctx, input }) => {
       // Get current state
       const [existing] = await ctx.db
-        .select({ active: webhooks.active, url: webhooks.url })
+        .select({
+          active: webhooks.active,
+          url: webhooks.url,
+          secret: webhooks.secret,
+        })
         .from(webhooks)
         .where(
           and(
@@ -168,7 +173,19 @@ export const webhooksRouter = createRouter({
       }
       // Always allow disabling a stale subscription, including during an
       // outage. Only enable the exact destination we just validated.
-      if (!existing.active) await requirePublicDestination(existing.url);
+      if (!existing.active) {
+        // A backup leaves the signing secret out, and its stand-in is public.
+        if (
+          existing.secret === PRACTICE_EXPORT_SECRET_REPLACEMENTS.webhookSecret
+        ) {
+          throw new TRPCError({
+            code: "BAD_REQUEST",
+            message:
+              "This webhook came from a backup without its signing secret. Create it again to get a new one.",
+          });
+        }
+        await requirePublicDestination(existing.url);
+      }
 
       const [updated] = await ctx.db
         .update(webhooks)

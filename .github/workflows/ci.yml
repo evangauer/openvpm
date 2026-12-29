@@ -93,6 +93,12 @@ jobs:
           LEGACY_SIGNED_CONSENT_DB_INTEGRATION: "1"
         run: pnpm --filter @openpims/web exec vitest run server/__tests__/legacy-signed-consents.integration.test.ts
 
+      # More rows than one database statement can hold, and a backup file that
+      # names another clinic's records.
+      - name: Verify a large clinic can be restored and imported
+        if: matrix.test == 'disposable-restore'
+        run: pnpm --filter @openpims/web exec vitest run server/__tests__/large-restore.integration.test.ts
+
       - name: Verify lab report intake and recovery
         if: matrix.test == 'golden-clinic'
         env:

@@ -74,6 +74,7 @@ export async function disposableClinic() {
       ownerDb: drizzle(owner, { schema }),
       db: drizzle(app, { schema }),
       appUrl: appUrl.toString(),
+      ownerUrl: url.toString(),
       close,
     };
   } catch (error) {

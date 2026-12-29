@@ -214,6 +214,28 @@ describe("settings security stale target safety", () => {
     expect(updateSet).not.toHaveBeenCalled();
   });
 
+  it("does not switch on a webhook whose signing secret stayed out of a backup", async () => {
+    const { db, updateSet } = createDb({
+      selectResults: [
+        [
+          {
+            active: false,
+            url: "https://example.com/hook",
+            secret: "rotate-after-restore",
+          },
+        ],
+      ],
+    });
+    await expect(
+      webhooksRouter.createCaller(callerContext(db)).toggle({ id: WEBHOOK_ID }),
+    ).rejects.toMatchObject({
+      code: "BAD_REQUEST",
+      message: expect.stringContaining("without its signing secret"),
+    });
+    expect(mocks.canEnableWebhook).not.toHaveBeenCalled();
+    expect(updateSet).not.toHaveBeenCalled();
+  });
+
   it("verifies the stored destination on re-enable", async () => {
     const url = "https://example.com/hook";
     const { db, updateSet } = createDb({
