@@ -6,7 +6,7 @@ import {
   receiveLabReport,
 } from "@/lib/lab-report-intake";
 import { NextRequest, NextResponse } from "next/server";
-import { getServerSession } from "next-auth";
+import { getServerSession, type Session } from "next-auth";
 import { authOptions } from "@/lib/auth";
 import { db } from "@openpims/db/client";
 import { patients, practices, users } from "@openpims/db";
@@ -27,7 +27,8 @@ import {
   PATIENT_DOCUMENT_MAX_BYTES,
   uploadRequestContentLengthTooLarge,
 } from "@/lib/upload-limits";
-import { readRequestBytesWithLimit } from "@/lib/request-body";
+import { parseFormBody, readRequestBytesWithLimit } from "@/lib/request-body";
+import { withStoringSlot, withUploadSlot } from "@/lib/upload-slots";
 import { checksumSha256Hex } from "@/lib/file-replication";
 import { rateLimit, rateLimitResponseHeaders } from "@/lib/rate-limit";
 import {
@@ -95,6 +96,28 @@ async function enforceUploadRateLimits(userId: string, practiceId: string) {
   }
 }
 
+function tooLargeResponse() {
+  return NextResponse.json(
+    { error: "Upload exceeds maximum request size" },
+    { status: 413 },
+  );
+}
+
+// 408, not 400: the pages offer to send the same file again.
+function cutShortResponse() {
+  return NextResponse.json(
+    { error: "That upload didn't arrive whole. Try again." },
+    { status: 408 },
+  );
+}
+
+function recoveryHoldResponse() {
+  return NextResponse.json(
+    { error: RECOVERY_HOLD_BLOCK_MESSAGE },
+    { status: 503, headers: { "Retry-After": "5" } },
+  );
+}
+
 export async function POST(req: NextRequest) {
   // ---------- Auth ----------
   if (nextAuthSecretRejected()) {
@@ -118,6 +141,7 @@ export async function POST(req: NextRequest) {
         userId: users.id,
         role: users.role,
         sessionVersion: users.sessionVersion,
+        recoveryHold: practices.recoveryHold,
         previewEndsAt: practices.previewEndsAt,
         stripeSubscriptionId: practices.stripeSubscriptionId,
         tier: practices.subscriptionTier,
@@ -176,51 +200,47 @@ export async function POST(req: NextRequest) {
     }
   }
 
+  if (activeAccount.recoveryHold) return recoveryHoldResponse();
+
+  const sender = `user:${activeAccount.userId}`;
+  return withUploadSlot(sender, async () => {
+    // With no transaction open: a phone on slow Wi-Fi can take a minute to
+    // send a photo, and a few of those would hold every database connection.
+    const body = await readRequestBytesWithLimit(req, UPLOAD_REQUEST_MAX_BYTES);
+    if (!body.ok) {
+      return body.reason === "too_large"
+        ? tooLargeResponse()
+        : cutShortResponse();
+    }
+    return withStoringSlot(sender, () =>
+      storeUpload(req, body.bytes, session, activeAccount.role, preview),
+    );
+  });
+}
+
+async function storeUpload(
+  req: NextRequest,
+  bytes: Uint8Array<ArrayBuffer>,
+  session: Session,
+  role: string,
+  preview: ReturnType<typeof allottedPreviewState>,
+): Promise<NextResponse> {
+  const formData = await parseFormBody(req, bytes);
+  if (!formData) return cutShortResponse();
+
   const practiceId = session.user.practiceId;
   const postCommit = {
     replicationToQueue: null as null | (() => Promise<boolean>),
   };
   try {
     const response = await withTenant(db, practiceId, async (leaseTx) => {
-      // Acquire the recovery lease before reading the multipart body and keep
-      // the transaction open through primary storage PUT and manifest/link
-      // finalization. The short reservation transaction commits independently
-      // before PUT; finalization and entity linking use this lease-owning
-      // transaction. The shared lock drains in-flight work before restore.
+      // Acquire the recovery lease and keep the transaction open through
+      // primary storage PUT and manifest/link finalization. The short
+      // reservation transaction commits independently before PUT; finalization
+      // and entity linking use this lease-owning transaction. The shared lock
+      // drains in-flight work before restore.
       if (!(await lockPracticeForExternalSideEffects(leaseTx, practiceId))) {
-        return NextResponse.json(
-          { error: RECOVERY_HOLD_BLOCK_MESSAGE },
-          { status: 503, headers: { "Retry-After": "5" } },
-        );
-      }
-
-      // ---------- Parse multipart form data ----------
-      let formData: FormData;
-      try {
-        const body = await readRequestBytesWithLimit(
-          req,
-          UPLOAD_REQUEST_MAX_BYTES,
-        );
-        if (!body.ok) {
-          return NextResponse.json(
-            { error: "Upload exceeds maximum request size" },
-            { status: 413 },
-          );
-        }
-
-        const boundedBody = new ArrayBuffer(body.bytes.byteLength);
-        new Uint8Array(boundedBody).set(body.bytes);
-        const boundedRequest = new Request(req.url, {
-          method: req.method,
-          headers: req.headers,
-          body: boundedBody,
-        });
-        formData = await boundedRequest.formData();
-      } catch {
-        return NextResponse.json(
-          { error: "Invalid form data" },
-          { status: 400 },
-        );
+        return recoveryHoldResponse();
       }
 
       const file = formData.get("file");
@@ -283,14 +303,14 @@ export async function POST(req: NextRequest) {
       if (
         isLabIntake &&
         (!labReportIntakeEnabled() ||
-          !["admin", "veterinarian", "technician"].includes(activeAccount.role))
+          !["admin", "veterinarian", "technician"].includes(role))
       ) {
         return NextResponse.json(
           { error: "Lab report import is unavailable for this account" },
           { status: 403 },
         );
       }
-      if (dashboardCategory === "branding" && activeAccount.role !== "admin") {
+      if (dashboardCategory === "branding" && role !== "admin") {
         return NextResponse.json({ error: "Forbidden" }, { status: 403 });
       }
       const patientId =

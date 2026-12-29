@@ -157,6 +157,7 @@ vi.mock("@/lib/file-replication", () => ({
 
 vi.mock("@/lib/backup/policy", () => ({
   PRACTICE_BACKUP_JSON_MAX_BYTES: 1_024,
+  PRACTICE_BACKUP_FILE_MAX_BYTES: 4_096,
 }));
 
 vi.mock("@/lib/tenant-db", () => ({
@@ -521,7 +522,7 @@ describe("backup cron", () => {
     });
   });
 
-  it("fails before upload when an export cannot be restored within the supported size cap", async () => {
+  it("keeps saving a backup that has outgrown the app's own restore limit", async () => {
     mocks.readPracticeExport.mockResolvedValueOnce({
       data: {
         formatVersion: 6,
@@ -530,6 +531,37 @@ describe("backup cron", () => {
         counts: {},
         clients: [],
         oversized: "x".repeat(1_100),
+      },
+      restoreErrors: [],
+    });
+
+    const response = await runBackup();
+
+    await expect(response.json()).resolves.toMatchObject({
+      ok: 2,
+      failed: 0,
+      otherFailed: 0,
+      oversized: 1,
+      nearLimit: 0,
+    });
+    expect(mocks.uploadManagedFile).toHaveBeenCalledWith(
+      "backups/practice-1/2026-06-28.json",
+      expect.any(Buffer),
+      "application/json",
+      "a".repeat(64),
+    );
+    expect(mocks.alertOps).not.toHaveBeenCalled();
+  });
+
+  it("fails before upload when an export is too large for any restore", async () => {
+    mocks.readPracticeExport.mockResolvedValueOnce({
+      data: {
+        formatVersion: 6,
+        practiceId: "practice-1",
+        exportedAt: "2026-06-28T14:05:06.789Z",
+        counts: {},
+        clients: [],
+        oversized: "x".repeat(4_200),
       },
       restoreErrors: [],
     });

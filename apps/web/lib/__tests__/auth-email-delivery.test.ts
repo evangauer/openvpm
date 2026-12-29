@@ -144,7 +144,6 @@ function trackedInput(db: unknown) {
     userId: "00000000-0000-4000-8000-000000000002",
     source: "registration" as const,
     to: "owner@example.com",
-    name: "Dr Owner",
     verifyUrl: "https://app.openvpm.com/verify-email?token=never-persist-this",
     db: db as never,
   };

@@ -21,7 +21,10 @@ import { errorReason } from "@/lib/db/error-reason";
 import { reportCronHeartbeat } from "@/lib/cron-heartbeat";
 import { formatDateInputForTimeZone } from "@/lib/date-input";
 import { checksumSha256Hex } from "@/lib/file-replication";
-import { PRACTICE_BACKUP_JSON_MAX_BYTES } from "@/lib/backup/policy";
+import {
+  PRACTICE_BACKUP_FILE_MAX_BYTES,
+  PRACTICE_BACKUP_JSON_MAX_BYTES,
+} from "@/lib/backup/policy";
 import {
   databaseBackupReplicaCatalog,
   databaseBackupReplicaKey,
@@ -98,6 +101,7 @@ export async function GET(request: Request) {
   const runDateUtc = exportedAt.slice(0, 10);
   let ok = 0;
   let failed = 0;
+  let tooLargeToSave = 0;
   let oversized = 0;
   let nearLimit = 0;
   let maxExportBytes = 0;
@@ -138,12 +142,14 @@ export async function GET(request: Request) {
         maxExportBytes = Math.max(maxExportBytes, body.byteLength);
         if (body.byteLength > PRACTICE_BACKUP_JSON_MAX_BYTES) {
           oversized++;
-          throw new Error(
-            `backup exceeds the ${PRACTICE_BACKUP_JSON_MAX_BYTES}-byte restore safety limit`,
-          );
-        }
-        if (body.byteLength >= PRACTICE_BACKUP_JSON_MAX_BYTES * 0.8) {
+        } else if (body.byteLength >= PRACTICE_BACKUP_JSON_MAX_BYTES * 0.8) {
           nearLimit++;
+        }
+        if (body.byteLength > PRACTICE_BACKUP_FILE_MAX_BYTES) {
+          tooLargeToSave++;
+          throw new Error(
+            `backup exceeds the ${PRACTICE_BACKUP_FILE_MAX_BYTES}-byte restore safety limit`,
+          );
         }
         const checksumSha256 = checksumSha256Hex(body);
         let primaryWrite:
@@ -277,7 +283,7 @@ export async function GET(request: Request) {
         practices: allPractices.length,
         ok,
         failed,
-        otherFailed: failed - oversized,
+        otherFailed: failed - tooLargeToSave,
         oversized,
         nearLimit,
         maxExportBytes,
@@ -295,7 +301,7 @@ export async function GET(request: Request) {
       practices: allPractices.length,
       ok,
       failed,
-      otherFailed: failed - oversized,
+      otherFailed: failed - tooLargeToSave,
       oversized,
       nearLimit,
       maxExportBytes,

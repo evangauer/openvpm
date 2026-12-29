@@ -9,6 +9,36 @@ import { Button } from "@/components/ui/button";
 import { soapSectionHtml } from "@/lib/records/soap-content";
 import { cn } from "@/lib/utils";
 
+/** A color by name, or as #hex, rgb() or hsl(). */
+const COLOR_RE = /^(?:[a-z]{3,20}|#[0-9a-f]{3,8}|(?:rgb|hsl)a?\([0-9a-z.,%/ ]+\))$/i;
+
+/**
+ * Highlights keep the color they were saved with. The extension takes any text
+ * for one and writes it into the page's style, where it could do more than
+ * color: cover the screen, for example.
+ */
+const ColorHighlight = Highlight.extend({
+  addAttributes() {
+    return {
+      color: {
+        default: null,
+        parseHTML: (element) => {
+          const color =
+            element.getAttribute("data-color") || element.style.backgroundColor;
+          return COLOR_RE.test(color) ? color : null;
+        },
+        renderHTML: ({ color }) =>
+          color
+            ? {
+                "data-color": color,
+                style: `background-color: ${color}; color: inherit`,
+              }
+            : {},
+      },
+    };
+  },
+});
+
 interface SoapNoteEditorProps {
   value: string;
   onChange: (html: string) => void;
@@ -45,8 +75,11 @@ export function SoapNoteEditor({
               "bg-muted p-2 rounded text-xs font-mono overflow-x-auto mb-2",
           },
         },
+        // The chart shows a note without links. Here a saved link would open
+        // on a click, and keep any styling it was saved with.
+        link: false,
       }),
-      Highlight.configure({ multicolor: true }),
+      ColorHighlight,
     ],
     content: soapSectionHtml(value),
     onUpdate: ({ editor }) => {

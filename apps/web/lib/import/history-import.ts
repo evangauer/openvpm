@@ -17,6 +17,7 @@ import {
   practices,
 } from "@openpims/db";
 import type { Database } from "@openpims/db/client";
+import { insertInBatches } from "@/lib/db/batches";
 import { migrationImportFingerprint } from "./fingerprint";
 import type {
   ClientContactImportRecord,
@@ -1164,16 +1165,6 @@ const TABLE_BY_DOMAIN: Record<HistoryDomain, any> = {
   legacy_financial_allocations: legacyFinancialAllocations,
 };
 
-async function insertChunks(
-  db: Database,
-  table: any,
-  rows: Record<string, unknown>[],
-) {
-  for (let offset = 0; offset < rows.length; offset += 500) {
-    await db.insert(table).values(rows.slice(offset, offset + 500) as any);
-  }
-}
-
 /**
  * Commit the exact reviewed plan under the practice recovery hold. This path
  * never mutates live scheduling, accounts receivable, inventory, consent, or
@@ -1250,7 +1241,11 @@ export async function commitHistoricalImport(
       }
 
       alreadyCommitted = false;
-      await insertChunks(database, TABLE_BY_DOMAIN[domain.mode], domain.rows);
+      await insertInBatches(
+        database,
+        TABLE_BY_DOMAIN[domain.mode],
+        domain.rows,
+      );
       byDomain[domain.mode] = domain.rows.length;
       await database.insert(migrationRuns).values({
         id: randomUUID(),

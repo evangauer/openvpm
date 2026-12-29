@@ -93,6 +93,12 @@ jobs:
           LEGACY_SIGNED_CONSENT_DB_INTEGRATION: "1"
         run: pnpm --filter @openpims/web exec vitest run server/__tests__/legacy-signed-consents.integration.test.ts
 
+      # More rows than one database statement can hold, and a backup file that
+      # names another clinic's records.
+      - name: Verify a large clinic can be restored and imported
+        if: matrix.test == 'disposable-restore'
+        run: pnpm --filter @openpims/web exec vitest run server/__tests__/large-restore.integration.test.ts
+
       - name: Verify lab report intake and recovery
         if: matrix.test == 'golden-clinic'
         env:
@@ -345,6 +351,15 @@ jobs:
         env:
           DUPLICATE_SUBMIT_DB_INTEGRATION: "1"
         run: pnpm --filter @openpims/web exec vitest run server/__tests__/duplicate-submit-idempotency.integration.test.ts
+
+      # Every call runs in a transaction. Prove that a request bundling more
+      # calls than the pool has connections is still answered, that a failed
+      # call leaves nothing behind, and that a refused query keeps its values
+      # out of the answer and the log.
+      - name: Execute request transaction contract
+        env:
+          REQUEST_TRANSACTIONS_DB_INTEGRATION: "1"
+        run: pnpm --filter @openpims/web exec vitest run server/__tests__/request-transactions.integration.test.ts
 
       # Sign-in limits live in PostgreSQL. Prove as openpims_app that forged
       # or proxy-hidden addresses can't lock a self-hosted clinic out, a guest

@@ -92,8 +92,10 @@ vi.mock("@/lib/tenant-db", () => ({
 const { GET } = await import("./route");
 const { UPLOAD_FILE_MAX_BYTES } = await import("@/lib/upload-limits");
 
-function fileRequest(path: string) {
-  return new Request(`https://openvpm.test/api/files/${path}`) as never;
+function fileRequest(path: string, headers?: HeadersInit) {
+  return new Request(`https://openvpm.test/api/files/${path}`, {
+    headers,
+  }) as never;
 }
 
 function routeContext(path: string[]) {
@@ -284,7 +286,54 @@ describe("file proxy response headers", () => {
       'attachment; filename="lab.pdf"',
     );
     expect(response.headers.get("X-Content-Type-Options")).toBe("nosniff");
-    expect(response.headers.get("Cache-Control")).toBe("private, max-age=3600");
+    expect(response.headers.get("Cache-Control")).toBe("private, no-cache");
+  });
+
+  describe("a private file the browser already has", () => {
+    const checksum = "a".repeat(64);
+    const again = (etag: string) =>
+      GET(
+        fileRequest(`${mocks.practiceId}/documents/lab.pdf`, {
+          "If-None-Match": etag,
+        }),
+        routeContext([mocks.practiceId, "documents", "lab.pdf"]),
+      );
+
+    it.each([`"${checksum}"`, `W/"${checksum}"`, `"other", "${checksum}"`])(
+      "isn't sent again while the person may still open it: %s",
+      async (etag) => {
+        mocks.selectResults.push(
+          [{ id: mocks.userId, sessionVersion: 1 }],
+          [mocks.fileMetadata({ checksumSha256: checksum })],
+        );
+        const response = await again(etag);
+        expect(response.status).toBe(304);
+        expect(response.headers.get("Cache-Control")).toBe("private, no-cache");
+        expect(response.headers.get("ETag")).toBe(`"${checksum}"`);
+        expect(mocks.readPrimaryObject).not.toHaveBeenCalled();
+      },
+    );
+
+    it("can't be opened any more after signing out or losing access", async () => {
+      mocks.getServerSession.mockResolvedValueOnce(null as never);
+      expect((await again(`"${checksum}"`)).status).toBe(403);
+
+      mocks.selectResults.push([]);
+      expect((await again(`"${checksum}"`)).status).toBe(403);
+    });
+
+    it("is sent again when it changed", async () => {
+      mocks.selectResults.push(
+        [{ id: mocks.userId, sessionVersion: 1 }],
+        [mocks.fileMetadata({ checksumSha256: checksum, fileSizeBytes: 9 })],
+      );
+      mocks.readPrimaryObject.mockResolvedValue({
+        status: "available",
+        body: new TextEncoder().encode("%PDF-1.7\n"),
+        contentType: "application/pdf",
+      });
+      expect((await again(`"${"b".repeat(64)}"`)).status).toBe(200);
+    });
   });
 
   it("serves a checksum-verified replica when the primary provider fails", async () => {

@@ -396,10 +396,11 @@ export async function draftVisitNote(
     });
   }
 
-  await assertMayCallProvider(ctx, {
+  const call = await assertMayCallProvider(ctx, {
     name: "scribe-draft",
     perMinute: DRAFT_RATE_LIMIT,
     message: "Too many drafts at once. Wait a minute and try again.",
+    includedDraftOf: visit.id,
     previewKey: scribeVisitPreviewKey(visit.id),
   });
 
@@ -424,6 +425,7 @@ export async function draftVisitNote(
       { onUsage: (usage) => (model = usage) },
     );
   } catch (error) {
+    await call.failed(error);
     throw providerError(error, "Could not draft the note. Try again.");
   }
 

@@ -1,21 +1,16 @@
-import {
-  eq,
-  and,
-  isNull,
-  inArray,
-  or,
-  sql,
-  getTableColumns,
-} from "drizzle-orm";
+import { eq, and, isNull, or, sql, getTableColumns } from "drizzle-orm";
 import { createHash, randomUUID } from "node:crypto";
 import type { Database } from "@openpims/db/client";
 import { withSystem } from "@/lib/tenant-db";
 import { redactSecrets } from "@/lib/audit";
 import { normalizeE164 } from "@/lib/messaging/phone";
+import { idIn, insertBatches } from "@/lib/db/batches";
 import { rowsFromExecute } from "@/lib/db/execute-rows";
-import { consentSignaturePngDecodes } from "@/lib/consult/consent-pdf";
+import { refersToAnotherClinic } from "@/lib/backup/own-references";
+import { isSignaturePng } from "@/lib/consult/signature-png";
 import {
   isPracticeBackupJsonSizeValid,
+  PRACTICE_BACKUP_FILE_MAX_BYTES,
   PRACTICE_BACKUP_JSON_MAX_BYTES,
   PRACTICE_BACKUP_JSON_SIZE_MESSAGE,
 } from "@/lib/backup/policy";
@@ -804,6 +799,8 @@ function canonicalFileUrl(fileKey: unknown): string | null {
  * A JSON backup contains file manifests, not binary objects. Until object
  * staging is part of restore, inserting a source-practice key into another
  * practice would create a broken and authorization-incompatible manifest.
+ * A treatment plan's seal includes its practice, so the database refuses it in
+ * any other one.
  */
 export function validatePracticeFileRestoreTarget(
   data: unknown,
@@ -817,14 +814,17 @@ export function validatePracticeFileRestoreTarget(
     rowsFor(data, "files").length + rowsFor(data, "formUploads").length;
   const errors: string[] = [];
 
-  if (
-    fileCount > 0 &&
-    (typeof sourcePracticeId !== "string" ||
-      sourcePracticeId !== targetPracticeId)
-  ) {
-    errors.push(
-      "This database backup contains attachment manifests but not the attachment files. Restore it only to its original practice until portable attachment restore is available.",
-    );
+  if (sourcePracticeId !== targetPracticeId) {
+    if (fileCount > 0) {
+      errors.push(
+        "This database backup contains attachment manifests but not the attachment files. Restore it only to its original practice until portable attachment restore is available.",
+      );
+    }
+    if (rowsFor(data, "visitTreatmentPlanRevisions").length > 0) {
+      errors.push(
+        "This backup contains treatment plans, which are sealed for their original practice. Restore it only to that practice.",
+      );
+    }
   }
 
   return { valid: errors.length === 0, errors };
@@ -897,6 +897,7 @@ const PATIENT_IDENTITY_SEX = new Set([
   "male_neutered",
   "female_spayed",
 ]);
+const UUIDS = /[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}/g;
 const CANONICAL_LOWER_UUID =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
 
@@ -1004,28 +1005,9 @@ function portableSignaturePng(value: unknown): Buffer | null {
     return null;
   }
   const bytes = Buffer.from(value, "base64");
-  if (
-    bytes.length < 24 ||
-    bytes.length > 500_000 ||
-    bytes.toString("base64") !== value ||
-    bytes.readUInt32BE(8) !== 13 ||
-    bytes.toString("ascii", 12, 16) !== "IHDR"
-  ) {
-    return null;
-  }
-  const width = bytes.readUInt32BE(16);
-  const height = bytes.readUInt32BE(20);
-  if (
-    width < 1 ||
-    height < 1 ||
-    width > 2_048 ||
-    height > 2_048 ||
-    width * height > 2_000_000 ||
-    !consentSignaturePngDecodes(`data:image/png;base64,${value}`)
-  ) {
-    return null;
-  }
-  return bytes;
+  return bytes.toString("base64") === value && isSignaturePng(bytes)
+    ? bytes
+    : null;
 }
 
 function validateRestoreRows(
@@ -2892,9 +2874,7 @@ async function activeFileRows(
     .where(
       and(
         eq(files.practiceId, practiceId),
-        referencedFileIds.length > 0
-          ? or(isNull(files.deletedAt), inArray(files.id, referencedFileIds))
-          : isNull(files.deletedAt),
+        or(isNull(files.deletedAt), idIn(files.id, referencedFileIds)),
       ),
     );
 
@@ -2970,19 +2950,19 @@ async function allPracticeRows(db: Database, table: any, practiceId: string) {
 async function tenantParentChildRows(
   db: Database,
   table: any,
-  parentColumn: any,
+  parentField: string,
   parentIds: string[],
   parentTable: any,
   parentIdColumn: any,
   practiceId: string,
 ) {
   if (parentIds.length === 0) return [];
-  return db
+  const parentColumn = table[parentField];
+  const rows: Row[] = await db
     .select()
     .from(table)
     .where(
       and(
-        inArray(parentColumn, parentIds),
         sql`exists (
           select 1
           from ${parentTable}
@@ -2993,6 +2973,9 @@ async function tenantParentChildRows(
         isNull(table.deletedAt),
       ),
     );
+  // The parents were read first; leave out children of one added since then.
+  const parents = new Set<unknown>(parentIds);
+  return rows.filter((row) => parents.has(row[parentField]));
 }
 
 /**
@@ -3026,25 +3009,124 @@ async function restoreRows(
   table: any,
   section: PracticeExportSection,
   rows: Row[],
-  opts: { practiceId?: string; requireAllRows?: boolean } = {},
+  opts: { practiceId: string; requireAllRows?: boolean },
 ): Promise<number> {
-  if (rows.length === 0) return 0;
   const sanitizedRows = coerceRowDates(
     table,
     sanitizePracticeExportRows(section, rows),
   );
-  const values = opts.practiceId
-    ? withPracticeId(sanitizedRows, opts.practiceId)
-    : sanitizedRows;
-  const restored = await db
-    .insert(table)
-    .values(values)
-    .onConflictDoNothing()
-    .returning({ id: table.id });
-  if (opts.requireAllRows && restored.length !== rows.length) {
+  const values =
+    "practiceId" in getTableColumns(table)
+      ? withPracticeId(sanitizedRows, opts.practiceId)
+      : sanitizedRows;
+  let restored = 0;
+  for (const batch of insertBatches(table, values)) {
+    const inserted: { id: string }[] = await db
+      .insert(table)
+      .values(batch)
+      .onConflictDoNothing()
+      .returning({ id: table.id });
+    await assertOwnReferences(
+      db,
+      table,
+      section,
+      inserted.map((row) => row.id),
+      opts.practiceId,
+    );
+    restored += inserted.length;
+  }
+  if (opts.requireAllRows && restored !== rows.length) {
     throw new Error(`${section} restore did not insert every expected row.`);
   }
-  return restored.length;
+  return restored;
+}
+
+async function assertOwnReferences(
+  db: Database,
+  table: any,
+  section: PracticeExportSection,
+  ids: string[],
+  practiceId: string,
+): Promise<void> {
+  const foreignReference = refersToAnotherClinic(table, practiceId);
+  if (ids.length === 0 || !foreignReference) return;
+  const [foreign] = await db
+    .select({ id: table.id })
+    .from(table)
+    .where(and(idIn(table.id, ids), foreignReference))
+    .limit(1);
+  if (foreign) {
+    throw new Error(
+      `This backup's ${section} refer to records of another clinic.`,
+    );
+  }
+}
+
+/** Marks files as stored, or as waiting for their check, and lists the changed ones. */
+async function setFilesStored(
+  db: Database,
+  practiceId: string,
+  fileIds: string[],
+  stored: boolean,
+): Promise<string[]> {
+  if (fileIds.length === 0) return [];
+  const changed = await db
+    .update(files)
+    .set({
+      storageStatus: stored ? "available" : "unverified",
+      storageVerifiedAt: stored ? new Date() : null,
+      updatedAt: sql`${files.updatedAt}`,
+    })
+    .where(
+      and(
+        eq(files.practiceId, practiceId),
+        eq(files.storageStatus, stored ? "unverified" : "available"),
+        idIn(files.id, fileIds),
+      ),
+    )
+    .returning({ id: files.id });
+  return changed.map((file) => file.id);
+}
+
+/** A text's own id at the provider, which may look like one of our record ids. */
+const RECEIVED_TEXT_KEY = /^(?:telnyx|twilio):inbound:/;
+
+/**
+ * A message key is unique across all clinics and stops the same message from
+ * being stored or sent twice. Keep a key that names records only if it names
+ * this clinic or one of its appointments, so a backup can't silence another
+ * clinic's message.
+ */
+async function withOwnMessageKeys(
+  db: Database,
+  practiceId: string,
+  rows: Row[],
+): Promise<Row[]> {
+  const idsIn = (row: Row): string[] =>
+    typeof row.dedupeKey === "string" && !RECEIVED_TEXT_KEY.test(row.dedupeKey)
+      ? (row.dedupeKey.toLowerCase().match(UUIDS) ?? [])
+      : [];
+  const own = new Set([practiceId.toLowerCase()]);
+  const unknown = new Set(
+    rows.flatMap(idsIn).filter((id) => !own.has(id)),
+  );
+  if (unknown.size === 0) return rows;
+  const ownAppointments = await db
+    .select({ id: appointments.id })
+    .from(appointments)
+    .where(
+      and(
+        eq(appointments.practiceId, practiceId),
+        idIn(appointments.id, [...unknown]),
+      ),
+    );
+  for (const { id } of ownAppointments) own.add(id);
+  return rows.map((row) => {
+    const ids = idsIn(row);
+    return ids.length === 0 || ids.some((id) => own.has(id))
+      ? row
+      : { ...row, dedupeKey: null };
+  });
 }
 
 async function restoreSignedConsentEvidence(
@@ -3335,7 +3417,7 @@ export async function readPracticeExport(
       : await db
           .select()
           .from(smsDeliveryEvents)
-          .where(inArray(smsDeliveryEvents.id, deliveryEventIds));
+          .where(idIn(smsDeliveryEvents.id, deliveryEventIds));
 
   const referencedPrescriptionIds = new Set(
     prescriptionEventRows.map((event) => event.prescriptionId),
@@ -3545,7 +3627,7 @@ export async function readPracticeExport(
     tenantParentChildRows(
       db,
       patientWeights,
-      patientWeights.patientId,
+      "patientId",
       patientIds,
       patients,
       patients.id,
@@ -3554,7 +3636,7 @@ export async function readPracticeExport(
     tenantParentChildRows(
       db,
       patientAllergies,
-      patientAllergies.patientId,
+      "patientId",
       patientIds,
       patients,
       patients.id,
@@ -3563,7 +3645,7 @@ export async function readPracticeExport(
     tenantParentChildRows(
       db,
       invoiceItems,
-      invoiceItems.invoiceId,
+      "invoiceId",
       invoiceIds,
       invoices,
       invoices.id,
@@ -3572,7 +3654,7 @@ export async function readPracticeExport(
     tenantParentChildRows(
       db,
       payments,
-      payments.invoiceId,
+      "invoiceId",
       invoiceIds,
       invoices,
       invoices.id,
@@ -3581,7 +3663,7 @@ export async function readPracticeExport(
     tenantParentChildRows(
       db,
       invoiceAdjustments,
-      invoiceAdjustments.invoiceId,
+      "invoiceId",
       invoiceIds,
       invoices,
       invoices.id,
@@ -3590,7 +3672,7 @@ export async function readPracticeExport(
     tenantParentChildRows(
       db,
       treatmentTemplateItems,
-      treatmentTemplateItems.templateId,
+      "templateId",
       treatmentTemplateIds,
       treatmentTemplates,
       treatmentTemplates.id,
@@ -3599,7 +3681,7 @@ export async function readPracticeExport(
     tenantParentChildRows(
       db,
       caseEntries,
-      caseEntries.caseId,
+      "caseId",
       caseIds,
       cases,
       cases.id,
@@ -3608,7 +3690,7 @@ export async function readPracticeExport(
     tenantParentChildRows(
       db,
       treatmentPlanItems,
-      treatmentPlanItems.planId,
+      "planId",
       treatmentPlanIds,
       treatmentPlans,
       treatmentPlans.id,
@@ -3969,6 +4051,7 @@ async function restorePracticeDataRows(
       table,
       section,
       rowsFor(data, section),
+      { practiceId },
     );
   };
 
@@ -4050,6 +4133,8 @@ async function restorePracticeDataRows(
   await restoreChildRows("treatmentTemplateItems", treatmentTemplateItems);
   await restorePracticeRows("suppliers", suppliers);
   await restorePracticeRows("purchaseOrders", purchaseOrders);
+  // An invoice line names the prescription it charges for.
+  await restorePracticeRows("prescriptions", prescriptions);
   // Historical invoices retain their original state initially. Defer current
   // visit invoices until all historical links for that visit are reconstructed.
   restored.invoices = await restoreRows(
@@ -4071,21 +4156,21 @@ async function restorePracticeDataRows(
           sourceDispenseChargeId: null,
         }))
       : invoiceItemRestoreRows,
-    { requireAllRows: true },
+    { practiceId, requireAllRows: true },
   );
   restored.payments = await restoreRows(
     db,
     payments,
     "payments",
     rowsFor(data, "payments"),
-    { requireAllRows: true },
+    { practiceId, requireAllRows: true },
   );
   restored.invoiceAdjustments = await restoreRows(
     db,
     invoiceAdjustments,
     "invoiceAdjustments",
     rowsFor(data, "invoiceAdjustments"),
-    { requireAllRows: true },
+    { practiceId, requireAllRows: true },
   );
   await restorePracticeRows("insuranceClaims", insuranceClaims);
   await restorePracticeRows("problemList", problemList);
@@ -4200,7 +4285,6 @@ async function restorePracticeDataRows(
   await restoreChildRows("caseEntries", caseEntries);
   await restorePracticeRows("treatmentPlans", treatmentPlans);
   await restoreChildRows("treatmentPlanItems", treatmentPlanItems);
-  await restorePracticeRows("prescriptions", prescriptions);
   const prescriptionEventRows = Object.prototype.hasOwnProperty.call(
     backupRecord,
     "prescriptionEvents",
@@ -4354,6 +4438,13 @@ async function restorePracticeDataRows(
         throw new Error("Dispense restore could not resolve an expected queue row.");
       }
     }
+    await assertOwnReferences(
+      db,
+      dispenseChargeQueue,
+      "dispenseChargeQueue",
+      dispenseChargeRestoreRows.map((row) => String(row.id)),
+      practiceId,
+    );
   }
   await restorePracticeRows("visitCloseouts", visitCloseouts);
   await restorePracticeRows("offlineFieldBatches", offlineFieldBatches);
@@ -4407,26 +4498,72 @@ async function restorePracticeDataRows(
     restoredReportIds.add(row!.id);
   }
   await restorePracticeRows("labReportDecisions", labReportDecisions);
-  await restorePracticeRows("visitTreatmentPlans", visitTreatmentPlans);
-  await restorePracticeRows(
-    "visitTreatmentPlanRevisions",
-    visitTreatmentPlanRevisions,
+  // The database seals a revision over the lines it already has, in order and
+  // only while its plan is open. A closed plan is closed again afterwards.
+  const visitPlanRows = rowsFor(data, "visitTreatmentPlans");
+  restored.visitTreatmentPlans = await restoreRows(
+    db,
+    visitTreatmentPlans,
+    "visitTreatmentPlans",
+    visitPlanRows.map((row) => ({ ...row, status: "open" })),
+    { practiceId },
   );
   await restorePracticeRows(
     "visitTreatmentPlanRevisionLines",
     visitTreatmentPlanRevisionLines,
   );
-  await restorePracticeRows(
-    "visitTreatmentPlanResponses",
-    visitTreatmentPlanResponses,
+  restored.visitTreatmentPlanRevisions = await restoreRows(
+    db,
+    visitTreatmentPlanRevisions,
+    "visitTreatmentPlanRevisions",
+    [...rowsFor(data, "visitTreatmentPlanRevisions")].sort(
+      (a, b) => Number(a.revisionNumber) - Number(b.revisionNumber),
+    ),
+    { practiceId },
   );
   await restorePracticeRows(
     "visitTreatmentPlanResponseLines",
     visitTreatmentPlanResponseLines,
   );
+  // The database accepts a client's answer only while its signed PDF counts as
+  // stored. After that the PDF waits for its check, like every restored file.
+  const signedPdfs = await setFilesStored(
+    db,
+    practiceId,
+    rowsFor(data, "visitTreatmentPlanResponses").map((row) =>
+      String(row.signedFileId),
+    ),
+    true,
+  );
+  await restorePracticeRows(
+    "visitTreatmentPlanResponses",
+    visitTreatmentPlanResponses,
+  );
+  await setFilesStored(db, practiceId, signedPdfs, false);
+  for (const status of ["completed", "cancelled"] as const) {
+    const ids = visitPlanRows
+      .filter((row) => row.status === status)
+      .map((row) => String(row.id));
+    if (ids.length === 0) continue;
+    await db
+      .update(visitTreatmentPlans)
+      .set({ status, updatedAt: sql`${visitTreatmentPlans.updatedAt}` })
+      .where(
+        and(
+          eq(visitTreatmentPlans.practiceId, practiceId),
+          idIn(visitTreatmentPlans.id, ids),
+        ),
+      );
+  }
   await restorePracticeRows("historicalDocuments", historicalDocuments);
   await restorePracticeRows("controlledSubstanceLog", controlledSubstanceLog);
-  await restorePracticeRows("communications", communications);
+  restored.communications = await restoreRows(
+    db,
+    communications,
+    "communications",
+    await withOwnMessageKeys(db, practiceId, rowsFor(data, "communications")),
+    { practiceId },
+  );
   // Forms, then the submissions made from them (clients, appointments and
   // staff are restored above), then their uploads (submissions and files).
   await restorePracticeRows("forms", forms);
@@ -4463,10 +4600,14 @@ export async function restorePracticeData(
   const requestedMaxBytes = options.maxBytes;
   const restoreMaxBytes =
     typeof requestedMaxBytes === "number" && Number.isFinite(requestedMaxBytes)
-      ? Math.max(0, Math.min(PRACTICE_BACKUP_JSON_MAX_BYTES, requestedMaxBytes))
+      ? Math.max(0, Math.min(PRACTICE_BACKUP_FILE_MAX_BYTES, requestedMaxBytes))
       : PRACTICE_BACKUP_JSON_MAX_BYTES;
   if (!isPracticeBackupJsonSizeValid(data, restoreMaxBytes)) {
-    throw new Error(PRACTICE_BACKUP_JSON_SIZE_MESSAGE);
+    throw new Error(
+      restoreMaxBytes > PRACTICE_BACKUP_JSON_MAX_BYTES
+        ? "Backup exceeds the supported restore safety limit."
+        : PRACTICE_BACKUP_JSON_SIZE_MESSAGE,
+    );
   }
 
   // Complete all pure validation before pausing the clinic. Once the hold is

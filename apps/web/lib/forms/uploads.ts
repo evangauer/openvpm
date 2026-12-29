@@ -203,33 +203,40 @@ export async function promoteFormUploads(
 /** How long an upload no submission claimed is kept before it is deleted. */
 export const FORM_UPLOAD_ABANDONED_AFTER_MS = 2 * 24 * 60 * 60 * 1000;
 
+const PURGE_BATCH = 500;
+const PURGE_AT_ONCE = 25;
+
 /**
- * Delete files attached to forms that were never sent (an owner who left the
- * page, a paper scan nobody saved), from storage and then from the database.
- * Run in a system scope by the daily cleanup job.
+ * Delete a batch of files attached to forms that were never sent (an owner who
+ * left the page, a paper scan nobody saved), from storage and then from the
+ * database. Run in a system scope by the daily cleanup job, which asks again
+ * while there are `more`.
  */
 export async function purgeAbandonedFormUploads(
   db: Pick<Database, "select" | "delete">,
-  options: { now?: Date; limit?: number } = {},
-): Promise<number> {
+  options: { now?: Date } = {},
+): Promise<{ deleted: number; more: boolean }> {
   const cutoff = new Date((options.now ?? new Date()).getTime() - FORM_UPLOAD_ABANDONED_AFTER_MS);
   const rows = await db
     .select({ id: formUploads.id, storageKey: formUploads.storageKey })
     .from(formUploads)
     .where(and(isNull(formUploads.submissionId), lt(formUploads.createdAt, cutoff)))
-    .limit(options.limit ?? 500);
-  let deleted = 0;
-  for (const row of rows) {
-    try {
-      await deleteFile(row.storageKey);
-    } catch {
-      // Storage unavailable: keep the row so the next run tries again.
-      continue;
-    }
-    await db
-      .delete(formUploads)
-      .where(and(eq(formUploads.id, row.id), isNull(formUploads.submissionId)));
-    deleted++;
+    .orderBy(formUploads.createdAt)
+    .limit(PURGE_BATCH);
+  const deleted: string[] = [];
+  for (let start = 0; start < rows.length; start += PURGE_AT_ONCE) {
+    await Promise.all(
+      rows.slice(start, start + PURGE_AT_ONCE).map(async (row) => {
+        try {
+          await deleteFile(row.storageKey);
+          deleted.push(row.id);
+        } catch {
+          // Storage unavailable: keep the row so the next run tries again.
+        }
+      }),
+    );
   }
-  return deleted;
+  if (deleted.length)
+    await db.delete(formUploads).where(and(inArray(formUploads.id, deleted), isNull(formUploads.submissionId)));
+  return { deleted: deleted.length, more: rows.length === PURGE_BATCH && deleted.length > 0 };
 }

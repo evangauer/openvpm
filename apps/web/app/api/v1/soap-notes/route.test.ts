@@ -389,6 +389,22 @@ describe("POST /api/v1/soap-notes", () => {
         subjective: "Eating less than usual.",
       })
     );
+    // Signed for a clinician by a key: the log names both, without the note.
+    expect(mocks.insertValues).toHaveBeenLastCalledWith({
+      practiceId: PRACTICE_ID,
+      userId: null,
+      entityType: "soap_note",
+      action: "finalized",
+      entityId: mocks.insertRow.id,
+      ipAddress: null,
+      changes: {
+        apiKeyId: "key-1",
+        patientId: PATIENT_ID,
+        appointmentId: APPOINTMENT_ID,
+        authorId: AUTHOR_ID,
+        source: "scribenote",
+      },
+    });
     expect(mocks.dispatchWebhookEvent).toHaveBeenCalledWith(
       PRACTICE_ID,
       "soap_note.created",
@@ -402,7 +418,10 @@ describe("POST /api/v1/soap-notes", () => {
     );
   });
 
-  it("rolls back a deferred SOAP invariant failure before returning 409", async () => {
+  it.each([
+    ["as PostgreSQL reports it", (cause: unknown) => cause],
+    ["wrapped by Drizzle", (cause: unknown) => new Error("Failed query", { cause })],
+  ])("rolls back a deferred SOAP invariant failure %s before returning 409", async (_how, thrown) => {
     mocks.selectResults.push(
       ACTIVE_PRACTICE,
       [{ id: PATIENT_ID }],
@@ -414,10 +433,11 @@ describe("POST /api/v1/soap-notes", () => {
       [],
       [],
     );
-    mocks.db.execute.mockRejectedValueOnce({
+    const failure = thrown({
       code: "23514",
       constraint_name: "soap_notes_appointment_invariant",
     });
+    mocks.db.execute.mockRejectedValueOnce(failure);
 
     const response = await POST(request(soapBody()));
 
@@ -428,12 +448,7 @@ describe("POST /api/v1/soap-notes", () => {
           "Clinical documentation changed in another session. Refresh and retry.",
       },
     });
-    expect(mocks.tenantRollback).toHaveBeenCalledWith(
-      expect.objectContaining({
-        code: "23514",
-        constraint_name: "soap_notes_appointment_invariant",
-      }),
-    );
+    expect(mocks.tenantRollback).toHaveBeenCalledWith(failure);
     expect(mocks.db.insert).toHaveBeenCalledTimes(1);
     expect(mocks.dispatchWebhookEvent).not.toHaveBeenCalled();
   });

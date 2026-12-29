@@ -19,8 +19,9 @@ import {
   validatePracticeFileRestoreTarget,
   validatePracticeExportRestore,
 } from "../export";
-import { patients } from "@openpims/db";
+import { patients, practices } from "@openpims/db";
 import {
+  PRACTICE_BACKUP_FILE_MAX_BYTES,
   PRACTICE_BACKUP_JSON_MAX_BYTES,
   isPracticeBackupJsonSizeValid,
   practiceBackupJsonByteLength,
@@ -147,6 +148,7 @@ function validSoapReplacementBackup() {
 describe("backup restore policy", () => {
   it("bounds direct backup JSON restore payloads by UTF-8 bytes", () => {
     expect(PRACTICE_BACKUP_JSON_MAX_BYTES).toBe(50_000_000);
+    expect(PRACTICE_BACKUP_FILE_MAX_BYTES).toBe(200_000_000);
     expect(practiceBackupJsonByteLength("é")).toBe(2);
     expect(isPracticeBackupJsonSizeValid("abc", 3)).toBe(true);
     expect(isPracticeBackupJsonSizeValid("abcd", 3)).toBe(false);
@@ -549,6 +551,21 @@ describe("visit forms backup", () => {
     ).toEqual({ valid: true, errors: [] });
   });
 
+  it("restores treatment plans only to their original practice", () => {
+    const backup = {
+      ...formsBackup(),
+      formUploads: [],
+      visitTreatmentPlanRevisions: [{ id: "revision-1" }],
+    };
+    expect(validatePracticeFileRestoreTarget(backup, practiceId).valid).toBe(true);
+    expect(validatePracticeFileRestoreTarget(backup, "target-practice")).toEqual({
+      valid: false,
+      errors: [
+        "This backup contains treatment plans, which are sealed for their original practice. Restore it only to that practice.",
+      ],
+    });
+  });
+
   it("keeps unsent uploads out and retains what submissions reference", () => {
     const source = readFileSync("lib/backup/export.ts", "utf8");
     expect(source).toContain("activeRows(db, formSubmissions, practiceId)");
@@ -818,7 +835,7 @@ describe("sealed signed-consent backup v9", () => {
       source.indexOf("restored.files = await restoreRows"),
     );
     expect(source.indexOf("restoreSignedConsentEvidence(")).toBeLessThan(
-      source.indexOf('restorePracticeRows("visitTreatmentPlans"'),
+      source.indexOf("restored.visitTreatmentPlans = await restoreRows"),
     );
   });
 });
@@ -829,7 +846,6 @@ function restoreDb(executeResults: unknown[][] = []) {
   const executed: unknown[] = [];
   const timeline: string[] = [];
   const pendingExecuteResults = [...executeResults];
-  let recoverySelectCount = 0;
   const db = {
     execute: vi.fn(async (query: unknown) => {
       executed.push(query);
@@ -847,10 +863,12 @@ function restoreDb(executeResults: unknown[][] = []) {
       );
     }),
     select: vi.fn(() => {
-      const result =
-        recoverySelectCount++ === 0 ? [{ id: "target-practice" }] : [];
+      let result: { id: string }[] = [];
       const builder = {
-        from: vi.fn(() => builder),
+        from: vi.fn((table: unknown) => {
+          if (table === practices) result = [{ id: "target-practice" }];
+          return builder;
+        }),
         where: vi.fn(() => builder),
         for: vi.fn(() => builder),
         limit: vi.fn(async () => result),
@@ -1508,7 +1526,7 @@ describe("exportPracticeData query scoping", () => {
       /async function tenantParentChildRows[\s\S]+?async function restoreRows/,
     )?.[0];
 
-    expect(helper).toContain("inArray(parentColumn, parentIds)");
+    expect(helper).toContain("parents.has(row[parentField])");
     expect(helper).toContain("where ${parentIdColumn} = ${parentColumn}");
     expect(helper).toContain("and ${parentTable.practiceId} = ${practiceId}");
     expect(helper).toContain("and ${parentTable.deletedAt} is null");
@@ -1960,14 +1978,14 @@ describe("restorePracticeData", () => {
     };
     const oversized = {
       ...emptyBackup(),
-      oversized: "x".repeat(PRACTICE_BACKUP_JSON_MAX_BYTES),
+      oversized: "x".repeat(PRACTICE_BACKUP_FILE_MAX_BYTES),
     };
 
     await expect(
       restorePracticeData(rootDb as never, "target-practice", oversized, {
-        maxBytes: PRACTICE_BACKUP_JSON_MAX_BYTES * 2,
+        maxBytes: PRACTICE_BACKUP_FILE_MAX_BYTES * 2,
       }),
-    ).rejects.toThrow("Backup JSON restores must be 50 MB or less.");
+    ).rejects.toThrow("Backup exceeds the supported restore safety limit.");
     expect(rootDb.transaction).not.toHaveBeenCalled();
   });
 
