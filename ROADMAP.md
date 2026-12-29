@@ -6,7 +6,7 @@ This roadmap is a living document. The fastest way to influence it: [open an iss
 
 _Last reviewed: September 2, 2026._
 
-For the operational boundary used in clinic evaluations, see the [Clinic Pilot Readiness Guide](docs/clinic-pilot-readiness.md). "Shipped" means the workflow exists in the product; external delivery, payment, and AI services still require the configuration called out below.
+For what a clinic can rely on today, see the [Clinic Readiness Guide](docs/clinic-readiness.md). "Shipped" means the workflow exists in the product; external delivery, payment, and AI services still require the configuration called out below.
 
 ## ✅ Shipped
 

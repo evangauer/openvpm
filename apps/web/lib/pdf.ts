@@ -1,4 +1,5 @@
-import jsPDF from "jspdf";
+import type jsPDF from "jspdf";
+import { createPdf } from "@/lib/pdf-text";
 import { soapSectionText } from "@/lib/records/soap-content";
 
 // ---------------------------------------------------------------------------
@@ -110,7 +111,7 @@ export interface InvoiceData {
 }
 
 export function generateInvoicePdf(data: InvoiceData): jsPDF {
-  const doc = new jsPDF();
+  const doc = createPdf();
   let y = PAGE_MARGIN;
 
   // --- Header: Practice info -------------------------------------------------
@@ -325,88 +326,125 @@ export interface PrescriptionLabelData {
   refillsRemaining?: number;
 }
 
+// Standard 4 x 2 inch label stock, in mm.
+const LABEL_WIDTH = 101.6;
+const LABEL_HEIGHT = 50.8;
+const LABEL_MARGIN = 4;
+
 export function generatePrescriptionLabelPdf(
   data: PrescriptionLabelData,
 ): jsPDF {
-  // 4" x 2" landscape at 72 DPI  ➜  288 x 144 points
-  const doc = new jsPDF({ format: [144, 288], orientation: "landscape" });
+  const doc = createPdf({
+    format: [LABEL_HEIGHT, LABEL_WIDTH],
+    orientation: "landscape",
+  });
+  const left = LABEL_MARGIN;
+  const right = LABEL_WIDTH - LABEL_MARGIN;
+  const width = right - left;
+  let y = LABEL_MARGIN + 3;
 
-  // Convert points to mm for internal use (1 pt = 0.3528 mm)
-  const W = 288 * 0.3528; // ~101.6 mm
-  const H = 144 * 0.3528; // ~50.8 mm
-  const M = 4; // margin in mm
-  let y = M + 3;
+  function setStyle(style: "normal" | "bold", size: number, color: string) {
+    doc.setFont(FONT, style);
+    doc.setFontSize(size);
+    setColor(doc, color);
+  }
+
+  // Directions must never run off the label. What does not fit continues on a
+  // second one, and both say so.
+  function writeLine(
+    text: string,
+    height: number,
+    align: "left" | "center" = "left",
+  ) {
+    for (const line of doc.splitTextToSize(text, width) as string[]) {
+      // Leaves room for the "continued" line.
+      if (y > LABEL_HEIGHT - 6) {
+        const font = doc.getFont();
+        const size = doc.getFontSize();
+        const color = doc.getTextColor();
+        setStyle("bold", 7, COLOR_DARK);
+        doc.text("Continued on next label", right, LABEL_HEIGHT - 3, {
+          align: "right",
+        });
+        doc.addPage();
+        y = LABEL_MARGIN + 3;
+        const heading = `${data.patientName}, ${data.medicationName} (continued)`;
+        for (const part of doc.splitTextToSize(heading, width) as string[]) {
+          doc.text(part, left, y);
+          y += 3.5;
+        }
+        doc.setFont(font.fontName, font.fontStyle);
+        doc.setFontSize(size);
+        doc.setTextColor(color);
+      }
+      doc.text(line, align === "center" ? LABEL_WIDTH / 2 : left, y, { align });
+      y += height;
+    }
+  }
+
+  /** Two values on one line, or on two when they would run into each other. */
+  function writePair(first: string, second: string, height: number) {
+    if (doc.getTextWidth(first) + doc.getTextWidth(second) + 3 > width) {
+      writeLine(first, height);
+      writeLine(second, height);
+      return;
+    }
+    writeLine(first, height);
+    doc.text(second, right, y - height, { align: "right" });
+  }
 
   // Practice info
-  doc.setFont(FONT, "bold");
-  doc.setFontSize(9);
-  setColor(doc, COLOR_TEAL);
-  doc.text(data.practiceName, W / 2, y, { align: "center" });
-  y += 3.5;
-
+  setStyle("bold", 9, COLOR_TEAL);
+  writeLine(data.practiceName, 3.5, "center");
   if (data.practicePhone) {
-    doc.setFont(FONT, "normal");
-    doc.setFontSize(7);
-    setColor(doc, COLOR_GRAY);
-    doc.text(data.practicePhone, W / 2, y, { align: "center" });
-    y += 3;
+    setStyle("normal", 7, COLOR_GRAY);
+    writeLine(data.practicePhone, 3, "center");
   }
 
   // Divider
   const [lr, lg, lb] = hexToRgb(COLOR_LIGHT_GRAY);
   doc.setDrawColor(lr, lg, lb);
   doc.setLineWidth(0.3);
-  doc.line(M, y, W - M, y);
+  doc.line(left, y, right, y);
   y += 3;
 
   // Patient / Client
-  doc.setFont(FONT, "normal");
-  doc.setFontSize(7);
-  setColor(doc, COLOR_DARK);
-  doc.text(`Patient: ${data.patientName} (${data.species})`, M, y);
-  doc.text(`Owner: ${data.clientName}`, W - M, y, { align: "right" });
-  y += 4;
+  setStyle("normal", 7, COLOR_DARK);
+  writePair(
+    `Patient: ${data.patientName} (${data.species})`,
+    `Owner: ${data.clientName}`,
+    4,
+  );
 
   // Medication (bold, larger)
-  doc.setFont(FONT, "bold");
-  doc.setFontSize(10);
-  setColor(doc, COLOR_DARK);
-  doc.text(data.medicationName, M, y);
-  y += 4;
+  setStyle("bold", 10, COLOR_DARK);
+  writeLine(data.medicationName, 4);
 
   // Dosage & frequency
-  doc.setFontSize(8);
-  doc.text(`${data.dosage}  —  ${data.frequency}`, M, y);
-  y += 4;
+  setStyle("bold", 8, COLOR_DARK);
+  writeLine(`${data.dosage}  —  ${data.frequency}`, 4);
 
   // Instructions
   if (data.instructions) {
-    doc.setFont(FONT, "normal");
-    doc.setFontSize(7);
-    setColor(doc, COLOR_DARK);
-    const lines = doc.splitTextToSize(data.instructions, W - M * 2);
-    doc.text(lines, M, y);
-    y += lines.length * 3;
+    setStyle("normal", 7, COLOR_DARK);
+    writeLine(data.instructions, 3);
   }
-
   y += 1;
 
   // Prescriber & date
-  doc.setFont(FONT, "normal");
-  doc.setFontSize(6.5);
-  setColor(doc, COLOR_GRAY);
-  doc.text(`Prescribed by: ${data.prescribedBy}`, M, y);
-  doc.text(`Date: ${data.startDate}`, W - M, y, { align: "right" });
-  y += 3;
+  setStyle("normal", 6.5, COLOR_GRAY);
+  writePair(
+    `Prescribed by: ${data.prescribedBy}`,
+    `Date: ${data.startDate}`,
+    3,
+  );
 
   // Quantity & refills
   const extras: string[] = [];
   if (data.quantity) extras.push(`Qty: ${data.quantity}`);
   if (data.refillsRemaining !== undefined)
     extras.push(`Refills: ${data.refillsRemaining}`);
-  if (extras.length > 0) {
-    doc.text(extras.join("   |   "), M, y);
-  }
+  if (extras.length > 0) writeLine(extras.join("   |   "), 3);
 
   return doc;
 }
@@ -475,7 +513,7 @@ export interface MedicalSummaryData {
 }
 
 export function generateMedicalSummaryPdf(data: MedicalSummaryData): jsPDF {
-  const doc = new jsPDF();
+  const doc = createPdf();
   let y = PAGE_MARGIN;
 
   function writeWrappedText(
@@ -964,7 +1002,7 @@ export interface VaccinationCertificateData {
 export function generateVaccinationCertificatePdf(
   data: VaccinationCertificateData,
 ): jsPDF {
-  const doc = new jsPDF();
+  const doc = createPdf();
   let y = PAGE_MARGIN;
 
   doc.setFont(FONT, "bold");
@@ -1240,7 +1278,7 @@ function drawCertificateFooter(
 export function generateVaccinationHistoryCertificatePdf(
   data: StaffVaccinationCertificateData,
 ): jsPDF {
-  const doc = new jsPDF();
+  const doc = createPdf();
   let y = drawCertificateHeader(doc, data, "VACCINATION CERTIFICATE");
   y = drawCertificateIdentity(doc, data, y);
 
@@ -1334,7 +1372,7 @@ export function generateVaccinationHistoryCertificatePdf(
 export function generateRabiesVaccinationCertificatePdf(
   data: RabiesVaccinationCertificateData,
 ): jsPDF {
-  const doc = new jsPDF();
+  const doc = createPdf();
   let y = drawCertificateHeader(doc, data, "RABIES VACCINATION CERTIFICATE");
   y = drawCertificateIdentity(doc, data, y);
 
@@ -1452,7 +1490,7 @@ export interface ReportPdfData {
 }
 
 export function generateReportPdf(data: ReportPdfData): jsPDF {
-  const doc = new jsPDF({
+  const doc = createPdf({
     orientation: data.columns.length > 4 ? "landscape" : "portrait",
   });
   const margin = 16;
@@ -1574,7 +1612,7 @@ export interface DischargeInstructionsData {
 export function generateDischargeInstructions(
   data: DischargeInstructionsData,
 ): jsPDF {
-  const doc = new jsPDF();
+  const doc = createPdf();
   let y = PAGE_MARGIN;
 
   // Header

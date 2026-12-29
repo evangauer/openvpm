@@ -26,11 +26,6 @@ import {
   isVitalsOptionalTextInputValid,
   isVitalsOptionalWeightInputValid,
 } from "../records/vitals-policy";
-import {
-  fahrenheitToCelsius,
-  poundsToKilograms,
-  roundClinicalMeasurement,
-} from "../ambulatory-workspace";
 
 describe("patient detail UI states", () => {
   it("resolves merged source charts to the canonical identity with attribution", () => {
@@ -342,12 +337,12 @@ describe("patient detail UI states", () => {
     expect(source).toContain("type VitalsFormState =");
     expect(source).toContain("const canSubmitVitals =");
     expect(source).toContain("hasVitalsFormContent");
-    expect(source).toContain("celsiusToFahrenheit(VITALS_TEMPERATURE_MIN_C)");
-    expect(source).toContain("celsiusToFahrenheit(VITALS_TEMPERATURE_MAX_C)");
-    expect(source).toContain("step={VITALS_TEMPERATURE_STEP}");
-    expect(source).toContain("kilogramsToPounds(VITALS_WEIGHT_MIN_KG)");
-    expect(source).toContain("kilogramsToPounds(VITALS_WEIGHT_MAX_KG)");
-    expect(source).toContain("step={VITALS_WEIGHT_STEP}");
+    expect(source).toContain(
+      "{...temperatureEntryBounds(entryUnits.temperatureUnit)}",
+    );
+    expect(source).toMatch(
+      /\{\.\.\.weightEntryBounds\(\s+entryUnits\.weightEntryUnit,\s+VITALS_WEIGHT_MIN_KG,\s+VITALS_WEIGHT_MAX_KG,/,
+    );
     expect(source).toContain("maxLength={VITALS_MUCOUS_MEMBRANE_MAX_LENGTH}");
     expect(source).toContain("maxLength={VITALS_NOTES_MAX_LENGTH}");
     expect(source).toContain(
@@ -381,50 +376,41 @@ describe("patient detail UI states", () => {
     );
     expect(source).toContain("const canSubmitWeight =");
     expect(source).toContain("handleRecordWeight");
-    expect(source).toContain("kilogramsToPounds(PATIENT_WEIGHT_MIN_KG)");
-    expect(source).toContain("kilogramsToPounds(PATIENT_WEIGHT_MAX_KG)");
-    expect(source).toContain("step={PATIENT_WEIGHT_STEP}");
+    expect(source).toMatch(
+      /weightEntryBounds\(\s+weightEntryUnit,\s+PATIENT_WEIGHT_MIN_KG,\s+PATIENT_WEIGHT_MAX_KG,/,
+    );
     expect(source).toContain("disabled={!canSubmitWeight}");
     expect(source).toContain("weightKg: canonicalPatientWeight");
     expect(source).toContain('toast.success("Weight recorded")');
   });
 
-  it("applies ambulatory units and the stored BCS scale across chart entry and history", () => {
+  it("applies clinic units and the stored BCS scale across chart entry and history", () => {
     const source = readFileSync(
       "app/(dashboard)/patients/[id]/page.tsx",
       "utf8",
     );
 
-    expect(roundClinicalMeasurement(fahrenheitToCelsius(101.5), 1)).toBe(38.6);
-    expect(roundClinicalMeasurement(poundsToKilograms(1600), 3)).toBe(725.748);
     expect(source).toContain(
-      'const chartMeasurementSystem =\n    recordsSettings?.ambulatoryWorkspace.measurementSystem ?? "metric"',
+      "const chartUnits = verifiedRecordsSettings.units",
     );
+    expect(source).toContain(
+      "useEntryUnits(verifiedRecordsSettings?.units.weightEntryUnit ?? null, {",
+    );
+    expect(source).not.toContain("measurementSystem");
     expect(source).toContain(
       "recordsSettings?.ambulatoryWorkspace.bodyConditionScale ?? 9",
     );
-    expect(source).toContain(
-      'chartMeasurementSystem === "us_customary" ? poundsToKilograms : undefined',
-    );
-    expect(source).toContain(
-      'measurementSystem === "us_customary" ? fahrenheitToCelsius : undefined',
-    );
-    expect(source).toContain(
-      'measurementSystem === "us_customary" ? poundsToKilograms : undefined',
-    );
-    expect(source).toContain(
-      'Temp ({measurementSystem === "us_customary" ? "F" : "C"})',
-    );
-    expect(source).toContain(
-      'Weight ({measurementSystem === "us_customary" ? "lb" : "kg"})',
-    );
+    expect(source).toContain("Temp ({entryUnits.temperatureUnit})");
+    expect(source).toContain("Weight ({entryUnits.weightEntryUnit})");
     expect(source).toContain("BCS (1-{bodyConditionScale})");
     expect(source).toContain(
-      "formatClinicalTemperature(\n                        v.temperatureC,\n                        measurementSystem",
+      "formatTemperature(v.temperatureC, units.temperatureUnit)",
     );
-    expect(source).toContain(
-      "formatClinicalWeight(v.weightKg, measurementSystem)",
+    expect(source).toContain("formatWeight(v.weightKg, units.weightEntryUnit)");
+    expect(source).toMatch(
+      /<WeightTrendChart\s+data=\{weightTrend\}\s+unit=\{chartUnits\.weightEntryUnit\}/,
     );
+    expect(source).toContain("temperatureUnit={units.temperatureUnit}");
     expect(source).toContain("{v.bodyConditionScore} / {v.bodyConditionScale}");
   });
 
