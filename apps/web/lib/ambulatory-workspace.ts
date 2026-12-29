@@ -58,14 +58,6 @@ export function fahrenheitToCelsius(value: number): number {
   return ((value - 32) * 5) / 9;
 }
 
-export function kilogramsToPounds(value: number): number {
-  return value * 2.2046226218;
-}
-
-export function poundsToKilograms(value: number): number {
-  return value / 2.2046226218;
-}
-
 export function roundClinicalMeasurement(value: number, scale = 1): number {
   const factor = 10 ** scale;
   return Math.round((value + Number.EPSILON) * factor) / factor;

@@ -1,20 +1,20 @@
-# Clinic pilot readiness
+# Clinic readiness
 
-OpenVPM is ready for a controlled, connected-mode clinic pilot. It should not
-yet be sold as a universal replacement for every veterinary workflow. This
-page defines the boundary so a clinic can make a clear decision before moving
-live work.
+OpenVPM is ready for single-location dog and cat practices and house-call vets
+with steady internet. It does not replace every veterinary workflow yet. This
+page lists what works today, what needs setup, and what to keep in another
+system, so a clinic can decide before moving live work.
 
 ## Best fit today
 
-The strongest first pilots are companion-animal or house-call clinics that:
+The best fit today is a companion-animal or house-call clinic that:
 
 - can use a connected browser on a computer, phone, or iPad;
-- chart one patient at a time;
-- are willing to run OpenVPM alongside their current PIMS for a short
-  validation period;
+- charts one patient at a time;
+- is willing to run OpenVPM alongside its current PIMS until its records and
+  first visits check out;
 - can name one clinic owner and one day-to-day workflow champion; and
-- want scheduling, records, billing, client access, data ownership, and
+- wants scheduling, records, billing, client access, data ownership, and
   optional AI in one system.
 
 ## Capability boundary
@@ -28,8 +28,8 @@ The strongest first pilots are companion-animal or house-call clinics that:
 | Data import                                                                                                                           | Supported now for reviewed CSVs | Administrators can dry-run and then import clients, patients, vaccine history, and visit notes. Imports are additive and tenant scoped.                                                                     |
 | Export and backup                                                                                                                     | Supported now                   | Clinics can export CSVs and a full JSON backup. Hosted deployments also run managed backups.                                                                                                                |
 | Hosted texting                                                                                                                        | Controlled pilot                | SMS stays off until carrier registration, provider verification, consent workflow review, and an explicit clinic/location allowlist are complete. Email reminders can be used while texting is unavailable. |
-| Larger or unusual migrations                                                                                                          | Assisted pilot                  | Appointment, invoice, attachment, or vendor-specific history migrations need an agreed mapping, sample validation, and secure transfer plan before a full move.                                             |
-| Production multi-location rollout                                                                                                     | Not supported                   | The current hosted pilot is one location. Multi-location data structures exist, but production operations have not been validated broadly enough to sell or depend on yet.                                  |
+| Larger or unusual migrations                                                                                                          | Assisted                        | Appointment, invoice, attachment, or vendor-specific history migrations need an agreed mapping, sample validation, and secure transfer plan before a full move.                                             |
+| Production multi-location rollout                                                                                                     | Not supported                   | OpenVPM supports one location per clinic today. Multi-location data structures exist, but running several locations has not been validated broadly enough to depend on yet.                                 |
 | Optional AI                                                                                                                           | Supported with review           | AI can help draft or answer questions, but clinic staff remain responsible for clinical review and final records.                                                                                           |
 | Prepared offline charts and drafts                                                                                                    | Optional, default-off pilot      | Selected chart snapshots and existing-visit SOAP drafts can be encrypted on a trusted browser for up to 24 hours of offline authorization. Reconnect and explicitly save, review, and sign online. See the [offline acceptance runbook](testing/offline-workspace-acceptance.md). |
 | Full disconnected clinic operations                                                                                                  | Not supported                   | New visits, prescribing, billing, signing, lab results, attachments, and the full application are outside the prepared offline workspace. Keep an agreed downtime procedure.                                  |
@@ -37,7 +37,7 @@ The strongest first pilots are companion-animal or house-call clinics that:
 | Direct lab, distributor, reference, or legacy-PIMS integrations                                                                       | Not supported                   | IDEXX, Antech, Zoetis, Vetcove, Rhapsody, e-prescribing, accounting sync, and similar vendor connections are not generally available today.                                                                 |
 | Automated regulatory reporting                                                                                                        | Not supported                   | Clinics must keep using their existing state and federal reporting process unless a specific integration has been validated.                                                                                |
 
-## Pilot launch path
+## How to start
 
 1. **Confirm fit.** Agree on the clinic, location, users, devices, target
    workflow, and any capability that would block adoption.
@@ -51,7 +51,7 @@ The strongest first pilots are companion-animal or house-call clinics that:
 5. **Validate the edges.** Confirm roles, exports, appointment requests,
    payments, communications, an interrupted connection, and the clinic's
    rollback path.
-6. **Run a pilot week.** Use the agreed workflow for at least five clinic days.
+6. **Run a full week.** Use the agreed workflow for at least five clinic days.
    Record friction and review it with the clinic champion each day.
 7. **Make a go-live decision.** Move more work only after the clinic signs off
    on record accuracy, billing, team handoffs, support coverage, and data exit.

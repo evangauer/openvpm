@@ -47,7 +47,7 @@ OpenVPM brings appointments, patient records, clinical notes, and billing into o
 </p>
 
 <p align="center">
-  <sub>Real product footage with fictional demo data. The API segment illustrates documented interfaces. <a href="docs/media/product-tour.en.srt">English captions</a> · <a href="docs/clinic-pilot-readiness.md">Clinic pilot readiness guide</a>.</sub>
+  <sub>Real product footage with fictional demo data. The API segment illustrates documented interfaces. <a href="docs/media/product-tour.en.srt">English captions</a> · <a href="docs/clinic-readiness.md">Clinic readiness guide</a>.</sub>
 </p>
 
 <p align="center">
@@ -83,7 +83,7 @@ OpenVPM is a modern, cloud-native veterinary practice information management sys
 
 ## Help & Guides
 
-[OpenVPM Help](https://docs.openvpm.com) has step-by-step guides with real screens for the front desk, clinical team, and practice managers, a tour of every screen, and a training path for each role. The site lives in [apps/docs](apps/docs), and its screenshots are captured from the seeded demo clinic ([how](apps/docs/capture/README.md)). Self-hosting setup guides stay in [docs/help](docs/help/README.md). Before evaluating OpenVPM for live clinic use, read the [Clinic Pilot Readiness Guide](docs/clinic-pilot-readiness.md) for the current supported, configuration-dependent, and not-yet-supported boundaries. Switching from another PIMS? Start with [Migrating to OpenVPM](docs/migrating-to-openvpm.md).
+[OpenVPM Help](https://docs.openvpm.com) has step-by-step guides with real screens for the front desk, clinical team, and practice managers, a tour of every screen, and a training path for each role. The site lives in [apps/docs](apps/docs), and its screenshots are captured from the seeded demo clinic ([how](apps/docs/capture/README.md)). Self-hosting setup guides stay in [docs/help](docs/help/README.md). Before using OpenVPM for live clinic work, read the [Clinic Readiness Guide](docs/clinic-readiness.md) for what works today, what needs setup, and what is not supported yet. Switching from another PIMS? Start with [Migrating to OpenVPM](docs/migrating-to-openvpm.md).
 
 ## Features
 
@@ -260,7 +260,7 @@ The Compose service name `minio`, volume name `minio_data`, S3 endpoint, and `MI
 
 Before using a self-hosted installation with real clinic data, complete the
 [open-source release checklist](docs/open-source-release-checklist.md) and the
-[clinic pilot readiness guide](docs/clinic-pilot-readiness.md). A successful
+[clinic readiness guide](docs/clinic-readiness.md). A successful
 local build is not, by itself, a production-readiness assessment.
 
 ### Deploy with Docker

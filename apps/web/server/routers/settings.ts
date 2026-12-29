@@ -113,6 +113,12 @@ import {
   MEASUREMENT_SYSTEMS,
 } from "@/lib/ambulatory-workspace";
 import {
+  clinicUnits,
+  TEMPERATURE_UNITS,
+  WEIGHT_UNITS,
+  type ClinicUnits,
+} from "@/lib/clinic-units";
+import {
   ambulatoryWorkspaceRolloutEnabled,
   effectiveAmbulatoryWorkspaceSettings,
 } from "@/server/ambulatory-rollout";
@@ -305,6 +311,25 @@ export const ESTABLISHED_PRACTICE_PATIENT_THRESHOLD = 5;
  */
 function settingsMergePatch(patch: Record<string, unknown>) {
   return sql`coalesce(${practices.settings}, '{}'::jsonb) || ${JSON.stringify(patch)}::jsonb`;
+}
+
+/**
+ * Merges inside settings.units so a choice left out of the update, and keys
+ * this form does not edit, survive. JSON.stringify omits undefined. The
+ * first save records dualDisplay as on, the documented default; nothing reads
+ * it yet.
+ */
+function clinicUnitsMergePatch(units: Partial<ClinicUnits>) {
+  return sql`coalesce(${practices.settings}, '{}'::jsonb) || jsonb_build_object(
+    'units',
+    '{"dualDisplay": true}'::jsonb || (
+      case
+        when jsonb_typeof(${practices.settings}->'units') = 'object'
+          then ${practices.settings}->'units'
+        else '{}'::jsonb
+      end
+    ) || ${JSON.stringify(units)}::jsonb
+  )`;
 }
 
 function onboardingStateMergePatch(patch: Record<string, unknown>) {
@@ -592,8 +617,11 @@ interface PracticeSettings {
   };
   /** Live brand accent color (set in settings; logo lives in practices.logoUrl). */
   brandColor?: string;
+  /** Clinic-wide entry and display units. Storage stays in kg and C. */
+  units?: Partial<ClinicUnits> & { dualDisplay?: boolean };
   ambulatoryWorkspace?: {
     enabled: boolean;
+    /** Read only as the fallback for clinics that have not saved units. */
     measurementSystem: (typeof MEASUREMENT_SYSTEMS)[number];
     bodyConditionScale: (typeof BODY_CONDITION_SCALES)[number];
     compactCloseout: boolean;
@@ -1003,6 +1031,29 @@ export const settingsRouter = createRouter({
         .returning({ settings: practices.settings });
       if (!updated) throw practiceNotFound();
       return effectiveAmbulatoryWorkspaceSettings(updated.settings);
+    }),
+
+  updateClinicUnits: adminProcedure
+    .input(
+      z
+        .object({
+          weightEntryUnit: z.enum(WEIGHT_UNITS).optional(),
+          temperatureUnit: z.enum(TEMPERATURE_UNITS).optional(),
+        })
+        .strict()
+        .refine(
+          (units) => Object.values(units).some((unit) => unit !== undefined),
+          "Choose a weight or temperature unit to change",
+        ),
+    )
+    .mutation(async ({ ctx, input }) => {
+      const [updated] = await ctx.db
+        .update(practices)
+        .set({ settings: clinicUnitsMergePatch(input) })
+        .where(activePracticeWhere(ctx.practiceId))
+        .returning({ settings: practices.settings });
+      if (!updated) throw practiceNotFound();
+      return clinicUnits(updated.settings);
     }),
 
   setMarketingEmailPreference: adminProcedure

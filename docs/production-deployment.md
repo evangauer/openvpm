@@ -22,7 +22,7 @@ Examples below use `https://app.example.com` for the app and
 own origins.
 
 Before a clinic moves real work onto the service, review the
-[clinic readiness boundary](clinic-pilot-readiness.md) for what OpenVPM does
+[clinic readiness guide](clinic-readiness.md) for what OpenVPM does
 and does not support today.
 
 ## Tenant Database Model

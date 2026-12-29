@@ -18,9 +18,9 @@ acceptance checks.
 
 Vaccine history is worth the extra file: overdue-vaccine lists, reminders, and the AI assistant all light up with real answers on day one. Medical history brings each pet's past visit notes across so the record is whole from the first appointment; every note keeps its original visit date.
 
-Appointments and invoices are not available in the self-serve CSV importer. For
-a pilot, enter them manually unless OpenVPM has separately scoped and validated
-an assisted converter for that clinic's exact export. A full OpenVPM backup JSON
+Appointments and invoices are not available in the self-serve CSV importer.
+Enter them manually unless OpenVPM has separately scoped and validated an
+assisted converter for that clinic's exact export. A full OpenVPM backup JSON
 can also be restored into a fresh practice through the documented operator
 restore process; it does not convert another vendor's backup.
 
@@ -67,9 +67,9 @@ it again before confirming. A malformed file must be repaired before its rows
 can be downloaded. The worksheet adds diagnostic columns and protects
 formula-like cells for spreadsheet viewing; it is not an automatic retry file.
 
-## Pilot operator checklist
+## Migration checklist
 
-The smallest supported production pilot is a reviewed clients-and-patients migration into a new practice before staff enter live records. Add vaccinations and medical history only after the clinic accepts the owner/patient links.
+Start with a reviewed clients-and-patients migration into a new practice, before staff enter live records. Add vaccinations and medical history only after the clinic accepts the owner/patient links.
 
 1. Record the practice, source system, clinic approver, operator, immutable source file names, source row counts, and cutoff time. Use the same migration source value for every related file.
 2. Transfer files through the approved secure channel. Never use real patient data in the demo practice.
@@ -94,5 +94,5 @@ The door swings both ways, always: **Settings → Data → Export** gives per-en
 - Imports are tenant scoped, protected by database row-level security, and admin only. The migration ledger stores hashes and aggregate counts, not raw CSV content or row-level patient data.
 - Never attach raw clinic exports to an ordinary email or public issue. Contact
   support first to arrange an approved secure transfer method.
-- Use the [clinic pilot readiness guide](clinic-pilot-readiness.md) before
+- Use the [clinic readiness guide](clinic-readiness.md) before
   switching live clinic workflows.

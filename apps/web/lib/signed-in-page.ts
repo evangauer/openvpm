@@ -2,7 +2,8 @@
 export type SignInArea = "staff" | "portal";
 
 const CHECK_LIMIT_MS = 5_000;
-const DRAW_LIMIT_MS = 100;
+// A busy tablet can take a while to draw once. Drawing normally ends the wait.
+const DRAW_LIMIT_MS = 1_000;
 const TAB_REPLY_LIMIT_MS = 300;
 
 /** Tabs of one browser talk through storage, which every tab can hear. */
