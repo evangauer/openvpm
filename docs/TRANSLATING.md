@@ -1,14 +1,71 @@
 # Translating OpenVPM
 
-The UI is **English-only until the message-catalog foundation lands**. There is
-no language switch, runtime i18n library, or UI message catalog yet. Most UI
-copy is hardcoded English; `apps/web/app/portal/messages` is a messaging
-feature, not a translation directory. The document language is currently `en`.
+The interface is in English today. Its first screens can now be translated:
+sign-in, "Page not found" and "Something went wrong". You can help by
+translating their text, or by moving the text of another screen into the
+translation files.
 
-[I18N.md](I18N.md) defines the architecture and boundaries. Its message-catalog
-step is a proof of concept, not an already merged catalog. Discuss that approach
-with maintainers before adding a library or extracting UI strings. Full UI
-translations can begin once that foundation lands.
+[I18N.md](I18N.md#message-catalog) explains how this works and why.
+
+## Translate the interface
+
+The text is in `apps/web/messages/<language>/<area>.json`, with one file for
+each area of the app. English is the source. Text that is missing or empty in
+your language shows in English, so you can translate a little at a time.
+
+1. Say in your [language thread](#join-a-language-effort) which area you take.
+2. Copy the keys you want to translate from `messages/en/<area>.json` to the
+   file of your language, and translate the text after each key.
+3. Keep the names in braces, such as `{count}`. The app fills them in. Give a
+   plural every form your language needs. This is one text in English and in
+   Ukrainian:
+
+   ```text
+   {count, plural, one {# minute} other {# minutes}}
+   {count, plural, one {# хвилину} few {# хвилини} many {# хвилин} other {# хвилини}}
+   ```
+
+4. Run `pnpm i18n:check`. It finds text that would show up wrong, and says how
+   much of each language is translated.
+5. See your text in the app. Run `pnpm dev`, open the sign-in page and pick
+   your language below the form.
+6. Say in the pull request whether a native speaker wrote or read the text. The
+   Spanish and Italian text in the repository is a machine draft that still
+   needs one.
+
+### Add a language
+
+1. Add it to `LANGUAGES` in `apps/web/i18n/config.ts` with the name its
+   speakers use and `reviewed: false`.
+2. Create `apps/web/messages/<language>/` with a `root.json` and an
+   `auth.json`.
+
+Clinics are offered a language once it is marked `reviewed: true`. That needs a
+native speaker who has read all of it, and text for the screens a clinic uses
+every day. Until then, only `pnpm dev` shows it.
+
+### Make a screen translatable
+
+1. Move the text of the screen to `messages/en/<area>.json`. Name each text by
+   its purpose, such as `auth.signIn.submit`. Leave the other languages to
+   people who speak them.
+2. Read the text in a client component:
+
+   ```tsx
+   const t = useTranslations("auth.signIn");
+   return <button>{t("submit")}</button>;
+   ```
+
+3. For a new area, copy `apps/web/components/i18n/auth-messages.tsx`, put it in
+   the layout of those pages, and add the English file to
+   `apps/web/i18n/global.ts`. A misspelled key is then a type error.
+
+`root.json` is the exception. It has the few sentences that every page loads,
+such as the error page, so keep it small. Its text cannot have values or
+plurals, and components show it with `<RootText id="errorTitle" />`.
+
+Never read the language from a cookie or header on the server. It would make
+every page slower for every clinic.
 
 ## Join a language effort
 
@@ -16,24 +73,24 @@ translations can begin once that foundation lands.
 | --- | --- | --- |
 | Spanish (Latin America) | `es-419` | [Issue #346](https://github.com/evangauer/openvpm/issues/346) |
 | Italian | `it` | [Discussion #34](https://github.com/evangauer/openvpm/discussions/34) |
+| Ukrainian | `uk` | [Issue #544](https://github.com/evangauer/openvpm/issues/544) |
 
 Use `es-419`, not `es-LA`. A UI language tag is separate from a country and
 its formatting locale: for example, `es-MX`, `es-VE`, and `it-IT`. A language
 does not automatically enable a country for clinic signup or payments.
 
-## Help now: terminology glossaries
+## Terminology glossaries
 
-A docs-only glossary is a useful first contribution while catalogs are pending.
-Coordinate in [glossary issue #351](https://github.com/evangauer/openvpm/issues/351)
-and the language thread above, then cover one workflow in a small PR.
+A glossary keeps everyone who translates a language using the same words, and
+it needs no code. Coordinate in
+[glossary issue #351](https://github.com/evangauer/openvpm/issues/351) and the
+language thread above, then cover one workflow in a small PR.
 
-Create these contribution paths as needed; they do not exist as UI catalogs:
-
-- `docs/i18n/es-419/glossary.md` for Latin American Spanish.
-- `docs/i18n/it/glossary.md` for Italian.
-- `docs/i18n/README.md` as an index of language folders, BCP-47 tags, and
-  contributor or maintainer contacts. Use an agreed public GitHub handle or
-  language thread; do not publish someone else's contact details.
+Each glossary is at `docs/i18n/<language>/glossary.md`. The
+[Ukrainian glossary](i18n/uk/glossary.md) is an example. A
+`docs/i18n/README.md` can list the language folders, BCP-47 tags, and
+contributor or maintainer contacts. Use an agreed public GitHub handle or
+language thread; do not publish someone else's contact details.
 
 Use a table like this, filling the translation and notes columns:
 
@@ -112,16 +169,17 @@ use different decimal and grouping conventions. Test the exact locale added.
 ## Workflow and checks
 
 1. Claim the relevant issue or coordinate in the language thread. Wait for
-   maintainer approval before a region addition or catalog proof of concept.
+   maintainer approval before a region addition.
 2. Follow [CONTRIBUTING.md](../CONTRIBUTING.md) for setup. Branch from
    `development`, open the PR into `development`, and sign off each commit
    (`git commit -s`).
-3. Keep each PR to one glossary, one region, one route, or one message
-   namespace. Link its issue and include reproducible verification.
+3. Keep each PR to one glossary, one region, or one area of text. Link its
+   issue and include reproducible verification.
 4. Run the checks appropriate to the change:
 
    ```bash
    pnpm --filter @openpims/web exec vitest run lib/locale
+   pnpm i18n:check
    pnpm type-check
    pnpm test
    pnpm build

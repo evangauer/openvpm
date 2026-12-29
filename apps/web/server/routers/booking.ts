@@ -320,15 +320,23 @@ async function lockActiveSelectedTypeIds(
   return [...new Set(selectedTypeIds)].filter((id) => active.has(id));
 }
 
+/** One line: a line break could add lines of its own to what staff read. */
+const oneLine = (max: number) =>
+  z
+    .string()
+    .trim()
+    .max(max)
+    .regex(/^[^\p{Cc}\p{Zl}\p{Zp}]*$/u, "Use a single line.");
+
 const contactInput = z.object({
-  firstName: z.string().trim().min(1).max(128),
-  lastName: z.string().trim().min(1).max(128),
+  firstName: oneLine(128).min(1),
+  lastName: oneLine(128).min(1),
   email: z.string().trim().toLowerCase().email().max(255),
-  phone: z.string().trim().max(32).optional(),
+  phone: oneLine(32).optional(),
 });
 
 const petInput = z.object({
-  name: z.string().trim().min(1).max(128),
+  name: oneLine(128).min(1),
   species: z.enum([
     "canine",
     "feline",
@@ -854,7 +862,9 @@ export const bookingRouter = createRouter({
         direction: "inbound",
         subject: `New appointment request for ${petName}`,
         content: [
-          `Client: ${input.contact.firstName} ${input.contact.lastName}${isNewClient ? " (new client)" : ""}`,
+          // Nobody signs in on this page: knowing a client's email is enough
+          // for a request to land in their record.
+          `Client: ${input.contact.firstName} ${input.contact.lastName} (${isNewClient ? "new client" : "matched by email, not signed in"})`,
           `Pet: ${petName}`,
           `Requested: ${input.date} ${input.time}`,
           `Location: ${selectedLocation.name}`,

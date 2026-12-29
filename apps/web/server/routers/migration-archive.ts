@@ -39,6 +39,19 @@ const listInput = z.object({
   offset: z.number().int().min(0).max(100_000).default(0),
 });
 
+/** The same roles that can open lab results in a chart. */
+function assertMayReadSection(
+  section: z.infer<typeof sectionInput>,
+  role: string,
+): void {
+  if (section === "labs" && role === "front_desk") {
+    throw new TRPCError({
+      code: "FORBIDDEN",
+      message: "Lab results are for clinical staff.",
+    });
+  }
+}
+
 function fullName(firstName: unknown, lastName: unknown): string {
   return [firstName, lastName]
     .filter((part): part is string => typeof part === "string" && !!part)
@@ -228,6 +241,7 @@ export const migrationArchiveRouter = createRouter({
   }),
 
   list: protectedProcedure.input(listInput).query(async ({ ctx, input }) => {
+    assertMayReadSection(input.section, ctx.user.role);
     const practiceId = ctx.practiceId;
     const pattern = searchPattern(input.query);
 
@@ -701,6 +715,7 @@ export const migrationArchiveRouter = createRouter({
   detail: protectedProcedure
     .input(z.object({ section: sectionInput, id: z.string().guid() }))
     .query(async ({ ctx, input }) => {
+      assertMayReadSection(input.section, ctx.user.role);
       const practiceId = ctx.practiceId;
       if (input.section === "medications") {
         const [record] = await ctx.db

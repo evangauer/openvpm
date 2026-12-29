@@ -1720,6 +1720,7 @@ export const billingRouter = createRouter({
     }),
 
   createPaymentAccountOnboarding: protectedProcedure
+    .meta({ keepWritesOnFailure: true })
     .use(requireRole("admin"))
     .mutation(async ({ ctx }) => {
       if (!stripeConfigured()) {
@@ -3712,6 +3713,7 @@ export const billingRouter = createRouter({
         // rolls back the local record.
         const stripeRefund = await refundStripeCheckoutPayment({
           externalId: payment.externalId,
+          invoiceId: payment.invoiceId,
           amountCents,
           idempotencyKey: refundExternalId,
         }).catch((err) => {
@@ -3719,7 +3721,7 @@ export const billingRouter = createRouter({
           throw new TRPCError({
             code: "BAD_GATEWAY",
             message:
-              "Stripe could not process the refund. Nothing was recorded.",
+              "Stripe did not confirm the refund, so nothing was recorded here. Check the payment in Stripe before trying again.",
           });
         });
 

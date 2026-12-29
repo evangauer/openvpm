@@ -21,11 +21,21 @@ describe("hosted recovery surface", () => {
   it("keeps file writes behind a transactional recovery lease", () => {
     expect(upload).toContain("lockPracticeForExternalSideEffects");
     expect(upload).toContain("RECOVERY_HOLD_BLOCK_MESSAGE");
-    expect(
-      upload.indexOf("if (!(await lockPracticeForExternalSideEffects"),
-    ).toBeLessThan(
-      upload.indexOf("const body = await readRequestBytesWithLimit"),
+    const lease = upload.indexOf(
+      "if (!(await lockPracticeForExternalSideEffects",
     );
+    expect(lease).toBeGreaterThan(-1);
+    for (const write of [
+      "receiveLabReport(",
+      "reserveManagedUpload(",
+      "putAndVerifyManagedUpload(",
+    ]) {
+      expect(upload.indexOf(write), write).toBeGreaterThan(lease);
+    }
+    // The file itself is read first, while no database connection is held.
+    expect(
+      upload.indexOf("const body = await readRequestBytesWithLimit"),
+    ).toBeLessThan(lease);
   });
 
   it("prevents readiness responses from being served stale", () => {

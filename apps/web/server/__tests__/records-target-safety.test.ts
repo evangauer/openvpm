@@ -168,6 +168,7 @@ describe("records target safety", () => {
       phone: "555-0100",
       email: "care@example.test",
       timezone: "America/Los_Angeles",
+      units: { weightEntryUnit: "kg", temperatureUnit: "C" },
       ambulatoryWorkspace: {
         enabled: false,
         measurementSystem: "metric",
@@ -204,6 +205,7 @@ describe("records target safety", () => {
     });
 
     await expect(callerWithDb(db).settings()).resolves.toMatchObject({
+      units: { weightEntryUnit: "lb", temperatureUnit: "F" },
       ambulatoryWorkspace: {
         enabled: false,
         measurementSystem: "us_customary",

@@ -15,9 +15,10 @@ AMBULATORY_WORKSPACE_ENABLED=true
 ```
 
 A clinic admin can then open **Settings → Practice Info**, turn on
-**Ambulatory workspace**, choose measurement units and a body condition
-scale, optionally turn on **Compact closeout**, and save. Nothing changes for
-scheduled clinic visits.
+**Ambulatory workspace**, choose a body condition scale, optionally turn on
+**Compact closeout**, and save. Nothing changes for scheduled clinic visits.
+Weight and temperature units are set for every visit under **Clinic units** on
+the same page.
 
 - [Set up self-hosted Stripe payments](self-hosted-payments.md)
 - [Set up self-hosted SMS](self-hosted-sms.md)

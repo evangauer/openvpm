@@ -110,13 +110,14 @@ function decodeEntity(entity: string): string {
   return codePoint <= 0x10ffff ? String.fromCodePoint(codePoint) : " ";
 }
 
+const decodeEntities = (text: string) =>
+  text.replace(/&(?:amp|apos|gt|lt|nbsp|quot|#\d+|#x[a-f0-9]+);/gi, decodeEntity);
+
 /** A section without its formatting, keeping the line breaks it was typed with. */
 export function soapVisibleText(value: string | null | undefined): string {
-  return (value ?? "")
-    .replace(HTML_CODE_RE, REMOVED_CODE)
-    .replace(HTML_TAG_RE, " ")
-    .replace(/&(?:amp|apos|gt|lt|nbsp|quot|#\d+|#x[a-f0-9]+);/gi, decodeEntity)
-    .trim();
+  return decodeEntities(
+    (value ?? "").replace(HTML_CODE_RE, REMOVED_CODE).replace(HTML_TAG_RE, " "),
+  ).trim();
 }
 
 export function soapSectionText(value: string | null | undefined): string {
@@ -151,6 +152,41 @@ function editorTag(tag: string): string {
   return " ";
 }
 
+/** One at a time, as another attribute's text can hold "href=" as well. */
+const ATTRIBUTE_RE =
+  /([^ \t\r\n\f"'<>/=]+)(?:[ \t\r\n\f]*=[ \t\r\n\f]*(?:"([^"]*)"|'([^']*)'|([^ \t\r\n\f"'<>]+)))?/g;
+
+function linkTarget(linkTag: string): string {
+  for (const [, name, inDouble, inSingle, bare] of linkTag.slice(2).matchAll(ATTRIBUTE_RE)) {
+    if (name!.toLowerCase() === "href") {
+      return decodeEntities(inDouble ?? inSingle ?? bare ?? "").trim();
+    }
+  }
+  return "";
+}
+
+/**
+ * The address behind a link such as "Handout", to follow its name as text. Our
+ * editor has no links, so saving the note would lose it. Most links are typed
+ * addresses, which already say where they go.
+ */
+function addressBehind(linkTag: string, name: string): string {
+  const target = linkTarget(linkTag);
+  const [, person] = /^(?:mailto|tel|sms):([^?]*)/i.exec(target) ?? [];
+  const isPhone = /^(?:tel|sms):/i.test(target);
+  const address =
+    person ?? (/^(?:(?:https?|ftp|file):)?\/\/./i.test(target) ? target : "");
+  const essence = (text: string) =>
+    isPhone ? text.replace(/\D/g, "") : text.replace(/\s/g, "").toLowerCase();
+  // A name can leave out how the address starts, or a phone number's country.
+  const said = isPhone
+    ? essence(address).slice(-10)
+    : essence(address).replace(/^(?:[a-z]+:)?\/\/|\/$/g, "");
+  return essence(name).includes(said)
+    ? ""
+    : ` (${address.replace(/[<>&]/g, (sign) => SIGN_AS_HTML[sign]!)})`;
+}
+
 /**
  * A saved section for the rich-text editor, which reads its input as HTML.
  * Text typed as plain text would lose "<normal, WBC >" and its line breaks.
@@ -159,11 +195,28 @@ export function soapSectionHtml(value: string | null | undefined): string {
   const text = (value ?? "").trim();
   const note = text.replace(HTML_CODE_RE, REMOVED_CODE);
   if (note.search(HTML_TAG_RE) >= 0) {
+    let link: { tag: string; nameAt: number } | undefined;
+    // The next link ends one that has no end tag, and so does the note.
+    const endLink = (at: number) => {
+      const address = link
+        ? addressBehind(link.tag, soapSectionText(note.slice(link.nameAt, at)))
+        : "";
+      link = undefined;
+      return address;
+    };
+    const html = note.replace(
+      HTML_TAG_OR_SIGN_RE,
+      (match, tag: string | undefined, at: number) => {
+        if (!tag) return SIGN_AS_HTML[match]!;
+        if (!/^<\/?a[ \t\r\n\f>]/i.test(tag)) return editorTag(tag);
+        const address = endLink(at);
+        if (tag[1] === "/") return address + editorTag(tag);
+        link = { tag, nameAt: at + tag.length };
+        return (address && `${address} `) + editorTag(tag);
+      },
+    );
     return (
-      note
-        .replace(HTML_TAG_OR_SIGN_RE, (match, tag?: string) =>
-          tag ? editorTag(tag) : SIGN_AS_HTML[match]!,
-        )
+      (html + endLink(note.length))
         // The editor drops a line break between two tags, and joins their text.
         .replace(/>\r?\n\s*</g, "> <")
         .replace(/<div>\s+/g, "<div>")

@@ -16,7 +16,11 @@ function fakeBrowser({ storageBlocked = false } = {}) {
   const stored = new Map<string, string>();
   const tabs: Array<{ hear: (key: string, newValue: string) => void }> = [];
 
-  function openTab({ unsaved = false, inBackground = false } = {}) {
+  function openTab({
+    unsaved = false,
+    inBackground = false,
+    drawsAfter = 16,
+  } = {}) {
     // Like Chrome, this runs a window's listeners in the order they were
     // added, even when a later one asks to go first.
     const events = new EventTarget();
@@ -53,7 +57,7 @@ function fakeBrowser({ storageBlocked = false } = {}) {
         },
       },
       requestAnimationFrame: (draw: () => void) => {
-        if (!inBackground) setTimeout(draw, 16);
+        if (!inBackground) setTimeout(draw, drawsAfter);
       },
       setTimeout: (run: () => void, ms: number) => setTimeout(run, ms),
       clearTimeout: (timer: ReturnType<typeof setTimeout>) => clearTimeout(timer),
@@ -319,6 +323,18 @@ describe("signing out with other tabs open", () => {
 
     expect(tab.isHidden()).toBe(true);
     expect(tab.reload).toHaveBeenCalledTimes(1);
+  });
+
+  it("waits for a busy tablet to draw the empty page", async () => {
+    const tab = fakeBrowser().openTab({ drawsAfter: 400 });
+    const goElsewhere = vi.fn();
+    leaveSignedInPage(goElsewhere, tab.page);
+    expect(tab.isHidden()).toBe(true);
+
+    await vi.advanceTimersByTimeAsync(390);
+    expect(goElsewhere).not.toHaveBeenCalled();
+    await oneFrame();
+    expect(goElsewhere).toHaveBeenCalledTimes(1);
   });
 
   it("doesn't let a reload replace the way to the sign-in page", () => {

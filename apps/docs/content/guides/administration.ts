@@ -254,7 +254,7 @@ export const administration: Guide[] = [
         id: "field",
         title: "Seeing patients on the road (optional)",
         body: [
-          "For house calls and farm visits, an admin can turn on **Ambulatory workspace** in [[Settings]] → [[Practice Info]], pick your units and body condition scale, and save. Active patient charts then get a [[Start field visit]] button, so you can start a visit without booking it first.",
+          "For house calls and farm visits, an admin can turn on **Ambulatory workspace** in [[Settings]] → [[Practice Info]], pick your body condition scale, and save. Weight and temperature units come from **Clinic units** on the same page. Active patient charts then get a [[Start field visit]] button, so you can start a visit without booking it first.",
           "On a field visit, **Bill now, finish notes later** lets you take payment before the notes are done. **Unfinished field visits** on the [[Dashboard]] shows what still needs notes.",
         ],
         tip: "Don't see Ambulatory workspace in Settings? It hasn't been made available for your OpenVPM yet. On a self-hosted install, whoever runs the server turns it on first.",

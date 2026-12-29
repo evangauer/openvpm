@@ -192,6 +192,7 @@ describe("billing refunds", () => {
     });
     expect(mocks.refundStripeCheckoutPayment).toHaveBeenCalledWith({
       externalId: "stripe:connect:acct_9:checkout:cs_456",
+      invoiceId: INVOICE_ID,
       amountCents: 10000,
       idempotencyKey: `refund:payment:${PAYMENT_ID}`,
     });
@@ -323,7 +324,8 @@ describe("billing refunds", () => {
         })
       ).rejects.toMatchObject({
         code: "BAD_GATEWAY",
-        message: "Stripe could not process the refund. Nothing was recorded.",
+        // It may have gone through all the same, if only the answer got lost.
+        message: expect.stringContaining("Check the payment in Stripe"),
       });
       expect(mocks.dispatchWebhookEvent).not.toHaveBeenCalled();
     } finally {
@@ -350,6 +352,7 @@ describe("billing refunds", () => {
     // payment, so no Stripe refund happens (mock resolves null).
     expect(mocks.refundStripeCheckoutPayment).toHaveBeenCalledWith({
       externalId: null,
+      invoiceId: INVOICE_ID,
       amountCents: 10000,
       idempotencyKey: `refund:payment:${PAYMENT_ID}`,
     });

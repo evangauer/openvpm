@@ -306,11 +306,13 @@ export function parseStripeCheckoutExternalId(
   externalId: string | null | undefined
 ): { sessionId: string; connectedAccountId?: string } | null {
   if (!externalId) return null;
-  const connect = externalId.match(/^stripe:connect:([^:]+):checkout:(.+)$/);
+  const connect = externalId.match(
+    /^stripe:connect:(acct_\w+):checkout:(cs_\w+)$/
+  );
   if (connect) {
     return { connectedAccountId: connect[1]!, sessionId: connect[2]! };
   }
-  const platform = externalId.match(/^stripe:checkout:(.+)$/);
+  const platform = externalId.match(/^stripe:checkout:(cs_\w+)$/);
   if (platform) {
     return { sessionId: platform[1]! };
   }
@@ -324,12 +326,19 @@ export function parseStripeCheckoutExternalId(
  */
 export async function refundStripeCheckoutPayment(data: {
   externalId: string | null | undefined;
+  /** The invoice the payment is recorded on. */
+  invoiceId: string;
   amountCents: number;
   /** Stable local refund identity, e.g. refund:payment:<payment UUID>. */
   idempotencyKey?: string;
 }): Promise<{ refundId: string } | null> {
   const parsed = parseStripeCheckoutExternalId(data.externalId);
-  if (!parsed) return null;
+  if (!parsed) {
+    if (data.externalId?.startsWith("stripe:")) {
+      throw new Error("Unreadable Stripe payment reference.");
+    }
+    return null;
+  }
   if (!stripe) {
     throw new Error("Stripe is not configured; cannot refund a card payment.");
   }
@@ -344,6 +353,11 @@ export async function refundStripeCheckoutPayment(data: {
         accountOptions
       )
     : await stripe.checkout.sessions.retrieve(parsed.sessionId);
+  // The reference is read from our own record, which a restored backup can
+  // bring in. Money only goes back for a payment Stripe took for this invoice.
+  if (session.metadata?.invoiceId !== data.invoiceId) {
+    throw new Error("Stripe Checkout session belongs to another invoice.");
+  }
   const paymentIntent =
     typeof session.payment_intent === "string"
       ? session.payment_intent

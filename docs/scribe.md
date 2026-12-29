@@ -134,6 +134,7 @@ kind of hint; AI models are not given it).
 - OpenVPM Cloud rounds audio up to the next whole minute per recording. A
   draft from that recording is included. A draft from a pasted or typed
   transcript uses one AI action.
+- One recording or visit can be drafted up to 20 times a day.
 - During the trial, each clinic can use up to 300 Scribe minutes once activated
   and 100 AI actions in total. Usage stops at those limits.
 - Paid Cloud plans include 300 Scribe minutes and 300 AI actions per location

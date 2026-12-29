@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { APICallError } from "ai";
 import { describe, expect, it, vi } from "vitest";
 import { and, eq, sql } from "drizzle-orm";
 import { NextRequest } from "next/server";
@@ -173,6 +174,24 @@ integration("Scribe in a visit", () => {
             ),
           )
           .orderBy(schema.scribeTranscriptSegments.createdAt);
+      /** A phone that loses its connection halfway through a part. */
+      const phoneCutShort = (token: string) =>
+        phoneRoute.POST(
+          new NextRequest(`http://localhost/api/scribe-capture/${token}`, {
+            method: "POST",
+            headers: {
+              "content-type": "application/json",
+              "x-scribe-device": DEVICE_A,
+            },
+            body: new ReadableStream({
+              pull(controller) {
+                controller.error(new Error("aborted"));
+              },
+            }),
+            duplex: "half",
+          } as ConstructorParameters<typeof NextRequest>[1]),
+          { params: Promise.resolve({ token }) },
+        );
       const phonePost = (
         token: string,
         body: unknown,
@@ -366,6 +385,28 @@ integration("Scribe in a visit", () => {
       expect(draftInput.chart.allergies).toEqual([
         { allergen: "Penicillin", severity: "severe" },
       ]);
+      // One the provider refused isn't counted with the day's two drafts.
+      mocks.draftScribeNote.mockRejectedValueOnce(
+        new APICallError({
+          message: "Overloaded",
+          url: "https://ai.example.com",
+          requestBodyValues: {},
+          statusCode: 529,
+        }),
+      );
+      await expect(
+        caller().scribe.draftVisitNote({ appointmentId: visit!.id }),
+      ).rejects.toMatchObject({ message: "Could not draft the note. Try again." });
+      const [drafts] = await db
+        .select({ count: schema.rateLimitBuckets.count })
+        .from(schema.rateLimitBuckets)
+        .where(
+          eq(
+            schema.rateLimitBuckets.key,
+            `scribe-included-draft:${practice!.id}:${visit!.id}`,
+          ),
+        );
+      expect(drafts).toEqual({ count: 2 });
 
       // --- The phone link ----------------------------------------------------
       const phone = await caller().scribe.startPhoneRecording({
@@ -431,6 +472,8 @@ integration("Scribe in a visit", () => {
           )
         ).status,
       ).toBe(413);
+      // A refusal ends the recording; after this the phone sends it again.
+      expect((await phoneCutShort(token!)).status).toBe(503);
       expect(mocks.transcribeScribeSegment).toHaveBeenCalledTimes(2);
 
       // While the chart was recording a moment ago, the phone has to wait.

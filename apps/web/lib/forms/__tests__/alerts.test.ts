@@ -121,6 +121,20 @@ describe("formAlertContent", () => {
     for (const detail of PRIVATE_DETAILS) expect(everything).not.toContain(detail);
   });
 
+  it("leaves out a form name that would work as a link", () => {
+    const content = formAlertContent({
+      submission: {
+        ...storedSubmission,
+        formName: "Your account is locked. Sign in at evil.example.",
+      },
+      timeZone: "America/New_York",
+      baseUrl: "https://app.example.test",
+    });
+    expect(content.subject).toBe("New form");
+    expect(content.paragraphs[0]).toBe("An owner sent a form online on Saturday, December 5 at 9:14 AM EST.");
+    expect(JSON.stringify(content)).not.toContain("evil.example");
+  });
+
   it("says so in the last email before the hourly limit pauses them", () => {
     const content = formAlertContent({
       submission: storedSubmission,

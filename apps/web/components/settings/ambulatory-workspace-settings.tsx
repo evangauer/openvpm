@@ -43,8 +43,9 @@ export function AmbulatoryWorkspaceSettingsCard({
           <h3 className="text-sm font-semibold">Ambulatory workspace</h3>
           <p className="mt-1 text-xs leading-5 text-muted-foreground">
             A field-first patient workflow with direct visit start, one-page
-            clinical entry, large-animal measurements, and compact closeout.
-            Existing clinic workflows stay unchanged until this is enabled.
+            clinical entry, and compact closeout. Existing clinic workflows stay
+            unchanged until this is enabled. Field visits use the clinic units
+            above.
           </p>
         </div>
       </div>
@@ -68,27 +69,7 @@ export function AmbulatoryWorkspaceSettingsCard({
         </span>
       </label>
 
-      <div className="grid gap-4 sm:grid-cols-3">
-        <label className="space-y-1.5">
-          <span className="text-sm font-medium">Measurements</span>
-          <select
-            className="flex h-10 w-full rounded-md border border-input bg-background px-3 text-sm"
-            value={current.measurementSystem}
-            disabled={update.isPending}
-            onChange={(event) =>
-              setDraft({
-                ...current,
-                measurementSystem: event.target.value as
-                  | "metric"
-                  | "us_customary",
-              })
-            }
-          >
-            <option value="metric">Kilograms / Celsius</option>
-            <option value="us_customary">Pounds / Fahrenheit</option>
-          </select>
-        </label>
-
+      <div className="grid gap-4 sm:grid-cols-2">
         <label className="space-y-1.5">
           <span className="text-sm font-medium">Body condition scale</span>
           <select
