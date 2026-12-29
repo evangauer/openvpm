@@ -80,4 +80,4 @@ running deployment has received the changes.
 
 ## Responsible disclosure
 
-Please do not report security issues through public GitHub issues. Email **security@openvpm.com** with `[SECURITY]` in the subject line. We acknowledge reports within 48 hours and follow the 90-day coordinated disclosure process described in [SECURITY.md](../SECURITY.md).
+Please do not report security issues through public GitHub issues. [Report them privately on GitHub](https://github.com/evangauer/openvpm/security/advisories/new), or email **security@openvpm.com** with `[SECURITY]` in the subject line. We acknowledge reports within 48 hours and follow the 90-day coordinated disclosure process described in [SECURITY.md](../SECURITY.md).
