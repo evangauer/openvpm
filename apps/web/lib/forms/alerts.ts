@@ -3,6 +3,7 @@ import { formSubmissions, practices } from "@openpims/db";
 import type { Database } from "@openpims/db/client";
 import { appBaseUrl } from "@/lib/app-url";
 import { runAfterResponse } from "@/lib/after-response";
+import { mailableName } from "@/lib/email-html";
 import { sendFormAlertEmail } from "@/lib/email";
 import { rateLimit } from "@/lib/rate-limit";
 import { withSystem } from "@/lib/tenant-db";
@@ -89,9 +90,11 @@ export function formAlertContent(input: {
   /** This is the last alert before the hourly limit pauses them. */
   lastBeforePause?: boolean;
 }): FormAlertContent {
-  const { id, formName, submittedAt } = input.submission;
+  const { id, submittedAt } = input.submission;
+  // The clinic's address may not be confirmed yet, so this can reach a stranger.
+  const formName = mailableName(input.submission.formName, "");
   const paragraphs = [
-    `An owner sent “${formName}” online on ${formatWhen(submittedAt, input.timeZone)}.`,
+    `An owner sent ${formName ? `“${formName}”` : "a form"} online on ${formatWhen(submittedAt, input.timeZone)}.`,
     "It's waiting in Forms → Inbox until someone files it to a client.",
   ];
   if (input.lastBeforePause)
@@ -99,7 +102,7 @@ export function formAlertContent(input: {
       "Several forms have come in this hour, so we'll hold these emails until it quiets down. Every form still arrives in the inbox.",
     );
   return {
-    subject: `New form: ${formName}`,
+    subject: formName ? `New form: ${formName}` : "New form",
     paragraphs,
     buttonLabel: "Open the form",
     url: `${input.baseUrl}/forms/submissions/${id}`,
