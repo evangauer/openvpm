@@ -142,7 +142,9 @@ const { authOptions } = await import("../auth");
 const { createDemoAccessToken, DEMO_ACCESS_COOKIE_NAME } = await import(
   "../demo-access"
 );
-const { loginErrorMessage } = await import("../login-error-message");
+const { englishSignInError } = await import(
+  "@/i18n/__tests__/english-sign-in-error"
+);
 const { LOGIN_IP_FAILURE_LIMIT, LOGIN_IP_REQUEST_LIMIT } = await import(
   "../login-throttle"
 );
@@ -210,7 +212,7 @@ async function signIn(
     if (browser && set) browser.cookie = `${set[0]}=${set[1]}`;
     return user ? "ok" : "invalid";
   } catch (err) {
-    return loginErrorMessage((err as Error).message);
+    return englishSignInError((err as Error).message);
   }
 }
 

@@ -202,10 +202,14 @@ public contract.
 
 ## Translations
 
-The UI currently uses English. Locale formatting and selectable clinic regions
-are separate from UI translation. See [the translation guide](docs/TRANSLATING.md)
-for glossary work, language coordination, and the approval needed for a new
-region or message-catalog foundation.
+The interface is in English, and its first screens can be translated. See
+[the translation guide](docs/TRANSLATING.md) to translate text, add a language,
+make another screen translatable, or work on a glossary. Locale formatting and
+selectable clinic regions are separate from UI translation, and a new region
+needs maintainer approval.
+
+On a screen that already uses `useTranslations`, add new text to
+`apps/web/messages/en` instead of the component.
 
 ## Questions and license
 
