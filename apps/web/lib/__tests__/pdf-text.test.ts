@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import {
   generateInvoicePdf,
   generateMedicalSummaryPdf,
@@ -73,6 +73,43 @@ describe("text for the built-in PDF fonts", () => {
   it("can be applied twice, because wrapped lines are written again", () => {
     const once = pdfText("↑ALT ≥ 3× → recheck ⅓ dose, Δ9-THC, № 5, 🐾");
     expect(pdfText(once)).toBe(once);
+  });
+});
+
+describe("text for an embedded PDF font", () => {
+  // Like many fonts with Cyrillic letters, this one has no symbols and no tab.
+  const cyrillicFont = {
+    isStandardFont: false,
+    metadata: {
+      characterToGlyph: (code: number) =>
+        (code >= 0x20 && code < 0x7f) || (code >= 0x400 && code < 0x500)
+          ? code
+          : 0,
+    },
+  };
+
+  it("keeps the letters the font has and writes out the rest", () => {
+    const doc = createPdf();
+    vi.spyOn(doc, "getFont").mockReturnValue(cyrillicFont as never);
+    expect(doc.splitTextToSize("Їжачок: креатинін ≥ 1,6 ✓ 🐾", 500)).toEqual([
+      "Їжачок: креатинін >= 1,6 (yes) ?",
+    ]);
+  });
+
+  it("does not cut off a line at a tab", () => {
+    const doc = createPdf();
+    vi.spyOn(doc, "getFont").mockReturnValue(cyrillicFont as never);
+    expect(doc.splitTextToSize("АЛТ\t42\nАСТ\t⅓", 500)).toEqual([
+      "АЛТ        42",
+      "АСТ        1/3",
+    ]);
+  });
+
+  it("follows a change of font", () => {
+    const doc = createPdf();
+    expect(doc.splitTextToSize("Їжачок", 500)).toEqual(["??????"]);
+    vi.spyOn(doc, "getFont").mockReturnValue(cyrillicFont as never);
+    expect(doc.splitTextToSize("Їжачок", 500)).toEqual(["Їжачок"]);
   });
 });
 
