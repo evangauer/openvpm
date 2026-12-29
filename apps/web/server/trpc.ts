@@ -8,8 +8,10 @@ import { and, eq, isNull, sql } from "drizzle-orm";
 import { authOptions } from "@/lib/auth";
 import { nextAuthSecretRejected } from "@/lib/auth-secret";
 import { recordAuditLog } from "@/lib/audit";
+import { runWithoutWaiting } from "@/lib/after-response";
 import { db } from "@openpims/db/client";
 import type { Database } from "@openpims/db/client";
+import { isDatabaseError, refusedByConstraint } from "@openpims/db/query-errors";
 import { withTenant, withSystem } from "@/lib/tenant-db";
 import { lockPracticeForExternalSideEffects } from "@/lib/recovery-hold";
 import { assertHostedRlsRoleOnce } from "@/lib/rls-assertion";
@@ -21,7 +23,10 @@ import {
 } from "@/lib/request-ip";
 import { knownDeviceCookieFromHeader } from "@/lib/known-device";
 import { sessionVersionIsCurrent } from "@/lib/session-version";
-import { externallyVisibleRequestOrigin } from "@/lib/request-origin";
+import {
+  externallyVisibleRequestOrigin,
+  isOwnOrigin,
+} from "@/lib/request-origin";
 import { isPlatformAdmin } from "@/lib/platform-admin";
 import { noteAuthenticatedActivity } from "@/lib/activity/user-activity";
 import { scheduleTelemetryCheck } from "@/lib/telemetry/send";
@@ -52,7 +57,7 @@ type UserRole =
   | "front_desk"
   | "viewer";
 
-interface AppSession extends Session {
+export interface AppSession extends Session {
   user: {
     id: string;
     email: string;
@@ -101,6 +106,8 @@ export type TRPCContext = {
    * outer RLS transaction commits. The callback receives the root pool, not
    * the transaction handle; it must establish its own tenant/system scope for
    * every database operation. Effects run before the tRPC result is returned.
+   * What fails in one stays between us and the log, unless it is a TRPCError:
+   * the caller then gets that one, though everything else is saved.
    */
   postCommitEffect?: (effect: (rootDb: Database) => Promise<void>) => void;
 };
@@ -112,15 +119,18 @@ async function runPostCommitEffects(
   effects: PostCommitEffect[],
   path: string,
 ): Promise<void> {
+  let forTheCaller: TRPCError | undefined;
   for (const effect of effects) {
     try {
       await effect(rootDb);
-    } catch {
+    } catch (error) {
       // Do not log the thrown value: effects may handle auth links or contact
       // data. The route path is sufficient for a PHI-free operational signal.
       console.error(`[trpc post-commit] effect failed for ${path}`);
+      if (error instanceof TRPCError) forTheCaller ??= error;
     }
   }
+  if (forTheCaller) throw forTheCaller;
 }
 
 function clientIp(req?: Request): string | null {
@@ -233,11 +243,36 @@ export async function createTRPCContext(opts?: {
   };
 }
 
-const t = initTRPC.context<TRPCContext>().meta<{ platformAdminRead?: boolean }>().create({
+/**
+ * tRPC answers with the text of any error, also of one nobody expected. When
+ * the database refused something, that text is about our tables, not something
+ * the reader can act on. It stays in the log.
+ */
+function publicErrorMessage(error: TRPCError): string {
+  const unexpected =
+    error.code === "INTERNAL_SERVER_ERROR" &&
+    error.message === error.cause?.message;
+  return unexpected && isDatabaseError(error.cause)
+    ? "Something went wrong. Please try again."
+    : error.message;
+}
+
+type ProcedureMeta = {
+  platformAdminRead?: boolean;
+  soapAudit?: boolean;
+  /**
+   * Keep what a failed call wrote. For calls that already reached a provider
+   * or a client when they fail, and write that down so a retry can go on.
+   */
+  keepWritesOnFailure?: boolean;
+};
+
+const t = initTRPC.context<TRPCContext>().meta<ProcedureMeta>().create({
   transformer: superjson,
   errorFormatter({ shape, error }) {
     return {
       ...shape,
+      message: publicErrorMessage(error),
       data: {
         ...shape.data,
         zodError:
@@ -389,15 +424,39 @@ function patientMergeDatabaseError(error: unknown): TRPCError | null {
 }
 
 /**
+ * tRPC hands a failed call back as a value, so the transaction around it would
+ * commit whatever ran before the error: half a save, reported as failed.
+ * Throwing the error undoes it.
+ */
+function undoFailedCall(
+  result: { ok: true } | { ok: false; error: TRPCError },
+  meta: ProcedureMeta | undefined,
+): void {
+  if (!result.ok && !meta?.keepWritesOnFailure) throw result.error;
+}
+
+/**
+ * Waits until the whole call has arrived. Its sender may be slow or go quiet
+ * halfway, and must not hold a database connection meanwhile. Input that can't
+ * be read is reported later, by the procedure that needs it.
+ */
+async function waitForWholeCall(
+  getRawInput: () => Promise<unknown>,
+): Promise<void> {
+  await getRawInput().catch(() => undefined);
+}
+
+/**
  * Public / pre-auth endpoints (registration, the token-based client portal).
  * They have no tenant session and do their own scoping (tokens, email, rate
  * limits), so they run in a system DB context that bypasses tenant RLS.
  */
 export const publicProcedure = t.procedure.use(
-  async ({ ctx, next, type, path }) => {
+  async ({ ctx, next, type, path, getRawInput, meta }) => {
+    await waitForWholeCall(getRawInput);
     const effects: PostCommitEffect[] = [];
-    const result = await withSystem(ctx.db, (tx) =>
-      next({
+    const result = await withSystem(ctx.db, async (tx) => {
+      const called = await next({
         ctx: {
           ...ctx,
           db: tx,
@@ -408,8 +467,10 @@ export const publicProcedure = t.procedure.use(
             effects.push(effect);
           },
         },
-      }),
-    );
+      });
+      undoFailedCall(called, meta);
+      return called;
+    });
     if (result.ok) {
       await runPostCommitEffects(ctx.db, effects, path);
     }
@@ -438,7 +499,7 @@ export const portalProcedure = publicProcedure.use(
       type === "mutation" &&
       ctx.requestOrigin &&
       ctx.requestUrlOrigin &&
-      ctx.requestOrigin !== ctx.requestUrlOrigin
+      !isOwnOrigin(ctx.requestOrigin, ctx.requestUrlOrigin)
     ) {
       throw new TRPCError({ code: "FORBIDDEN", message: "Invalid request origin" });
     }
@@ -492,7 +553,7 @@ export const protectedProcedure = t.procedure.use(
     if (
       type === "query" &&
       meta?.platformAdminRead === true &&
-      isPlatformAdmin(user.email)
+      isPlatformAdmin(user)
     ) {
       return next({
         ctx: {
@@ -507,6 +568,7 @@ export const protectedProcedure = t.procedure.use(
         },
       });
     }
+    await waitForWholeCall(getRawInput);
     // Run the whole request in a tenant DB context so Postgres RLS scopes every
     // query to this practice (defense-in-depth behind the app-layer filters).
     const effects: PostCommitEffect[] = [];
@@ -584,34 +646,13 @@ export const protectedProcedure = t.procedure.use(
           },
         });
 
-        if (
-          ([
-            "patientNotes.create",
-            "offline.saveSoapDraft",
-            "offlineField.prepare",
-            "offlineField.sync",
-            // Filing creates the client, patients, weights and documents
-            // together; a paper form saves its submission and claims its scan.
-            "forms.file",
-            "forms.savePaper",
-          ].includes(path) ||
-            path.startsWith("labReports.")) &&
-          !result.ok
-        ) {
-          // tRPC returns errors as values; force rollback of the note and audit.
-          throw result.error;
-        }
-        if (path === "patients.merge" && !result.ok) {
-          // tRPC represents resolver exceptions as error results. Rethrowing
-          // here keeps the outer tenant transaction fail-closed and exposes
-          // the wrapped PostgreSQL cause to the narrow merge error mapper.
-          throw result.error;
-        }
+        // Also exposes the PostgreSQL cause to the error mappers below.
+        undoFailedCall(result, meta);
 
         if (type === "mutation" && result.ok) {
           // Surface deferred clinical invariants while this transaction can
-          // still return a truthful procedure error. The audit is scheduled
-          // only after withTenant confirms the commit succeeded.
+          // still return a truthful procedure error. Only the generic audit
+          // runs after withTenant confirms the commit succeeded.
           await tx.execute(sql`set constraints all immediate`);
         }
 
@@ -627,12 +668,7 @@ export const protectedProcedure = t.procedure.use(
       }
       if (
         type === "mutation" &&
-        typeof error === "object" &&
-        error !== null &&
-        "code" in error &&
-        error.code === "23514" &&
-        "constraint_name" in error &&
-        error.constraint_name === "soap_notes_appointment_invariant"
+        refusedByConstraint(error, "soap_notes_appointment_invariant")
       ) {
         throw new TRPCError({
           code: "CONFLICT",
@@ -642,8 +678,8 @@ export const protectedProcedure = t.procedure.use(
       }
       throw error;
     });
-    // Chart notes and recovered SOAP drafts write a required, content-free
-    // audit in the same transaction. Keep clinical text out of generic audits.
+    // SOAP procedures, chart notes and recovered offline drafts write a
+    // required, content-free audit in the same transaction.
     // Scribe calls carry a visit transcript or recording and write their own
     // content-free entry.
     // Audit other successful mutations after the tenant transaction committed.
@@ -651,20 +687,23 @@ export const protectedProcedure = t.procedure.use(
     if (
       type === "mutation" &&
       result.ok &&
+      !meta?.soapAudit &&
       !["patientNotes.create", "offline.saveSoapDraft", "offlineField.prepare", "offlineField.sync", "scribe.draftFromTranscript", "scribe.transcribeSegment", "scribe.transcribeVisitSegment", "scribe.draftVisitNote"].includes(path) &&
       !path.startsWith("labReports.")
     ) {
       const rawInput = await getRawInput().catch(() => undefined);
-      void withSystem(db, (sysTx) =>
-        recordAuditLog(sysTx, {
-          practiceId: user.practiceId,
-          userId: user.id,
-          ip: ctx.ip,
-          path,
-          rawInput,
-          resultData: (result as { data?: unknown }).data,
-        }),
-      ).catch(() => {});
+      runWithoutWaiting("audit", () =>
+        withSystem(db, (sysTx) =>
+          recordAuditLog(sysTx, {
+            practiceId: user.practiceId,
+            userId: user.id,
+            ip: ctx.ip,
+            path,
+            rawInput,
+            resultData: (result as { data?: unknown }).data,
+          }),
+        ),
+      );
     }
     if (result.ok) {
       await runPostCommitEffects(ctx.db, effects, path);

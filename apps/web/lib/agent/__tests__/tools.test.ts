@@ -475,6 +475,37 @@ describe("record_vital_signs validation", () => {
   });
 });
 
+describe("list_appointments tool", () => {
+  const tool = getTool("list_appointments")!;
+  const period = {
+    startDate: "2026-01-01T00:00:00Z",
+    endDate: "2026-12-31T00:00:00Z",
+  };
+  const visits = (count: number) =>
+    Array.from({ length: count }, (_, index) => ({
+      id: `visit-${index}`,
+      patientName: "Miso",
+      clientFirst: "Ada",
+      clientLast: "Lovelace",
+    }));
+
+  it("lists a whole period when it is short enough", async () => {
+    const { ctx } = toolDb([visits(200)], {});
+    await expect(tool.execute(period, ctx)).resolves.toHaveLength(200);
+  });
+
+  it("stops at 200 for a long period and tells the model there are more", async () => {
+    const { ctx, select } = toolDb([visits(201)], {});
+    const listed = (await tool.execute(period, ctx)) as {
+      appointments: unknown[];
+      incomplete: string;
+    };
+    expect(listed.appointments).toHaveLength(200);
+    expect(listed.incomplete).toContain("there are more");
+    expect(select.mock.results[0]!.value.limit).toHaveBeenCalledWith(201);
+  });
+});
+
 describe("list_overdue_vaccinations tool", () => {
   const tool = getTool("list_overdue_vaccinations")!;
 

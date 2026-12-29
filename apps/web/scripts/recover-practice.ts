@@ -22,8 +22,8 @@ import {
   summarizePracticeExport,
   validatePracticeExportRestore,
 } from "../lib/backup/export";
-import { PRACTICE_BACKUP_JSON_MAX_BYTES } from "../lib/backup/policy";
-import { withSystem } from "../lib/tenant-db";
+import { PRACTICE_BACKUP_FILE_MAX_BYTES } from "../lib/backup/policy";
+import { withSystem, withTenant } from "../lib/tenant-db";
 import { loadSmsProviderEventGateSummaryInTransaction } from "../lib/messaging/sms-provider-event-operations";
 import { projectSmsProviderEventForLockedPracticeInTransaction } from "../lib/messaging/sms-provider-events";
 
@@ -103,7 +103,7 @@ export function parseRecoveryArgs(args: string[]): ParsedArgs {
 function readBackup(path: string): unknown {
   const stat = statSync(path);
   if (!stat.isFile()) throw new Error("Backup path must be a regular file.");
-  if (stat.size > PRACTICE_BACKUP_JSON_MAX_BYTES) {
+  if (stat.size > PRACTICE_BACKUP_FILE_MAX_BYTES) {
     throw new Error("Backup exceeds the supported restore safety limit.");
   }
   return JSON.parse(readFileSync(path, "utf8"));
@@ -190,9 +190,15 @@ async function assertFreshOrHeldShell(
 
 async function restore(database: Database, args: ParsedArgs, backup: unknown) {
   const shell = await assertFreshOrHeldShell(database, args);
-  const result = await restorePracticeData(database, args.practiceId, backup, {
-    allowOwnerLegalEvidenceRestore: args.restoreLegalEvidence,
-  });
+  // Some records come back through database functions that only work inside
+  // the clinic they belong to.
+  const result = await withTenant(database, args.practiceId, (tx) =>
+    restorePracticeData(tx, args.practiceId, backup, {
+      recoveryHoldDb: database,
+      allowOwnerLegalEvidenceRestore: args.restoreLegalEvidence,
+      maxBytes: PRACTICE_BACKUP_FILE_MAX_BYTES,
+    }),
+  );
   await withSystem(database, (tx) =>
     tx.insert(auditLog).values({
       practiceId: args.practiceId,
@@ -528,8 +534,11 @@ export async function main(argv = process.argv.slice(2)) {
 }
 
 if (import.meta.url === pathToFileURL(process.argv[1] ?? "").href) {
-  main().catch((error) => {
-    console.error(error instanceof Error ? error.message : String(error));
-    process.exitCode = 1;
-  });
+  main()
+    .catch((error) => {
+      console.error(error instanceof Error ? error.message : String(error));
+      process.exitCode = 1;
+    })
+    // Open database connections would keep the command running.
+    .finally(() => process.exit());
 }

@@ -1,3 +1,5 @@
+import { mailableName } from "@/lib/email-html";
+
 /**
  * Signup never asks for a name, so an account starts with one made from the
  * email address: "jane.smith@clinic.com" becomes "Jane Smith".
@@ -18,7 +20,8 @@ const LETTERS_AFTER_NAME =
 /**
  * What to call someone in a personal email: "Sam", or "Dr. Rivera" when the
  * name has a title. Null means "Hi there", which is also the answer for a name
- * made from the address, because "Hi Info" and "Hi Frontdesk" are worse.
+ * made from the address, because "Hi Info" and "Hi Frontdesk" are worse, and
+ * for a name with a web address or phone number in it.
  */
 export function greetingName(
   name: string | null | undefined,
@@ -37,5 +40,7 @@ export function greetingName(
     : surname
       ? `${first} ${surname}`
       : null;
-  return greeting && greeting.length <= 40 ? greeting : null;
+  return greeting && greeting.length <= 40
+    ? mailableName(greeting, "") || null
+    : null;
 }

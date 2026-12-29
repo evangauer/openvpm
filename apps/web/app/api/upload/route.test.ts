@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
+import { isRetryableUploadStatus } from "@/lib/managed-upload-attempt";
 
 const ROUTE_SOURCE = readFileSync(
   fileURLToPath(new URL("./route.ts", import.meta.url)),
@@ -164,6 +165,9 @@ vi.mock("@/lib/recovery-hold", () => ({
 }));
 
 const { POST } = await import("./route");
+const { withStoringSlot, withUploadSlot } = await import(
+  "@/lib/upload-slots"
+);
 const { UPLOAD_REQUEST_MAX_BYTES } = await import("@/lib/upload-limits");
 
 const PNG_BYTES = new Uint8Array([
@@ -384,11 +388,20 @@ describe("managed dashboard upload route", () => {
     expect(mocks.queueManagedUploadReplication).toHaveBeenCalledTimes(1);
   });
 
-  it("rejects a held practice before reading or calling storage", async () => {
-    mocks.lockPracticeForExternalSideEffects.mockResolvedValueOnce(false);
+  it.each([
+    ["before the file is read", true],
+    ["while the file was arriving", false],
+  ])("rejects a practice held %s without calling storage", async (_when, early) => {
+    if (early) {
+      mocks.selectResults.push([mocks.activeAccount({ recoveryHold: true })]);
+    } else {
+      mocks.lockPracticeForExternalSideEffects.mockResolvedValueOnce(false);
+    }
 
-    const response = await POST(uploadRequest());
+    const request = uploadRequest() as unknown as Request;
+    const response = await POST(request as never);
 
+    expect(request.bodyUsed).toBe(!early);
     expect(response.status).toBe(503);
     expect(response.headers.get("Retry-After")).toBe("5");
     await expect(response.json()).resolves.toEqual({
@@ -397,6 +410,124 @@ describe("managed dashboard upload route", () => {
     expect(mocks.reserveManagedUpload).not.toHaveBeenCalled();
     expect(mocks.putAndVerifyManagedUpload).not.toHaveBeenCalled();
     expect(mocks.finalizeManagedUploadManifest).not.toHaveBeenCalled();
+  });
+
+  it("holds no database connection while a slow phone sends its file", async () => {
+    let open = 0;
+    const counted = async (run: () => unknown) => {
+      open += 1;
+      try {
+        return await run();
+      } finally {
+        open -= 1;
+      }
+    };
+    mocks.withSystem.mockImplementationOnce((_db, fn) =>
+      counted(() => fn(mocks.tx)),
+    );
+    mocks.withTenant.mockImplementationOnce((_db, _practiceId, fn) =>
+      counted(() => fn(mocks.tx)),
+    );
+
+    const sent = uploadRequest() as unknown as Request;
+    const bytes = new Uint8Array(await sent.arrayBuffer());
+    let sendRest!: () => void;
+    const rest = new Promise<void>((resolve) => {
+      sendRest = resolve;
+    });
+    // Waits to be asked for, so `reading` means the route has started on it.
+    let reading = false;
+    const slow = new Request(sent.url, {
+      method: "POST",
+      headers: sent.headers,
+      body: new ReadableStream(
+        {
+          async pull(controller) {
+            reading = true;
+            await rest;
+            controller.enqueue(bytes);
+            controller.close();
+          },
+        },
+        { highWaterMark: 0 },
+      ),
+      duplex: "half",
+    } as RequestInit & { duplex: "half" });
+
+    const responsePromise = POST(slow as never);
+    await vi.waitFor(() => expect(reading).toBe(true));
+    expect(open).toBe(0);
+
+    sendRest();
+    expect((await responsePromise).status).toBe(201);
+    expect(mocks.putAndVerifyManagedUpload).toHaveBeenCalledOnce();
+    expect(open).toBe(0);
+  });
+
+  it("asks to try again when a file doesn't arrive whole", async () => {
+    const sent = uploadRequest() as unknown as Request;
+    const bytes = new Uint8Array(await sent.arrayBuffer());
+    for (const hangUp of [true, false]) {
+      let pieces = 0;
+      const cutShort = new Request(sent.url, {
+        method: "POST",
+        headers: sent.headers,
+        body: new ReadableStream({
+          pull(controller) {
+            pieces += 1;
+            if (pieces === 1) controller.enqueue(bytes.slice(0, -40));
+            else if (hangUp) controller.error(new Error("aborted"));
+            else controller.close();
+          },
+        }),
+        duplex: "half",
+      } as RequestInit);
+      const response = await POST(cutShort as never);
+      expect(response.status).toBe(408);
+      expect(isRetryableUploadStatus(response.status)).toBe(true);
+      await expect(response.json()).resolves.toEqual({
+        error: "That upload didn't arrive whole. Try again.",
+      });
+    }
+    expect(mocks.withTenant).not.toHaveBeenCalled();
+  });
+
+  it("leaves a person's fifth file unread until one of the others is stored", async () => {
+    let storeOthers!: () => void;
+    const others = new Promise<void>((resolve) => {
+      storeOthers = resolve;
+    });
+    for (let file = 1; file <= 4; file += 1) {
+      void withUploadSlot(`user:${mocks.userId}`, () => others);
+    }
+
+    const request = uploadRequest() as unknown as Request;
+    const responsePromise = POST(request as never);
+    await vi.waitFor(() => expect(mocks.rateLimit).toHaveBeenCalledTimes(2));
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(request.bodyUsed).toBe(false);
+
+    storeOthers();
+    expect((await responsePromise).status).toBe(201);
+  });
+
+  it("receives a file while others are stored, and then waits without a connection", async () => {
+    let storeOthers!: () => void;
+    const others = new Promise<void>((resolve) => {
+      storeOthers = resolve;
+    });
+    for (let file = 1; file <= 3; file += 1) {
+      void withStoringSlot(`user:${mocks.userId}`, () => others);
+    }
+
+    const request = uploadRequest() as unknown as Request;
+    const responsePromise = POST(request as never);
+    await vi.waitFor(() => expect(request.bodyUsed).toBe(true));
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(mocks.withTenant).not.toHaveBeenCalled();
+
+    storeOthers();
+    expect((await responsePromise).status).toBe(201);
   });
 
   it("keeps the practice lease active through provider PUT and finalization", async () => {

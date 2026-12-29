@@ -1,0 +1,10 @@
+{
+  "skipToContent": "Saltar al contenido principal",
+  "language": "Idioma",
+  "errorTitle": "Algo salió mal",
+  "errorDescription": "Registramos el error. Inténtalo de nuevo o vuelve al panel si sigue ocurriendo.",
+  "errorTryAgain": "Intentar de nuevo",
+  "notFoundTitle": "Página no encontrada",
+  "notFoundDescription": "Es posible que esta página se haya movido o que el enlace ya no esté disponible.",
+  "notFoundDashboard": "Ir al panel"
+}

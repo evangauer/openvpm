@@ -29,7 +29,9 @@ export async function readJsonRequestBody(
 
   const body = await readRequestTextWithLimit(request, maxBytes);
   if (!body.ok) {
-    return { ok: false, reason: "too_large" };
+    // Half a JSON text is not valid JSON either.
+    const reason = body.reason === "too_large" ? "too_large" : "invalid_json";
+    return { ok: false, reason };
   }
 
   try {

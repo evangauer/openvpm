@@ -13,12 +13,14 @@ import { ExternalAccountClient } from "google-auth-library";
 import {
   AGENT_TOOLS,
   AgentPracticeNotFoundError,
+  practiceTimeZone,
   type AgentTool,
   type AgentToolContext,
 } from "./tools";
 import { randomUUID } from "node:crypto";
 import { recordUsageEvent } from "@/lib/billing/usage";
 import { agentReplyText } from "@/lib/agent/reply";
+import { formatDateTimeLocalInputForTimeZone } from "@/lib/date-input";
 import { modelUsageFromSdk } from "@/lib/ai/model-usage";
 import { readHostedAiAccess } from "@/lib/billing/ai-access";
 import { assertUsageAvailable } from "@/lib/billing/usage-limits";
@@ -50,6 +52,24 @@ You help practice staff by using the provided tools to read and act on practice 
 - For any drug dose, use calculate_drug_dose and present it as a reference range that the prescribing clinician must verify. Never present a dose as a final prescribing decision.
 - Before booking an appointment, confirm you have the right client and patient (use find_client / get_patient_summary first when ids are not given).
 - Be concise and clinical. Surface warnings the tools return.`;
+
+/**
+ * The clinic's date, time and time zone. Without them the model cannot tell
+ * which day "tomorrow" is, and reads the UTC times of the tools as clinic time.
+ */
+function clinicTimePrompt(now: Date, timeZone: string | null): string {
+  const clinicTime = formatDateTimeLocalInputForTimeZone(now, timeZone);
+  const [date, time] = (clinicTime || now.toISOString().slice(0, 16)).split("T");
+  const weekday = new Intl.DateTimeFormat("en-US", {
+    weekday: "long",
+    timeZone: "UTC",
+  }).format(new Date(`${date}T00:00:00Z`));
+  return `
+
+It is now ${weekday} ${date}, ${time} at the practice (time zone: ${clinicTime ? timeZone : "UTC"}).
+- Days and times that staff mention are in the practice's time zone, and so are the ones you tell them.
+- Tools return times in UTC (ending in Z). Convert them before you answer, and give tools the exact time with an offset or in UTC.`;
+}
 
 export interface AgentToolCall {
   name: string;
@@ -471,6 +491,7 @@ export async function runAgent(opts: {
   await enforceAgentRunRateLimit(opts.context);
 
   if (aiAccess.reason === "preview") await reservePreviewAi(opts.context.practiceId);
+  const timeZone = await practiceTimeZone(opts.context);
   const toolCalls: AgentToolCall[] = [];
   // A conversation (with history) uses `messages`; a one-shot run uses `prompt`.
   const messagesInput =
@@ -484,7 +505,7 @@ export async function runAgent(opts: {
       : { prompt: opts.instruction };
   const result = await generateText({
     model: resolveModel(modelId),
-    system: SYSTEM_PROMPT,
+    system: SYSTEM_PROMPT + clinicTimePrompt(new Date(), timeZone),
     ...messagesInput,
     tools: buildToolSet(
       opts.context,

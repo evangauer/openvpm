@@ -1,0 +1,10 @@
+{
+  "skipToContent": "Vai al contenuto principale",
+  "language": "Lingua",
+  "errorTitle": "Qualcosa è andato storto",
+  "errorDescription": "Abbiamo registrato l'errore. Riprova oppure torna alla dashboard se continua a succedere.",
+  "errorTryAgain": "Riprova",
+  "notFoundTitle": "Pagina non trovata",
+  "notFoundDescription": "Questa pagina potrebbe essere stata spostata oppure il collegamento non è più disponibile.",
+  "notFoundDashboard": "Vai alla dashboard"
+}

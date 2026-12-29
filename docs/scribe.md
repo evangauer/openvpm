@@ -6,9 +6,15 @@ note for the veterinarian to check. It works in two places:
 - **Inside a visit.** Once the exam has started, **Record visit** on the visit
   page opens the visit's SOAP note with Scribe ready. The draft fills that note,
   next to the patient's chart, and the clinician edits and finalizes it as usual.
+  Scribe uses `[add]` for missing information, `[confirm]` beside details it
+  may have misheard, and `[inaudible]` for unclear audio. You can save a draft
+  with these markers. Resolve them before signing a note, finalizing a
+  replacement or saving an addendum.
 - **On its own.** The **Scribe** tool records or takes pasted text and drafts a
   note to copy into any other record system. Nothing on that page is saved to a
-  chart, so clinics that keep another practice system can still use it.
+  chart, so clinics that keep another practice system can still use it. Resolve
+  every marker first. In the other system, check the patient, visit and note
+  section before pasting. Some editors save as soon as text is entered.
 
 Either way, the clinician can record on the computer, on a phone by scanning a
 code, or from an audio file recorded elsewhere.
@@ -27,6 +33,10 @@ to.
 | Drafted note | Not saved by Scribe. Inside a visit it becomes the visit's SOAP draft, which the clinician reviews and finalizes. |
 | Usage | Per recording: who recorded, which visit, how many seconds of audio and how many AI runs it was billed as. No words. Kept 30 days. |
 | Audit log | "Recorded" and "drafted" entries with sizes and counts only. Transcripts never reach the audit log or error reports. |
+
+New SOAP audit entries in the chart record the actor, record identifiers
+and workflow status. Note text, addenda and correction reasons stay in the
+clinical record. Existing audit history is unchanged.
 
 Where the audio goes depends on the speech-to-text option you choose below. With
 a local speech server it never leaves your network.
@@ -124,6 +134,7 @@ kind of hint; AI models are not given it).
 - OpenVPM Cloud rounds audio up to the next whole minute per recording. A
   draft from that recording is included. A draft from a pasted or typed
   transcript uses one AI action.
+- One recording or visit can be drafted up to 20 times a day.
 - During the trial, each clinic can use up to 300 Scribe minutes once activated
   and 100 AI actions in total. Usage stops at those limits.
 - Paid Cloud plans include 300 Scribe minutes and 300 AI actions per location

@@ -24,14 +24,25 @@ async function purgeScribeTranscripts(): Promise<number | null> {
   }
 }
 
+const FORM_UPLOAD_PURGE_MS = 30_000;
+
 /**
  * Files attached to a form that was never sent are deleted after two days,
- * so an abandoned page leaves nothing behind. Like the transcripts, this never
- * fails the cleanup it rides along with.
+ * so an abandoned page leaves nothing behind. Anyone with a form's link can
+ * attach files, so this goes on until none are left or its time is up. Like
+ * the transcripts, it never fails the cleanup it rides along with.
  */
 async function purgeFormUploads(): Promise<number | null> {
+  const stopAt = Date.now() + FORM_UPLOAD_PURGE_MS;
+  let deleted = 0;
   try {
-    return await withSystem(db, (tx) => purgeAbandonedFormUploads(tx));
+    let more = true;
+    while (more && Date.now() < stopAt) {
+      const batch = await withSystem(db, (tx) => purgeAbandonedFormUploads(tx));
+      deleted += batch.deleted;
+      more = batch.more;
+    }
+    return deleted;
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
     void alertOps("Abandoned form upload cleanup failed", message);

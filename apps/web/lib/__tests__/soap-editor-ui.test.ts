@@ -63,18 +63,34 @@ describe("SOAP note editor UX", () => {
   it("keeps placeholder copy out of the editable document content", () => {
     const source = readFileSync("components/SoapNoteEditor.tsx", "utf8");
 
-    expect(source).toContain('content: value || ""');
+    // Drafts and notes typed as plain text go through this, so that the editor
+    // doesn't read "<30, ALT >" as a tag and drop it.
+    expect(source).toContain("content: soapSectionHtml(value),");
     expect(source).toContain('onChange(editor.isEmpty ? "" : editor.getHTML())');
     expect(source).toContain("pointer-events-none");
     expect(source).toContain("{placeholder}");
     expect(source).toContain("useEffect");
     expect(source).toContain(
-      "editor.commands.setContent(nextValue, { emitUpdate: false })"
+      "editor.commands.setContent(soapSectionHtml(value), { emitUpdate: false })"
     );
     expect(source).toContain('import StarterKit from "@tiptap/starter-kit"');
     expect(source).not.toContain("@tiptap/extension-underline");
     expect(source).not.toMatch(/^\s*Underline,\s*$/m);
     expect(source).not.toContain("`<p>${placeholder}</p>`");
+  });
+
+  it("takes neither links nor free styling from a saved note", () => {
+    const source = readFileSync("components/SoapNoteEditor.tsx", "utf8");
+    expect(source).toContain("link: false,");
+    expect(source).not.toContain("multicolor");
+
+    const color = new RegExp(/const COLOR_RE = \/(.*)\/i;/.exec(source)![1]!, "i");
+    for (const fine of ["#fde68a", "yellow", "rgb(253, 230, 138)", "hsl(48 97% 77% / 0.5)"]) {
+      expect(fine).toMatch(color);
+    }
+    for (const styling of ["red; position: fixed; inset: 0", "url(https://example.invalid/x)", "var(--x)", ""]) {
+      expect(styling).not.toMatch(color);
+    }
   });
 
   it("autosaves drafts and disables finalization until content is ready", () => {

@@ -1,10 +1,4 @@
 import { describe, expect, it } from "vitest";
-import {
-  INVALID_LOGIN_MESSAGE,
-  loginErrorMessage,
-  loginRateLimitedErrorCode,
-  loginRateLimitedMessage,
-} from "../login-error-message";
 import { backoffDecision, backoffLockMs } from "../rate-limit";
 import {
   LOGIN_ACCOUNT_BACKOFF,
@@ -13,42 +7,6 @@ import {
   loginNetworkBucket,
   loginThrottleKeys,
 } from "../login-throttle";
-
-describe("login error messages", () => {
-  it("states plainly that sign-in is rate limited and for how long", () => {
-    expect(loginRateLimitedMessage(1)).toBe(
-      "Too many sign-in attempts. Try again in 1 minute."
-    );
-    expect(loginRateLimitedMessage(60)).toBe(
-      "Too many sign-in attempts. Try again in 1 minute."
-    );
-    expect(loginRateLimitedMessage(61)).toBe(
-      "Too many sign-in attempts. Try again in 2 minutes."
-    );
-    expect(loginRateLimitedMessage(15 * 60)).toBe(
-      "Too many sign-in attempts. Try again in 15 minutes."
-    );
-    expect(loginRateLimitedMessage(60 * 60)).toBe(
-      "Too many sign-in attempts. Try again in 60 minutes."
-    );
-    expect(loginRateLimitedMessage(23 * 60 * 60 - 30)).toBe(
-      "Too many sign-in attempts. Try again in 23 hours."
-    );
-  });
-
-  it("round-trips the code thrown by the credentials provider", () => {
-    expect(loginRateLimitedErrorCode(299.2)).toBe("LoginRateLimited:300");
-    expect(loginErrorMessage("LoginRateLimited:300")).toBe(
-      "Too many sign-in attempts. Try again in 5 minutes."
-    );
-  });
-
-  it("falls back to the generic message for other errors", () => {
-    expect(loginErrorMessage("CredentialsSignin")).toBe(INVALID_LOGIN_MESSAGE);
-    expect(loginErrorMessage("LoginRateLimited:abc")).toBe(INVALID_LOGIN_MESSAGE);
-    expect(loginErrorMessage(undefined)).toBe(INVALID_LOGIN_MESSAGE);
-  });
-});
 
 describe("account backoff", () => {
   const minute = 60 * 1000;

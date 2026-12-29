@@ -263,7 +263,6 @@ describe("sendEmail", () => {
     await expect(
       sendVerificationEmail({
         to: "admin@example.com",
-        name: "Dr Admin",
         verifyUrl: "https://app.openvpm.com/verify-email?token=safe-token",
       }),
     ).resolves.toEqual({ success: true, id: "email-verify-1" });
@@ -289,7 +288,6 @@ describe("sendEmail", () => {
     await expect(
       sendVerificationEmailWithProviderEvidence({
         to: "admin@example.com",
-        name: "Dr Admin",
         verifyUrl: "https://app.openvpm.com/verify-email?token=safe-token",
         attemptId,
         idempotencyKey: `auth-email:${attemptId}`,
@@ -321,7 +319,6 @@ describe("sendEmail", () => {
     await expect(
       sendVerificationEmailWithProviderEvidence({
         to: "private-owner@example.com",
-        name: "Dr Admin",
         verifyUrl: "https://app.openvpm.com/verify-email?token=safe-token",
         attemptId: "00000000-0000-4000-8000-000000000001",
         idempotencyKey: "auth-email:00000000-0000-4000-8000-000000000001",
@@ -349,7 +346,6 @@ describe("sendEmail", () => {
     await expect(
       sendVerificationEmailWithProviderEvidence({
         to: "private-owner@example.com",
-        name: "Dr Admin",
         verifyUrl: "https://app.openvpm.com/verify-email?token=safe-token",
         attemptId: "00000000-0000-4000-8000-000000000001",
         idempotencyKey: "auth-email:00000000-0000-4000-8000-000000000001",
@@ -381,7 +377,6 @@ describe("sendEmail", () => {
     await expect(
       sendVerificationEmailWithProviderEvidence({
         to: "private-owner@example.com",
-        name: "Dr Admin",
         verifyUrl: "https://app.openvpm.com/verify-email?token=safe-token",
         attemptId: "00000000-0000-4000-8000-000000000001",
         idempotencyKey: "auth-email:00000000-0000-4000-8000-000000000001",
@@ -410,7 +405,6 @@ describe("sendEmail", () => {
     await expect(
       sendVerificationEmailWithProviderEvidence({
         to: "admin@example.com",
-        name: "Dr Admin",
         verifyUrl: "https://app.openvpm.com/verify-email?token=safe-token",
         attemptId: "00000000-0000-4000-8000-000000000001",
         idempotencyKey: "auth-email:00000000-0000-4000-8000-000000000001",
@@ -1479,5 +1473,147 @@ describe("form alert email", () => {
     expect(payload.html).toContain('href="https://app.example.test/forms/submissions/abc"');
     expect(payload.html).toContain("Answers stay in OpenVPM");
     expect(options).toMatchObject({ idempotencyKey: "form-alert:abc" });
+  });
+});
+
+describe("names people type into emails", () => {
+  const LINK = '<a href="https://evil.example">Pay here</a>';
+  const CONTACT = {
+    to: "client@example.com",
+    clientName: LINK,
+    patientName: LINK,
+  };
+
+  async function sent(
+    send: (email: Awaited<ReturnType<typeof loadEmail>>) => Promise<unknown>,
+  ) {
+    vi.stubEnv("RESEND_API_KEY", "re_test");
+    mocks.resendSend.mockResolvedValue({ data: { id: "email-1" } });
+    await send(await loadEmail());
+    const [payload] = mocks.resendSend.mock.calls.at(-1)!;
+    return payload as { subject: string; html: string };
+  }
+
+  it.each([
+    [
+      "appointment reminder",
+      (email: Awaited<ReturnType<typeof loadEmail>>, practiceName: string) =>
+        email.sendAppointmentReminder({
+          ...CONTACT,
+          practiceName,
+          practicePhone: practiceName,
+          practiceAddress: practiceName,
+          appointmentDate: "January 4, 2027",
+          appointmentTime: "9:00 AM",
+          idempotencyKey: "appointment-1",
+        }),
+    ],
+    [
+      "vaccination reminder",
+      (email: Awaited<ReturnType<typeof loadEmail>>, practiceName: string) =>
+        email.sendVaccinationReminder({
+          ...CONTACT,
+          practiceName,
+          practicePhone: practiceName,
+          vaccineName: "Rabies",
+          dueDate: "January 4, 2027",
+        }),
+    ],
+    [
+      "care reminder",
+      (email: Awaited<ReturnType<typeof loadEmail>>, practiceName: string) =>
+        email.sendCareReminder({
+          ...CONTACT,
+          practiceName,
+          practicePhone: practiceName,
+          practiceAddress: practiceName,
+          reminderTitle: practiceName,
+          dueDate: "January 4, 2027",
+          idempotencyKey: "care-1",
+        }),
+    ],
+    [
+      "invoice",
+      (email: Awaited<ReturnType<typeof loadEmail>>, practiceName: string) =>
+        email.sendInvoiceEmail({
+          ...CONTACT,
+          practiceName,
+          practicePhone: practiceName,
+          invoiceTotal: "$123.45",
+        }),
+    ],
+    [
+      "receipt",
+      (email: Awaited<ReturnType<typeof loadEmail>>, practiceName: string) =>
+        email.sendClientPaymentReceiptEmail({
+          ...CONTACT,
+          practiceName,
+          practicePhone: practiceName,
+          amountPaid: "$100.00",
+          balanceRemaining: "$23.45",
+          fullyPaid: false,
+        }),
+    ],
+  ])("keeps links out of the %s", async (_name, send) => {
+    const { subject, html } = await sent((email) => send(email, "Paws & Co"));
+    expect(subject + html).not.toMatch(/evil\.example|Pay here/);
+    expect(html).toContain("Hi there,");
+    expect(html).toContain("Paws &amp; Co");
+
+    // The clinic writes its own name and contact details, so those stay, but
+    // only ever as text.
+    const typedByClinic = await sent((email) => send(email, LINK));
+    expect(typedByClinic.html).not.toContain(LINK);
+    expect(typedByClinic.html).not.toContain('href="https://evil.example"');
+    expect(typedByClinic.html).toContain("&lt;a href=&quot;https://evil.example");
+  });
+
+  it("keeps links out of a staff invite", async () => {
+    const { subject, html } = await sent((email) =>
+      email.sendStaffInviteEmail({
+        to: "someone@example.com",
+        inviterName: "Unpaid bill, call 1-800-555-0100",
+        practiceName: "evil.example/login",
+        inviteUrl: "https://app.openvpm.com/accept-invite?token=safe-token",
+      }),
+    );
+    expect(subject).toBe("You're invited to join your clinic on OpenVPM");
+    expect(subject + html).not.toMatch(/evil\.example|555-0100/);
+    expect(html).toContain("<strong>A colleague</strong> has invited you");
+    expect(html).toContain(
+      'href="https://app.openvpm.com/accept-invite?token=safe-token"',
+    );
+  });
+
+  it("greets nobody by name before the address is confirmed", async () => {
+    const reset = await sent((email) =>
+      email.sendPasswordResetEmail({
+        to: "someone@example.com",
+        resetUrl: "https://app.openvpm.com/reset-password?token=a&b=c",
+      }),
+    );
+    expect(reset.html).toContain("Hi there,");
+    expect(reset.html).toContain(
+      'href="https://app.openvpm.com/reset-password?token=a&amp;b=c"',
+    );
+  });
+
+  it("keeps links out of the welcome email", async () => {
+    vi.stubEnv(
+      "EMAIL_PREFERENCE_IDENTITY_SECRET",
+      "stable-identity-secret-at-least-32-bytes",
+    );
+    vi.stubEnv(
+      "EMAIL_PREFERENCE_SIGNING_SECRET",
+      "stable-signing-secret-at-least-32-bytes",
+    );
+    const { subject, html } = await sent((email) =>
+      email.sendWelcomeEmail({
+        to: "someone@example.com",
+        practiceName: "Win a prize at evil.example",
+      }),
+    );
+    expect(subject).toBe("Welcome to OpenVPM, your clinic");
+    expect(html).not.toContain("evil.example");
   });
 });

@@ -442,6 +442,28 @@ describe("POST /api/sign/[token]", () => {
     expect(mocks.putAndVerifyManagedUpload).not.toHaveBeenCalled();
   });
 
+  it("asks to try again when the signature doesn't arrive whole", async () => {
+    mocks.selectResults.push([mocks.consentRow()]);
+    const cutShort = new Request(`https://openvpm.test/api/sign/${TOKEN}`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: new ReadableStream({
+        pull(controller) {
+          controller.error(new Error("aborted"));
+        },
+      }),
+      duplex: "half",
+    } as RequestInit);
+    const response = await POST(cutShort as never, {
+      params: Promise.resolve({ token: TOKEN }),
+    });
+    expect(response.status).toBe(400);
+    await expect(response.json()).resolves.toEqual({
+      error: "Your signature didn't arrive whole. Try again.",
+    });
+    expect(mocks.withTenant).not.toHaveBeenCalled();
+  });
+
   it("resolves a live capability before validating JSON, signer, and PNG", async () => {
     expect((await callPost("nope", validBody())).status).toBe(404);
     mocks.selectResults.push([mocks.consentRow()]);
@@ -1207,9 +1229,9 @@ describe("POST /api/sign/[token]", () => {
     expect(claimIndex).toBeLessThan(
       ROUTE_SOURCE.indexOf("buildConsentPdfForVersion(", claimIndex),
     );
-    expect(ROUTE_SOURCE.indexOf("consentSignaturePngDecodes(")).toBeLessThan(
-      claimIndex,
-    );
+    const signatureCheck = ROUTE_SOURCE.indexOf("!isSignaturePng(");
+    expect(signatureCheck).toBeGreaterThan(0);
+    expect(signatureCheck).toBeLessThan(claimIndex);
     const renderSource = ROUTE_SOURCE.slice(
       ROUTE_SOURCE.indexOf("const pdf = buildConsentPdfForVersion("),
       ROUTE_SOURCE.indexOf("const reservation = await reserveConsentFile"),

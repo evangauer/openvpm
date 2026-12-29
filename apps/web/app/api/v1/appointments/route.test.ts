@@ -597,6 +597,21 @@ describe("/api/v1/appointments", () => {
         locationId: LOCATION_ID,
       })
     );
+    expect(mocks.insertValues).toHaveBeenLastCalledWith({
+      practiceId: PRACTICE_ID,
+      userId: null,
+      entityType: "appointment",
+      action: "created",
+      entityId: mocks.insertRow.id,
+      ipAddress: null,
+      changes: {
+        apiKeyId: "key-1",
+        clientId: CLIENT_ID,
+        patientId: PATIENT_ID,
+        startTime: mocks.insertRow.startTime,
+        endTime: mocks.insertRow.endTime,
+      },
+    });
     expect(mocks.dispatchWebhookEvent).toHaveBeenCalledWith(
       PRACTICE_ID,
       "appointment.created",

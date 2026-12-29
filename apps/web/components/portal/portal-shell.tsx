@@ -1,12 +1,19 @@
 "use client";
 
 import type { CSSProperties, ReactNode } from "react";
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { usePathname } from "next/navigation";
+import { TRPCClientError } from "@trpc/client";
+import { toast } from "sonner";
 import { PawMark } from "@/components/brand/paw-mark";
 import { trpc } from "@/lib/trpc";
 import { hexToHslString, initials } from "@/lib/utils";
 import { DEFAULT_PORTAL_BRAND_COLOR } from "@/lib/portal/branding";
+import {
+  announceSignOut,
+  guardSignedInPage,
+  leaveSignedInPage,
+} from "@/lib/signed-in-page";
 
 type PortalThemeStyle = CSSProperties & {
   "--primary"?: string;
@@ -25,6 +32,35 @@ export function PortalShell({ children }: { children: ReactNode }) {
       staleTime: 5 * 60 * 1000,
     },
   );
+  const utils = trpc.useUtils();
+  const openedBy = useRef<string | null>(null);
+  const clientId = client.data?.id;
+
+  useEffect(() => {
+    if (clientId) openedBy.current ??= clientId;
+  }, [clientId]);
+
+  // On a shared device, a pet's records must leave the screen after sign-out.
+  useEffect(
+    () =>
+      guardSignedInPage("portal", async () => {
+        if (openedBy.current === null) return false;
+        try {
+          const current = await utils.client.portal.getClient.query({});
+          return current.id === openedBy.current;
+        } catch (error) {
+          if (
+            error instanceof TRPCClientError &&
+            error.data?.code === "UNAUTHORIZED"
+          ) {
+            return false;
+          }
+          throw error;
+        }
+      }),
+    [utils],
+  );
+
   const practice = client.data?.practice;
   const brandHsl = hexToHslString(
     practice?.brandColor ?? DEFAULT_PORTAL_BRAND_COLOR,
@@ -37,11 +73,16 @@ export function PortalShell({ children }: { children: ReactNode }) {
   async function signOut() {
     if (signingOut) return;
     setSigningOut(true);
-    try {
-      await fetch("/api/portal/session", { method: "DELETE" });
-    } finally {
-      window.location.replace("/");
+    const response = await fetch("/api/portal/session", {
+      method: "DELETE",
+    }).catch(() => null);
+    if (!response?.ok) {
+      setSigningOut(false);
+      toast.error("You're still signed in. Check your connection and try again.");
+      return;
     }
+    announceSignOut("portal");
+    leaveSignedInPage(() => window.location.replace("/"));
   }
 
   return (

@@ -49,7 +49,7 @@ import {
 } from "@/lib/forms";
 import { formSubmissionDigest, newFormLinkId, storedForm } from "@/lib/forms/server";
 import { livePublicForm } from "@/lib/forms/live";
-import { attachFormUploads, lockClaimableUploads, promoteFormUploads, readFormUpload } from "@/lib/forms/uploads";
+import { attachFormUploads, FormUploadRejected, lockClaimableUploads, promoteFormUploads, readFormUpload } from "@/lib/forms/uploads";
 import { readPaperForm } from "@/lib/forms/paper";
 import { FORM_ALERTS_SETTING, formAlertsEnabled, queueFormAlert } from "@/lib/forms/alerts";
 
@@ -65,6 +65,9 @@ const SUBMIT_IP_LIMIT = { limit: 20, windowMs: 60 * 60 * 1000 };
 const SUBMIT_LINK_LIMIT = { limit: 200, windowMs: 60 * 60 * 1000 };
 /** A person can't read and answer a form this fast; a script can. */
 const MIN_FILL_MS = 3_000;
+const PAPER_READ_PERSON_LIMIT = { limit: 10, windowMs: 60 * 1000 };
+/** Reading the same scan again isn't counted as usage again, so it has an end. */
+const PAPER_READ_SCAN_LIMIT = { limit: 5, windowMs: 24 * 60 * 60 * 1000 };
 
 async function assertRateLimit(key: string, limits: { limit: number; windowMs: number }) {
   try {
@@ -77,6 +80,28 @@ async function assertRateLimit(key: string, limits: { limit: number; windowMs: n
     code: "TOO_MANY_REQUESTS",
     message: "Too many requests. Please try again later or call the clinic.",
   });
+}
+
+/** Before a scan goes to the AI provider. Staff can always type the answers in. */
+async function assertMayReadPaper(practiceId: string, userId: string, uploadId: string) {
+  const person = await rateLimit({
+    key: `form-paper-read:${practiceId}:actor:${userId}`,
+    ...PAPER_READ_PERSON_LIMIT,
+  });
+  if (!person.success)
+    throw new TRPCError({
+      code: "TOO_MANY_REQUESTS",
+      message: "Too many pages at once. Wait a minute, or type the answers in.",
+    });
+  const scan = await rateLimit({
+    key: `form-paper-read:${practiceId}:scan:${uploadId}`,
+    ...PAPER_READ_SCAN_LIMIT,
+  });
+  if (!scan.success)
+    throw new TRPCError({
+      code: "TOO_MANY_REQUESTS",
+      message: "This page was already read several times today. Type the answers in, or add a clearer photo.",
+    });
 }
 
 function formNotFound(): TRPCError {
@@ -649,7 +674,7 @@ export const formsRouter = createRouter({
       }).catch((error: unknown) => {
         throw new TRPCError({
           code: "SERVICE_UNAVAILABLE",
-          message: error instanceof Error && error.name === "Error" ? "Files couldn't be saved. Try again." : (error as Error).message,
+          message: error instanceof FormUploadRejected ? error.message : "Files couldn't be saved. Try again.",
         });
       });
       if (replications.length)
@@ -767,6 +792,9 @@ export const formsRouter = createRouter({
       };
       if (!input.read || !isAgentConfigured()) return { ...base, answers: {} as FormAnswers, read: false };
 
+      await assertMayReadPaper(ctx.practiceId, ctx.user.id, upload.id);
+      if (!(await lockPracticeForExternalSideEffects(ctx.db, ctx.practiceId)))
+        throw new TRPCError({ code: "PRECONDITION_FAILED", message: RECOVERY_HOLD_BLOCK_MESSAGE });
       const aiAccess = await readHostedAiAccess(ctx.db, ctx.practiceId);
       if (!aiAccess?.allowed)
         throw new TRPCError({ code: "FORBIDDEN", message: aiAccess?.message ?? "OpenVPM AI is not available." });
@@ -951,8 +979,6 @@ export const formsRouter = createRouter({
           cause: { issues },
         });
       const digest = formSubmissionDigest({ formId: row.id, revision: row.revision, answers: input.answers });
-      // Public procedures commit whatever ran before an error, so every check
-      // comes before the first write.
       const submissionRequestId = live.requestId ?? input.id;
       const sameSend = async () => {
         const [existing] = await ctx.db

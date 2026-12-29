@@ -19,11 +19,12 @@ import {
   CLINICAL_CORRECTION_REASON_MAX_LENGTH,
   isClinicalCorrectionReasonValid,
 } from "@/lib/records/clinical-correction-policy";
+import { hasSoapContent, soapLengthMessage } from "@/lib/records/soap-content";
 import {
-  hasSoapContent,
-  SOAP_SECTION_MAX_LENGTH,
-} from "@/lib/records/soap-content";
-import { hasUnresolvedSoapTemplatePrompts } from "@/lib/records/soap-templates";
+  hasUnresolvedSoapTemplatePrompts,
+  hasUnresolvedScribeReviewMarkers,
+  SCRIBE_REVIEW_MARKER_MESSAGE,
+} from "@/lib/records/soap-templates";
 import { trpc } from "@/lib/trpc";
 
 const SoapNoteEditor = dynamic(
@@ -144,13 +145,14 @@ export default function ReplaceSoapNotePage() {
 
   const hasContent = hasSoapContent(sections);
   const unresolvedPrompts = hasUnresolvedSoapTemplatePrompts(sections);
+  const needsReview = hasUnresolvedScribeReviewMarkers(sections);
+  const tooLong = soapLengthMessage(sections);
   const valid =
     hasContent &&
+    !needsReview &&
     !unresolvedPrompts &&
-    isClinicalCorrectionReasonValid(reason) &&
-    Object.values(sections).every(
-      (value) => value.length <= SOAP_SECTION_MAX_LENGTH,
-    );
+    !tooLong &&
+    isClinicalCorrectionReasonValid(reason);
   const leaveEditor = () => {
     if (
       initialized &&
@@ -297,9 +299,19 @@ export default function ReplaceSoapNotePage() {
         </section>
       ))}
 
+      {needsReview ? (
+        <p role="alert" className="text-sm font-medium text-destructive">
+          {SCRIBE_REVIEW_MARKER_MESSAGE}
+        </p>
+      ) : null}
       {unresolvedPrompts ? (
         <p role="alert" className="text-sm font-medium text-destructive">
           Replace or delete every bracketed template prompt before finalizing.
+        </p>
+      ) : null}
+      {tooLong ? (
+        <p role="alert" className="text-sm font-medium text-destructive">
+          {tooLong}
         </p>
       ) : null}
 

@@ -3,7 +3,9 @@ import { and, eq, inArray, isNull, sql } from "drizzle-orm";
 import { db } from "@openpims/db/client";
 import type { Database } from "@openpims/db/client";
 import { patients, users } from "@openpims/db";
+import { refusedByConstraint } from "@openpims/db/query-errors";
 import { authenticateApiKey } from "@/lib/api-auth";
+import { recordApiKeyAudit } from "@/lib/audit";
 import { withTenant } from "@/lib/tenant-db";
 import { dispatchWebhookEvent } from "@/lib/webhook-dispatcher";
 import {
@@ -163,6 +165,18 @@ export async function POST(req: Request) {
             practiceId: auth.ctx.practiceId,
           });
           await tx.execute(sql`set constraints all immediate`);
+          // The key signs for a clinician, so the trail names both.
+          await recordApiKeyAudit(tx, auth.ctx, req, {
+            entityType: "soap_note",
+            action: "finalized",
+            entityId: row.id,
+            changes: {
+              patientId: row.patientId,
+              appointmentId: row.appointmentId,
+              authorId: row.authorId,
+              source: parsed.data.source,
+            },
+          });
           return { ok: true as const, row };
         } catch (error) {
           if (error instanceof SoapLifecycleError) {
@@ -183,14 +197,7 @@ export async function POST(req: Request) {
         }
       });
     } catch (error) {
-      if (
-        typeof error === "object" &&
-        error !== null &&
-        "code" in error &&
-        error.code === "23514" &&
-        "constraint_name" in error &&
-        error.constraint_name === "soap_notes_appointment_invariant"
-      ) {
+      if (refusedByConstraint(error, "soap_notes_appointment_invariant")) {
         return apiError(
           "Clinical documentation changed in another session. Refresh and retry.",
           409,

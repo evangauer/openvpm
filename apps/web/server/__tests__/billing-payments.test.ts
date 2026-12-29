@@ -37,6 +37,14 @@ const baseInvoice = {
   isEstimate: false,
 };
 
+/** The invoice as first looked up, then as it stands once its row is locked. */
+function invoiceReads(
+  invoice: Record<string, unknown>,
+  locked: Record<string, unknown> = invoice
+) {
+  return [[invoice], [locked]];
+}
+
 function callerWithDb(
   db: Record<string, unknown>,
   injectOperationId = true
@@ -206,7 +214,7 @@ describe("billing payments", () => {
 
   it("rejects payment on an estimate", async () => {
     const { db, insertValues } = createDb({
-      selectResults: [[{ ...baseInvoice, isEstimate: true }]],
+      selectResults: invoiceReads({ ...baseInvoice, isEstimate: true }),
     });
 
     await expect(
@@ -222,7 +230,7 @@ describe("billing payments", () => {
 
   it("rejects payment on a draft invoice", async () => {
     const { db, insertValues } = createDb({
-      selectResults: [[{ ...baseInvoice, status: "draft" }]],
+      selectResults: invoiceReads({ ...baseInvoice, status: "draft" }),
     });
 
     await expect(
@@ -241,7 +249,7 @@ describe("billing payments", () => {
 
   it("rejects overpayments server-side", async () => {
     const { db, insertValues } = createDb({
-      selectResults: [[baseInvoice]],
+      selectResults: invoiceReads(baseInvoice),
     });
 
     await expect(
@@ -257,7 +265,10 @@ describe("billing payments", () => {
 
   it("rejects payments that exceed the adjusted balance", async () => {
     const { db, insertValues } = createDb({
-      selectResults: [[baseInvoice], [{ amount: "50.00", type: "write_off" }]],
+      selectResults: [
+        ...invoiceReads(baseInvoice),
+        [{ amount: "50.00", type: "write_off" }],
+      ],
     });
 
     await expect(
@@ -271,9 +282,34 @@ describe("billing payments", () => {
     expect(insertValues).not.toHaveBeenCalled();
   });
 
+  it("counts a credit that landed while the payment waited its turn", async () => {
+    // The credit isn't on the invoice row, so it only shows in the total
+    // added up after the lock.
+    const { db, insertValues, updateSet } = createDb({
+      selectResults: [
+        ...invoiceReads(baseInvoice),
+        [{ amount: "60.00", type: "credit" }],
+      ],
+    });
+
+    await expect(
+      callerWithDb(db).recordPayment({
+        invoiceId: INVOICE_ID,
+        amount: "80.00",
+        method: "cash",
+      })
+    ).rejects.toMatchObject({
+      code: "BAD_REQUEST",
+      message: "Payment exceeds the invoice balance.",
+    });
+
+    expect(updateSet).not.toHaveBeenCalled();
+    expect(insertValues).not.toHaveBeenCalled();
+  });
+
   it("records a partial payment and updates paid amount without marking paid", async () => {
     const { db, insertValues, updateSet } = createDb({
-      selectResults: [[baseInvoice]],
+      selectResults: invoiceReads(baseInvoice),
     });
 
     await expect(
@@ -358,7 +394,7 @@ describe("billing payments", () => {
 
   it("does not insert a payment when the invoice balance changed concurrently", async () => {
     const { db, insertValues, updateSet } = createDb({
-      selectResults: [[baseInvoice]],
+      selectResults: invoiceReads(baseInvoice),
       updateReturns: [[]],
     });
 
@@ -376,7 +412,10 @@ describe("billing payments", () => {
 
   it("does not insert a payment when adjustment history changed concurrently", async () => {
     const { db, insertValues, updateSet } = createDb({
-      selectResults: [[baseInvoice], [{ amount: "10.00", type: "credit" }]],
+      selectResults: [
+        ...invoiceReads(baseInvoice),
+        [{ amount: "10.00", type: "credit" }],
+      ],
       updateReturns: [[]],
     });
 
@@ -398,7 +437,7 @@ describe("billing payments", () => {
 
   it("marks the invoice paid when payment reaches the balance", async () => {
     const { db, insertValues, updateSet } = createDb({
-      selectResults: [[baseInvoice]],
+      selectResults: invoiceReads(baseInvoice),
     });
 
     await callerWithDb(db).recordPayment({
