@@ -487,6 +487,117 @@ integration("Staff session revocation PostgreSQL contract", () => {
     });
   });
 
+  it("mails a link only once the invitation is saved, and says when it can't", async () => {
+    const admin = await callerAs(await signIn((await addUser("admin")).email));
+    const email = `invited-${randomUUID()}@example.invalid`;
+    const saved: unknown[] = [];
+    mocks.sendStaffInviteEmail.mockImplementationOnce(async () => {
+      saved.push(await userByEmail(email));
+      return { success: false };
+    });
+    await expect(
+      admin.settings.inviteStaff({ email, role: "technician" }),
+    ).rejects.toMatchObject({
+      code: "BAD_GATEWAY",
+      message:
+        "Staff access was saved, but the invitation email could not be sent. Please retry the invite in a moment.",
+    });
+    expect(saved).toMatchObject([{ email, role: "technician" }]);
+
+    // The account exists, so the activity log has to say who made it.
+    await vi.waitFor(async () => {
+      const entries = await owner!`
+        select user_id from audit_log
+        where action = 'inviteStaff' and changes ->> 'email' = ${email}`;
+      expect(entries).toHaveLength(1);
+    });
+
+    await admin.settings.inviteStaff({ email, role: "technician" });
+    await (await callerAs(null)).auth.acceptInvite({
+      token: mailedInvite(),
+      password: "a-brand-new-passphrase",
+    });
+    expect((await userByEmail(email)).emailVerifiedAt).toBeTruthy();
+  });
+
+  it("waits for a colleague who is saving the invited person's hours", async () => {
+    const [clinic] = await ownerDb
+      .insert(schema.practices)
+      .values({
+        name: "Synthetic Hours Clinic",
+        createdAt: new Date("2026-01-01T09:00:00.000Z"),
+      })
+      .returning();
+    const [location] = await ownerDb
+      .insert(schema.locations)
+      .values({ practiceId: clinic!.id, name: "Main", isPrimary: true })
+      .returning();
+    const admin = await callerAs(
+      await signIn((await addUser("admin", clinic!.id)).email),
+    );
+    const email = `invited-${randomUUID()}@example.invalid`;
+    await admin.settings.inviteStaff({ email, role: "veterinarian" });
+    const { id } = await userByEmail(email);
+
+    let inviting!: Promise<unknown>;
+    await owner!.begin(async (tx) => {
+      const colleague = tx as unknown as ReturnType<typeof postgres>;
+      await colleague`select pg_advisory_xact_lock(
+        hashtext(${`settings:staff-admin-roster:${clinic!.id}`}))`;
+      inviting = admin.settings.inviteStaff({ email, role: "technician" });
+      expect(await waitingOrEnded(inviting)).toBe("waiting");
+      await colleague`
+        insert into staff_schedules
+          (practice_id, user_id, location_id, day_of_week, start_time, end_time)
+        values (${clinic!.id}, ${id}, ${location!.id}, 1, '09:00', '17:00')`;
+      // Waiting here must not keep the clinic itself from being changed.
+      await colleague`
+        update practices set phone = '555-0100' where id = ${clinic!.id}`;
+    });
+    await expect(inviting).rejects.toMatchObject({
+      code: "BAD_REQUEST",
+      message:
+        "Clear this provider's working hours before removing veterinarian provider access.",
+    });
+    expect(await userByEmail(email)).toMatchObject({
+      role: "veterinarian",
+      isVeterinarian: true,
+    });
+  });
+
+  it("lets two admins of a hosted clinic invite people at the same moment", async () => {
+    const [clinic] = await ownerDb
+      .insert(schema.practices)
+      .values({
+        name: "Synthetic Hosted Clinic",
+        createdAt: new Date("2026-01-01T09:00:00.000Z"),
+        subscriptionTier: "cloud",
+        billingStatus: "active",
+      })
+      .returning();
+    const admins = await Promise.all(
+      [1, 2].map(async () => signIn((await addUser("admin", clinic!.id)).email)),
+    );
+    process.env.HOSTED_BILLING_ENABLED = "true";
+    try {
+      const callers = [await callerAs(admins[0]), await callerAs(admins[1])];
+      for (let round = 1; round <= 5; round += 1) {
+        const emails = [1, 2].map(
+          () => `invited-${randomUUID()}@example.invalid`,
+        );
+        await Promise.all(
+          callers.map((admin, i) =>
+            admin!.settings.inviteStaff({ email: emails[i]!, role: "viewer" }),
+          ),
+        );
+        for (const email of emails)
+          expect(await userByEmail(email)).toMatchObject({ role: "viewer" });
+      }
+    } finally {
+      delete process.env.HOSTED_BILLING_ENABLED;
+    }
+  });
+
   it("lets other staff changes through while an invitation is being sent", async () => {
     const admin = await callerAs(await signIn((await addUser("admin")).email));
     const tech = await addUser("technician");

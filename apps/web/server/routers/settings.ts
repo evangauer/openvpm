@@ -2525,7 +2525,6 @@ export const settingsRouter = createRouter({
    * A retry for the same pending invite reuses the user and rotates the token.
    */
   inviteStaff: adminProcedure
-    .meta({ keepWritesOnFailure: true })
     .input(
       z.object({
         email: emailInput,
@@ -2560,12 +2559,6 @@ export const settingsRouter = createRouter({
         ip: ctx.ip,
         operation: "staff_invite",
       });
-      if (!(await lockPracticeForExternalSideEffects(ctx.db, ctx.practiceId))) {
-        throw new TRPCError({
-          code: "PRECONDITION_FAILED",
-          message: RECOVERY_HOLD_BLOCK_MESSAGE,
-        });
-      }
 
       // The user identity and invite token are one atomic unit. The email lock
       // serializes first invites and retries across practices, matching the
@@ -2578,6 +2571,21 @@ export const settingsRouter = createRouter({
               email,
             )}::text))`,
           );
+          // Take turns with the other changes to the clinic's team, hours and
+          // locations. They too wait here before they lock the clinic, a link
+          // or a person, so none of them can end up waiting for this one while
+          // this one waits for it.
+          await tx.execute(
+            sql`select pg_advisory_xact_lock(hashtext(${staffAdminRosterLockKey(
+              ctx.practiceId,
+            )}::text))`,
+          );
+          if (!(await lockPracticeForExternalSideEffects(tx, ctx.practiceId))) {
+            throw new TRPCError({
+              code: "PRECONDITION_FAILED",
+              message: RECOVERY_HOLD_BLOCK_MESSAGE,
+            });
+          }
           const [existing] = await tx
             .select({
               id: users.id,
@@ -2595,18 +2603,6 @@ export const settingsRouter = createRouter({
 
           let user: { id: string; email: string };
           if (existing) {
-            const losesAdminRole =
-              existing.role === "admin" && input.role !== "admin";
-            if (losesAdminRole) {
-              // Every other staff change waits for this until the email is
-              // sent, so take it only when an admin is at stake. Before the
-              // links, in the same order as removing someone.
-              await tx.execute(
-                sql`select pg_advisory_xact_lock(hashtext(${staffAdminRosterLockKey(
-                  ctx.practiceId,
-                )}::text))`,
-              );
-            }
             // Provider failures leave the pending staff row in place so billing
             // and the roster stay consistent. A prior invite token proves this
             // is a safe retry. Expired ones are cleaned up, but someone who has
@@ -2638,7 +2634,7 @@ export const settingsRouter = createRouter({
               // public CONFLICT after the transaction releases its email lock.
               return { ok: false as const };
             }
-            if (losesAdminRole) {
+            if (existing.role === "admin" && input.role !== "admin") {
               await assertAnotherAdmin({
                 db: tx,
                 practiceId: ctx.practiceId,
@@ -2751,31 +2747,25 @@ export const settingsRouter = createRouter({
       // later retry is idempotent: it reuses this user and rotates the token.
       await syncBillingAfterStaffChange(ctx.db, ctx.practiceId);
 
-      try {
+      // Only once all of it is saved. Otherwise a save that fails leaves a
+      // link that doesn't work in someone's inbox, and everyone else in the
+      // clinic waits for the email provider.
+      ctx.postCommitEffect(async () => {
         const delivery = await sendStaffInviteEmail({
           to: user.email,
           inviterName: ctx.user.name,
           practiceName: practice.name,
           inviteUrl,
           idempotencyKey: `staff-invite:${ctx.practiceId}:${createHash("sha256").update(token).digest("hex")}`,
-        });
+        }).catch(() => ({ success: false }));
         if (!delivery.success) {
-          console.error("[inviteStaff] email provider refused delivery");
           throw new TRPCError({
             code: "BAD_GATEWAY",
             message:
               "Staff access was saved, but the invitation email could not be sent. Please retry the invite in a moment.",
           });
         }
-      } catch (err) {
-        if (err instanceof TRPCError) throw err;
-        console.error("[inviteStaff] email provider request failed");
-        throw new TRPCError({
-          code: "BAD_GATEWAY",
-          message:
-            "Staff access was saved, but the invitation email could not be sent. Please retry the invite in a moment.",
-        });
-      }
+      });
 
       return {
         ok: true,

@@ -106,6 +106,8 @@ export type TRPCContext = {
    * outer RLS transaction commits. The callback receives the root pool, not
    * the transaction handle; it must establish its own tenant/system scope for
    * every database operation. Effects run before the tRPC result is returned.
+   * What fails in one stays between us and the log, unless it is a TRPCError:
+   * the caller then gets that one, though everything else is saved.
    */
   postCommitEffect?: (effect: (rootDb: Database) => Promise<void>) => void;
 };
@@ -117,15 +119,18 @@ async function runPostCommitEffects(
   effects: PostCommitEffect[],
   path: string,
 ): Promise<void> {
+  let forTheCaller: TRPCError | undefined;
   for (const effect of effects) {
     try {
       await effect(rootDb);
-    } catch {
+    } catch (error) {
       // Do not log the thrown value: effects may handle auth links or contact
       // data. The route path is sufficient for a PHI-free operational signal.
       console.error(`[trpc post-commit] effect failed for ${path}`);
+      if (error instanceof TRPCError) forTheCaller ??= error;
     }
   }
+  if (forTheCaller) throw forTheCaller;
 }
 
 function clientIp(req?: Request): string | null {
