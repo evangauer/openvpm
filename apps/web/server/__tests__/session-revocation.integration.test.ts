@@ -13,6 +13,14 @@ import * as schema from "../../../../packages/db/schema/index";
 const mocks = vi.hoisted(() => ({
   currentSession: null as unknown,
   setCookie: vi.fn(),
+  sendStaffInviteEmail: vi.fn(async (_mail: { inviteUrl: string }) => ({
+    success: true,
+  })),
+}));
+
+vi.mock("@/lib/email", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/email")>()),
+  sendStaffInviteEmail: mocks.sendStaffInviteEmail,
 }));
 
 // Route handlers read the session cookie through NextAuth; here the decoded
@@ -51,12 +59,13 @@ integration("Staff session revocation PostgreSQL contract", () => {
 
   async function addUser(
     role: (typeof schema.userRoleEnum.enumValues)[number],
+    clinicId = practiceId,
   ) {
     const email = `${role}-${randomUUID()}@example.invalid`;
     const [user] = await ownerDb
       .insert(schema.users)
       .values({
-        practiceId,
+        practiceId: clinicId,
         email,
         passwordHash: await hash(PASSWORD, 4),
         name: "Synthetic Staff",
@@ -128,7 +137,11 @@ integration("Staff session revocation PostgreSQL contract", () => {
     ownerDb = drizzle(owner, { schema });
     const [practice] = await ownerDb
       .insert(schema.practices)
-      .values({ name: "Synthetic Session Clinic" })
+      .values({
+        name: "Synthetic Session Clinic",
+        // Past the first day, when a clinic may send only a few emails.
+        createdAt: new Date("2026-01-01T09:00:00.000Z"),
+      })
       .returning();
     practiceId = practice!.id;
 
@@ -293,6 +306,324 @@ integration("Staff session revocation PostgreSQL contract", () => {
     await expect((await callerAs(current)).auth.me()).resolves.toMatchObject({
       id: tech.id,
     });
+  });
+
+  /** The token in the invitation that was mailed last. */
+  const mailedInvite = () =>
+    new URL(
+      mocks.sendStaffInviteEmail.mock.lastCall![0].inviteUrl,
+    ).searchParams.get("token")!;
+
+  async function userByEmail(email: string) {
+    const [user] = await ownerDb
+      .select()
+      .from(schema.users)
+      .where(eq(schema.users.email, email));
+    return user!;
+  }
+
+  it("lets an admin invite someone again after the first link expired", async () => {
+    const admin = await callerAs(await signIn((await addUser("admin")).email));
+    const email = `invited-${randomUUID()}@example.invalid`;
+    await admin.settings.inviteStaff({ email, role: "technician" });
+    const expired = mailedInvite();
+    await ownerDb
+      .update(schema.authTokens)
+      .set({ expiresAt: new Date(Date.now() - 1000) })
+      .where(eq(schema.authTokens.email, email));
+    const { cleanupExpiredAuthArtifacts } = await import("@/lib/auth-tokens");
+    expect((await cleanupExpiredAuthArtifacts()).authTokensDeleted).toBe(1);
+
+    await admin.settings.inviteStaff({ email, role: "veterinarian" });
+    const visitor = await callerAs(null);
+    const password = "a-brand-new-passphrase";
+    await expect(
+      visitor.auth.acceptInvite({ token: expired, password }),
+    ).rejects.toMatchObject({ code: "BAD_REQUEST" });
+    await visitor.auth.acceptInvite({ token: mailedInvite(), password });
+    expect(await userByEmail(email)).toMatchObject({
+      role: "veterinarian",
+      isVeterinarian: true,
+      emailVerifiedAt: expect.any(Date),
+    });
+
+    // Once they have joined, an invitation can't change their account.
+    const sent = mocks.sendStaffInviteEmail.mock.calls.length;
+    const again = await callerAs(await signIn((await addUser("admin")).email));
+    await expect(
+      again.settings.inviteStaff({ email, role: "viewer" }),
+    ).rejects.toMatchObject({ code: "CONFLICT" });
+    expect(mocks.sendStaffInviteEmail).toHaveBeenCalledTimes(sent);
+    expect((await userByEmail(email)).role).toBe("veterinarian");
+  });
+
+  it("doesn't let an admin invite themselves out of their role", async () => {
+    const { email } = await addUser("admin");
+    const admin = await callerAs(await signIn(email));
+    await expect(
+      admin.settings.inviteStaff({ email, role: "viewer" }),
+    ).rejects.toMatchObject({ code: "CONFLICT" });
+    expect((await userByEmail(email)).role).toBe("admin");
+  });
+
+  it("keeps an invited provider's visits when they are invited again", async () => {
+    const admin = await callerAs(await signIn((await addUser("admin")).email));
+    const email = `invited-${randomUUID()}@example.invalid`;
+    await admin.settings.inviteStaff({ email, role: "veterinarian" });
+    const { id } = await userByEmail(email);
+    const [location] = await ownerDb
+      .insert(schema.locations)
+      .values({ practiceId, name: "Main", isPrimary: true })
+      .returning();
+    const [visit] = await ownerDb
+      .insert(schema.appointments)
+      .values({
+        practiceId,
+        locationId: location!.id,
+        doctorId: id,
+        startTime: new Date("2027-01-04T15:00:00.000Z"),
+        endTime: new Date("2027-01-04T15:30:00.000Z"),
+      })
+      .returning();
+
+    await expect(
+      admin.settings.inviteStaff({ email, role: "front_desk" }),
+    ).rejects.toMatchObject({
+      code: "BAD_REQUEST",
+      message:
+        "Reassign active appointments before removing veterinarian provider access.",
+    });
+    await admin.settings.inviteStaff({ email, role: "veterinarian" });
+    expect(await userByEmail(email)).toMatchObject({
+      role: "veterinarian",
+      isVeterinarian: true,
+      sessionVersion: 1,
+    });
+
+    await ownerDb
+      .update(schema.appointments)
+      .set({ status: "cancelled" })
+      .where(eq(schema.appointments.id, visit!.id));
+    await admin.settings.inviteStaff({ email, role: "admin" });
+    expect(await userByEmail(email)).toMatchObject({
+      role: "admin",
+      isVeterinarian: false,
+      sessionVersion: 2,
+    });
+
+    // An administrator who also sees patients stays a provider.
+    await admin.settings.updateUser({ id, isVeterinarian: true });
+    await admin.settings.inviteStaff({ email, role: "admin" });
+    expect(await userByEmail(email)).toMatchObject({
+      role: "admin",
+      isVeterinarian: true,
+      sessionVersion: 2,
+    });
+  });
+
+  /** Until the request waits for someone else's lock, or has ended. */
+  async function waitingOrEnded(request: Promise<unknown>) {
+    let ended = false;
+    request.then(
+      () => (ended = true),
+      () => (ended = true),
+    );
+    await vi.waitUntil(async () => {
+      const waiting = await owner!`
+        select 1 from pg_stat_activity
+        where datname = ${databaseName} and wait_event_type = 'Lock'`;
+      return ended || waiting.length > 0;
+    });
+    return ended ? "ended" : "waiting";
+  }
+
+  it("keeps an admin when one steps down while the other is invited as something else", async () => {
+    const [clinic] = await ownerDb
+      .insert(schema.practices)
+      .values({
+        name: "Synthetic Two-Admin Clinic",
+        createdAt: new Date("2026-01-01T09:00:00.000Z"),
+      })
+      .returning();
+    const first = await addUser("admin", clinic!.id);
+    const admin = await callerAs(await signIn(first.email));
+    const email = `invited-${randomUUID()}@example.invalid`;
+    await admin.settings.inviteStaff({ email, role: "admin" });
+
+    let inviting!: Promise<unknown>;
+    await owner!.begin(async (tx) => {
+      const steppingDown = tx as unknown as ReturnType<typeof postgres>;
+      await steppingDown`select pg_advisory_xact_lock(
+        hashtext(${`settings:staff-admin-roster:${clinic!.id}`}))`;
+      await steppingDown`update users set role = 'viewer' where id = ${first.id}`;
+      inviting = admin.settings.inviteStaff({ email, role: "viewer" });
+      await waitingOrEnded(inviting);
+    });
+    await expect(inviting).rejects.toMatchObject({
+      code: "BAD_REQUEST",
+      message: "A practice must keep at least one active admin user.",
+    });
+    expect((await userByEmail(email)).role).toBe("admin");
+  });
+
+  it("lets someone join while they are being invited again", async () => {
+    const admin = await callerAs(await signIn((await addUser("admin")).email));
+    const email = `invited-${randomUUID()}@example.invalid`;
+    await admin.settings.inviteStaff({ email, role: "technician" });
+
+    let inviting!: Promise<unknown>;
+    await owner!.begin(async (tx) => {
+      const joining = tx as unknown as ReturnType<typeof postgres>;
+      await joining`update auth_tokens set used_at = now() where email = ${email}`;
+      inviting = admin.settings.inviteStaff({ email, role: "viewer" });
+      await waitingOrEnded(inviting);
+      await joining`
+        update users set email_verified_at = now() where email = ${email}`;
+    });
+    await expect(inviting).rejects.toMatchObject({ code: "CONFLICT" });
+    expect(await userByEmail(email)).toMatchObject({
+      role: "technician",
+      emailVerifiedAt: expect.any(Date),
+    });
+  });
+
+  it("mails a link only once the invitation is saved, and says when it can't", async () => {
+    const admin = await callerAs(await signIn((await addUser("admin")).email));
+    const email = `invited-${randomUUID()}@example.invalid`;
+    const saved: unknown[] = [];
+    mocks.sendStaffInviteEmail.mockImplementationOnce(async () => {
+      saved.push(await userByEmail(email));
+      return { success: false };
+    });
+    await expect(
+      admin.settings.inviteStaff({ email, role: "technician" }),
+    ).rejects.toMatchObject({
+      code: "BAD_GATEWAY",
+      message:
+        "Staff access was saved, but the invitation email could not be sent. Please retry the invite in a moment.",
+    });
+    expect(saved).toMatchObject([{ email, role: "technician" }]);
+
+    // The account exists, so the activity log has to say who made it.
+    await vi.waitFor(async () => {
+      const entries = await owner!`
+        select user_id from audit_log
+        where action = 'inviteStaff' and changes ->> 'email' = ${email}`;
+      expect(entries).toHaveLength(1);
+    });
+
+    await admin.settings.inviteStaff({ email, role: "technician" });
+    await (await callerAs(null)).auth.acceptInvite({
+      token: mailedInvite(),
+      password: "a-brand-new-passphrase",
+    });
+    expect((await userByEmail(email)).emailVerifiedAt).toBeTruthy();
+  });
+
+  it("waits for a colleague who is saving the invited person's hours", async () => {
+    const [clinic] = await ownerDb
+      .insert(schema.practices)
+      .values({
+        name: "Synthetic Hours Clinic",
+        createdAt: new Date("2026-01-01T09:00:00.000Z"),
+      })
+      .returning();
+    const [location] = await ownerDb
+      .insert(schema.locations)
+      .values({ practiceId: clinic!.id, name: "Main", isPrimary: true })
+      .returning();
+    const admin = await callerAs(
+      await signIn((await addUser("admin", clinic!.id)).email),
+    );
+    const email = `invited-${randomUUID()}@example.invalid`;
+    await admin.settings.inviteStaff({ email, role: "veterinarian" });
+    const { id } = await userByEmail(email);
+
+    let inviting!: Promise<unknown>;
+    await owner!.begin(async (tx) => {
+      const colleague = tx as unknown as ReturnType<typeof postgres>;
+      await colleague`select pg_advisory_xact_lock(
+        hashtext(${`settings:staff-admin-roster:${clinic!.id}`}))`;
+      inviting = admin.settings.inviteStaff({ email, role: "technician" });
+      expect(await waitingOrEnded(inviting)).toBe("waiting");
+      await colleague`
+        insert into staff_schedules
+          (practice_id, user_id, location_id, day_of_week, start_time, end_time)
+        values (${clinic!.id}, ${id}, ${location!.id}, 1, '09:00', '17:00')`;
+      // Waiting here must not keep the clinic itself from being changed.
+      await colleague`
+        update practices set phone = '555-0100' where id = ${clinic!.id}`;
+    });
+    await expect(inviting).rejects.toMatchObject({
+      code: "BAD_REQUEST",
+      message:
+        "Clear this provider's working hours before removing veterinarian provider access.",
+    });
+    expect(await userByEmail(email)).toMatchObject({
+      role: "veterinarian",
+      isVeterinarian: true,
+    });
+  });
+
+  it("lets two admins of a hosted clinic invite people at the same moment", async () => {
+    const [clinic] = await ownerDb
+      .insert(schema.practices)
+      .values({
+        name: "Synthetic Hosted Clinic",
+        createdAt: new Date("2026-01-01T09:00:00.000Z"),
+        subscriptionTier: "cloud",
+        billingStatus: "active",
+      })
+      .returning();
+    const admins = await Promise.all(
+      [1, 2].map(async () => signIn((await addUser("admin", clinic!.id)).email)),
+    );
+    process.env.HOSTED_BILLING_ENABLED = "true";
+    try {
+      const callers = [await callerAs(admins[0]), await callerAs(admins[1])];
+      for (let round = 1; round <= 5; round += 1) {
+        const emails = [1, 2].map(
+          () => `invited-${randomUUID()}@example.invalid`,
+        );
+        await Promise.all(
+          callers.map((admin, i) =>
+            admin!.settings.inviteStaff({ email: emails[i]!, role: "viewer" }),
+          ),
+        );
+        for (const email of emails)
+          expect(await userByEmail(email)).toMatchObject({ role: "viewer" });
+      }
+    } finally {
+      delete process.env.HOSTED_BILLING_ENABLED;
+    }
+  });
+
+  it("lets other staff changes through while an invitation is being sent", async () => {
+    const admin = await callerAs(await signIn((await addUser("admin")).email));
+    const tech = await addUser("technician");
+    const email = `invited-${randomUUID()}@example.invalid`;
+    await admin.settings.inviteStaff({ email, role: "technician" });
+
+    let deliver!: () => void;
+    const delivered = new Promise<void>((done) => (deliver = done));
+    const sent = mocks.sendStaffInviteEmail.mock.calls.length;
+    mocks.sendStaffInviteEmail.mockImplementationOnce(async () => {
+      await delivered;
+      return { success: true };
+    });
+    const inviting = admin.settings.inviteStaff({ email, role: "viewer" });
+    await vi.waitUntil(
+      () => mocks.sendStaffInviteEmail.mock.calls.length > sent,
+    );
+    const changing = admin.settings.updateUser({
+      id: tech.id,
+      role: "front_desk",
+    });
+    const outcome = await waitingOrEnded(changing);
+    deliver();
+    await Promise.all([inviting, changing]);
+    expect(outcome).toBe("ended");
+    expect((await userByEmail(email)).role).toBe("viewer");
   });
 
   it("keeps sessions issued before versioning until the account is bumped", async () => {

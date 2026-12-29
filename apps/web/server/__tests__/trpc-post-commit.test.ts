@@ -1,3 +1,4 @@
+import { TRPCError } from "@trpc/server";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 const mocks = vi.hoisted(() => {
@@ -101,6 +102,19 @@ const router = createRouter({
     });
     return { ok: true };
   }),
+  failingEffects: protectedProcedure
+    .input((names) => names as string[])
+    .mutation(({ ctx, input }) => {
+      for (const name of input) {
+        ctx.postCommitEffect(async () => {
+          mocks.events.push(name);
+          if (name === "fails") throw new Error("a value nobody may see");
+          if (name === "refused")
+            throw new TRPCError({ code: "BAD_GATEWAY", message: "Not sent." });
+        });
+      }
+      return { ok: true };
+    }),
   patients: createRouter({
     merge: protectedProcedure.mutation(() => {
       const error = mocks.patientMergeResolverErrors.shift();
@@ -156,6 +170,37 @@ describe("tRPC post-commit effects", () => {
     expect(mocks.events.indexOf("tenant:constraints")).toBeLessThan(
       commitIndex,
     );
+  });
+
+  it("tells the caller what an effect couldn't do, and keeps other failures to itself", async () => {
+    const log = vi.spyOn(console, "error").mockImplementation(() => undefined);
+    const caller = router.createCaller({
+      db: { kind: "root-tenant" },
+      session: {
+        user: {
+          id: "user-1",
+          email: "owner@example.com",
+          name: "Owner",
+          role: "admin",
+          practiceId: "practice-1",
+        },
+      },
+    } as never);
+
+    await expect(caller.failingEffects(["fails", "last"])).resolves.toEqual({
+      ok: true,
+    });
+    await expect(
+      caller.failingEffects(["refused", "next"]),
+    ).rejects.toMatchObject({ code: "BAD_GATEWAY", message: "Not sent." });
+
+    // Neither failure stops the effects after it, or hides that it was saved.
+    expect(mocks.events).toEqual(expect.arrayContaining(["last", "next"]));
+    await vi.waitFor(() =>
+      expect(mocks.recordAuditLog).toHaveBeenCalledTimes(2),
+    );
+    expect(log.mock.calls.flat().join()).not.toContain("a value nobody may see");
+    log.mockRestore();
   });
 
   it("selects serializable isolation only for the patient merge path", async () => {
@@ -238,11 +283,16 @@ describe("tRPC post-commit effects", () => {
     },
   );
 
-  it("maps only the named deferred SOAP invariant and runs no audit or effect", async () => {
-    mocks.executeErrors.push({
-      code: "23514",
-      constraint_name: "soap_notes_appointment_invariant",
-    });
+  it.each([
+    ["as PostgreSQL reports it", (cause: unknown) => cause],
+    ["wrapped by Drizzle", (cause: unknown) => new Error("Failed query", { cause })],
+  ])("maps the named deferred SOAP invariant %s and runs no audit or effect", async (_how, thrown) => {
+    mocks.executeErrors.push(
+      thrown({
+        code: "23514",
+        constraint_name: "soap_notes_appointment_invariant",
+      }),
+    );
     const caller = router.createCaller({
       db: { kind: "root-tenant" },
       session: {

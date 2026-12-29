@@ -143,8 +143,7 @@ describe("patients query scoping", () => {
     expect(trpcSource).toMatch(
       /path === "patients\.merge"\s*\? \{ isolationLevel: "serializable" \}/,
     );
-    expect(trpcSource).toContain('path === "patients.merge" && !result.ok');
-    expect(trpcSource).toContain("throw result.error");
+    expect(trpcSource).toContain("undoFailedCall(result, meta);");
     expect(source).toContain('.orderBy(asc(patients.id))\n    .for("update")');
     expect(source).toContain("sourceHasIncomingAliases");
     expect(source).toContain("sourceWasPreviouslyMerged");

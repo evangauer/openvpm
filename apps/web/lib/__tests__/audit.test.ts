@@ -1,5 +1,10 @@
 import { describe, it, expect } from "vitest";
-import { parseAuditPath, redactSecrets, extractEntityId } from "../audit";
+import {
+  assistantRunChanges,
+  parseAuditPath,
+  redactSecrets,
+  extractEntityId,
+} from "../audit";
 
 const UUID = "11111111-1111-1111-1111-111111111111";
 
@@ -112,6 +117,19 @@ describe("redactSecrets", () => {
     expect(restore.backup).toBe("[redacted-bulk-payload]");
     expect(restore.confirmFreshPractice).toBe(true);
   });
+  it("replaces text PostgreSQL refuses, so it can't keep an entry out", () => {
+    expect(
+      redactSecrets({
+        name: "Re\u0000x",
+        list: ["\ud83d", "\ude00"],
+        "k\u0000": { note: "Fine \u{1f600}" },
+      }),
+    ).toEqual({
+      name: "Re\ufffdx",
+      list: ["\ufffd", "\ufffd"],
+      "k\ufffd": { note: "Fine \u{1f600}" },
+    });
+  });
   it("returns null for null/undefined", () => {
     expect(redactSecrets(null)).toBeNull();
     expect(redactSecrets(undefined)).toBeNull();
@@ -128,5 +146,31 @@ describe("extractEntityId", () => {
   it("returns null when no uuid is present", () => {
     expect(extractEntityId({ id: "not-a-uuid" }, { success: true })).toBeNull();
     expect(extractEntityId(null, null)).toBeNull();
+  });
+});
+
+describe("assistantRunChanges", () => {
+  it("keeps the tools and the records they made, not what was said", () => {
+    const changes = assistantRunChanges(true, {
+      text: "Rex has been limping",
+      toolCalls: [
+        { name: "book_appointment", input: { notes: "limping" }, result: { id: UUID } },
+        { name: "record_vital_signs", input: { notes: "limping" }, error: "Patient not found" },
+      ],
+    });
+    expect(changes).toEqual({
+      allowWrites: true,
+      tools: [
+        { name: "book_appointment", id: UUID },
+        { name: "record_vital_signs", id: null, failed: true },
+      ],
+    });
+    expect(JSON.stringify(changes)).not.toContain("limping");
+  });
+  it("copes with a run that returned nothing", () => {
+    expect(assistantRunChanges(false, undefined)).toEqual({
+      allowWrites: false,
+      tools: [],
+    });
   });
 });

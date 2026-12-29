@@ -34,6 +34,7 @@ import {
   authTokens,
 } from "@openpims/db";
 import type { Database } from "@openpims/db/client";
+import { refusedByConstraint } from "@openpims/db/query-errors";
 import { activationAppointments } from "@/lib/activation-evidence";
 import { regionDefaults } from "@/lib/locale/format";
 import {
@@ -418,6 +419,13 @@ function practiceNotFound(): TRPCError {
   return new TRPCError({ code: "NOT_FOUND", message: "Practice not found" });
 }
 
+function staffEmailTaken(): TRPCError {
+  return new TRPCError({
+    code: "CONFLICT",
+    message: "A user with that email already exists.",
+  });
+}
+
 async function assertActivePractice(ctx: {
   db: Pick<Database, "select">;
   practiceId: string;
@@ -430,6 +438,34 @@ async function assertActivePractice(ctx: {
 
   if (!practice) {
     throw practiceNotFound();
+  }
+}
+
+/** Before an admin leaves or gets another role, with the roster locked. */
+async function assertAnotherAdmin(ctx: {
+  db: Pick<Database, "select">;
+  practiceId: string;
+  userId: string;
+}) {
+  const [otherAdmin] = await ctx.db
+    .select({ id: users.id })
+    .from(users)
+    .where(
+      and(
+        eq(users.practiceId, ctx.practiceId),
+        eq(users.role, "admin"),
+        ne(users.id, ctx.userId),
+        activePracticePredicate(ctx.practiceId),
+        isNull(users.deletedAt),
+      ),
+    )
+    .limit(1);
+
+  if (!otherAdmin) {
+    throw new TRPCError({
+      code: "BAD_REQUEST",
+      message: "A practice must keep at least one active admin user.",
+    });
   }
 }
 
@@ -2452,12 +2488,7 @@ export const settingsRouter = createRouter({
         .from(users)
         .where(eq(users.email, rest.email))
         .limit(1);
-      if (existing) {
-        throw new TRPCError({
-          code: "CONFLICT",
-          message: "A user with that email already exists.",
-        });
-      }
+      if (existing) throw staffEmailTaken();
 
       const passwordHash = await hash(password, PASSWORD_HASH_COST);
       const [user] = await ctx.db
@@ -2475,6 +2506,13 @@ export const settingsRouter = createRouter({
           email: users.email,
           role: users.role,
           isVeterinarian: users.isVeterinarian,
+        })
+        .catch((error) => {
+          // Another clinic's staff can't be seen from here, only refused.
+          if (refusedByConstraint(error, "users_email_unique")) {
+            throw staffEmailTaken();
+          }
+          throw error;
         });
       await syncBillingAfterStaffChange(ctx.db, ctx.practiceId);
       return user!;
@@ -2521,12 +2559,6 @@ export const settingsRouter = createRouter({
         ip: ctx.ip,
         operation: "staff_invite",
       });
-      if (!(await lockPracticeForExternalSideEffects(ctx.db, ctx.practiceId))) {
-        throw new TRPCError({
-          code: "PRECONDITION_FAILED",
-          message: RECOVERY_HOLD_BLOCK_MESSAGE,
-        });
-      }
 
       // The user identity and invite token are one atomic unit. The email lock
       // serializes first invites and retries across practices, matching the
@@ -2539,12 +2571,30 @@ export const settingsRouter = createRouter({
               email,
             )}::text))`,
           );
+          // Take turns with the other changes to the clinic's team, hours and
+          // locations. They too wait here before they lock the clinic, a link
+          // or a person, so none of them can end up waiting for this one while
+          // this one waits for it.
+          await tx.execute(
+            sql`select pg_advisory_xact_lock(hashtext(${staffAdminRosterLockKey(
+              ctx.practiceId,
+            )}::text))`,
+          );
+          if (!(await lockPracticeForExternalSideEffects(tx, ctx.practiceId))) {
+            throw new TRPCError({
+              code: "PRECONDITION_FAILED",
+              message: RECOVERY_HOLD_BLOCK_MESSAGE,
+            });
+          }
           const [existing] = await tx
             .select({
               id: users.id,
               email: users.email,
               practiceId: users.practiceId,
+              role: users.role,
+              isVeterinarian: users.isVeterinarian,
               emailVerifiedAt: users.emailVerifiedAt,
+              lastActiveAt: users.lastActiveAt,
               deletedAt: users.deletedAt,
             })
             .from(users)
@@ -2554,8 +2604,12 @@ export const settingsRouter = createRouter({
           let user: { id: string; email: string };
           if (existing) {
             // Provider failures leave the pending staff row in place so billing
-            // and the roster stay consistent. Only a prior invite token proves
-            // this is a safe retry; ordinary users retain the conflict path.
+            // and the roster stay consistent. A prior invite token proves this
+            // is a safe retry. Expired ones are cleaned up, but someone who has
+            // never used the account is still waiting for an invitation.
+            // Everyone else retains the conflict path. The links are locked
+            // before the person, as joining does, so that neither of the two
+            // can fail because of the other.
             const [priorInvite] = await tx
               .select({ id: authTokens.id })
               .from(authTokens)
@@ -2565,12 +2619,13 @@ export const settingsRouter = createRouter({
                   eq(authTokens.type, "invite"),
                 ),
               )
-              .limit(1);
+              .for("update");
             const isPendingInviteRetry =
               existing.practiceId === ctx.practiceId &&
+              existing.id !== ctx.user.id &&
               existing.emailVerifiedAt === null &&
               existing.deletedAt === null &&
-              Boolean(priorInvite);
+              (Boolean(priorInvite) || existing.lastActiveAt === null);
 
             if (!isPendingInviteRetry) {
               // Returning a typed conflict keeps this expected outcome intact
@@ -2579,7 +2634,47 @@ export const settingsRouter = createRouter({
               // public CONFLICT after the transaction releases its email lock.
               return { ok: false as const };
             }
-            user = { id: existing.id, email: existing.email };
+            if (existing.role === "admin" && input.role !== "admin") {
+              await assertAnotherAdmin({
+                db: tx,
+                practiceId: ctx.practiceId,
+                userId: existing.id,
+              });
+            }
+            // Inviting again is how an admin corrects the first invitation, so
+            // the newest one decides what the person will be allowed to do.
+            // With the same role they stay the provider they were marked as.
+            const isVeterinarian =
+              input.role === "veterinarian" ||
+              (input.role === existing.role && existing.isVeterinarian);
+            if (existing.isVeterinarian && !isVeterinarian) {
+              await assertProviderHasNoActiveAppointments({
+                db: tx,
+                practiceId: ctx.practiceId,
+                userId: existing.id,
+              });
+            }
+            const name = input.name?.trim();
+            const [updatedUser] = await tx
+              .update(users)
+              .set({
+                role: input.role,
+                isVeterinarian,
+                sessionVersion: bumpSessionVersionOnRoleChange(input.role),
+                ...(name ? { name } : {}),
+              })
+              .where(
+                and(
+                  eq(users.id, existing.id),
+                  eq(users.practiceId, ctx.practiceId),
+                  eq(users.role, existing.role),
+                  isNull(users.emailVerifiedAt),
+                  isNull(users.deletedAt),
+                ),
+              )
+              .returning({ id: users.id, email: users.email });
+            if (!updatedUser) return { ok: false as const };
+            user = updatedUser;
           } else {
             // Derive a display name from the email local-part when not provided.
             const name =
@@ -2633,6 +2728,10 @@ export const settingsRouter = createRouter({
         })
         .catch((error) => {
           if (error instanceof TRPCError) throw error;
+          // Another clinic's staff can't be seen from here, only refused.
+          if (refusedByConstraint(error, "users_email_unique")) {
+            return { ok: false as const };
+          }
           console.error("[inviteStaff] identity preparation failed");
           throw new TRPCError({
             code: "INTERNAL_SERVER_ERROR",
@@ -2640,12 +2739,7 @@ export const settingsRouter = createRouter({
               "The staff invitation could not be prepared. Please retry in a moment.",
           });
         });
-      if (!preparedIdentity.ok) {
-        throw new TRPCError({
-          code: "CONFLICT",
-          message: "A user with that email already exists.",
-        });
-      }
+      if (!preparedIdentity.ok) throw staffEmailTaken();
       const { user, token } = preparedIdentity;
       const inviteUrl = `${appBaseUrl()}/accept-invite?token=${token}`;
 
@@ -2653,31 +2747,25 @@ export const settingsRouter = createRouter({
       // later retry is idempotent: it reuses this user and rotates the token.
       await syncBillingAfterStaffChange(ctx.db, ctx.practiceId);
 
-      try {
+      // Only once all of it is saved. Otherwise a save that fails leaves a
+      // link that doesn't work in someone's inbox, and everyone else in the
+      // clinic waits for the email provider.
+      ctx.postCommitEffect(async () => {
         const delivery = await sendStaffInviteEmail({
           to: user.email,
           inviterName: ctx.user.name,
           practiceName: practice.name,
           inviteUrl,
           idempotencyKey: `staff-invite:${ctx.practiceId}:${createHash("sha256").update(token).digest("hex")}`,
-        });
+        }).catch(() => ({ success: false }));
         if (!delivery.success) {
-          console.error("[inviteStaff] email provider refused delivery");
           throw new TRPCError({
             code: "BAD_GATEWAY",
             message:
               "Staff access was saved, but the invitation email could not be sent. Please retry the invite in a moment.",
           });
         }
-      } catch (err) {
-        if (err instanceof TRPCError) throw err;
-        console.error("[inviteStaff] email provider request failed");
-        throw new TRPCError({
-          code: "BAD_GATEWAY",
-          message:
-            "Staff access was saved, but the invitation email could not be sent. Please retry the invite in a moment.",
-        });
-      }
+      });
 
       return {
         ok: true,
@@ -2760,26 +2848,11 @@ export const settingsRouter = createRouter({
             data.role !== "admin" &&
             targetUser.role === "admin"
           ) {
-            const [otherAdmin] = await tx
-              .select({ id: users.id })
-              .from(users)
-              .where(
-                and(
-                  eq(users.practiceId, ctx.practiceId),
-                  eq(users.role, "admin"),
-                  ne(users.id, id),
-                  activePracticePredicate(ctx.practiceId),
-                  isNull(users.deletedAt),
-                ),
-              )
-              .limit(1);
-
-            if (!otherAdmin) {
-              throw new TRPCError({
-                code: "BAD_REQUEST",
-                message: "A practice must keep at least one active admin user.",
-              });
-            }
+            await assertAnotherAdmin({
+              db: tx,
+              practiceId: ctx.practiceId,
+              userId: id,
+            });
           }
 
           if (targetUser.isVeterinarian && data.isVeterinarian === false) {
@@ -2868,26 +2941,11 @@ export const settingsRouter = createRouter({
         }
 
         if (targetUser.role === "admin") {
-          const [otherAdmin] = await tx
-            .select({ id: users.id })
-            .from(users)
-            .where(
-              and(
-                eq(users.practiceId, ctx.practiceId),
-                eq(users.role, "admin"),
-                ne(users.id, input.id),
-                activePracticePredicate(ctx.practiceId),
-                isNull(users.deletedAt),
-              ),
-            )
-            .limit(1);
-
-          if (!otherAdmin) {
-            throw new TRPCError({
-              code: "BAD_REQUEST",
-              message: "A practice must keep at least one active admin user.",
-            });
-          }
+          await assertAnotherAdmin({
+            db: tx,
+            practiceId: ctx.practiceId,
+            userId: input.id,
+          });
         }
 
         const [activeAppointment] = await tx

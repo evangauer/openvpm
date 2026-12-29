@@ -68,6 +68,45 @@ afterEach(() => {
   vi.unstubAllEnvs();
 });
 
+describe("time for an object", () => {
+  it("is 15 seconds for an upload, and longer for a large backup", async () => {
+    vi.useFakeTimers();
+    try {
+      const signals: AbortSignal[] = [];
+      const never = (_command: unknown, options: { abortSignal: AbortSignal }) =>
+        new Promise((_resolve, reject) => {
+          signals.push(options.abortSignal);
+          options.abortSignal.addEventListener("abort", () =>
+            reject(new Error("aborted")),
+          );
+        });
+      mocks.send
+        .mockImplementationOnce(never)
+        .mockImplementationOnce(never)
+        .mockImplementationOnce(never);
+      const checksum = "a".repeat(64);
+      const work = Promise.allSettled([
+        uploadManagedFile("scan", Buffer.alloc(10_000_000), "image/png", checksum),
+        uploadManagedFile("backup", Buffer.alloc(50_000_000), "application/json", checksum),
+        readPrimaryObject("backup", { maxBytes: 200_000_000 }),
+      ]);
+      const stopped = () => signals.map((signal) => signal.aborted);
+
+      await vi.advanceTimersByTimeAsync(14_999);
+      expect(stopped()).toEqual([false, false, false]);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(stopped()).toEqual([true, false, false]);
+      await vi.advanceTimersByTimeAsync(15_000);
+      expect(stopped()).toEqual([true, true, false]);
+      await vi.advanceTimersByTimeAsync(75_000);
+      expect(stopped()).toEqual([true, true, true]);
+      await work;
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+});
+
 describe("S3 uploads", () => {
   it("stores a SHA-256 marker and returns provider write evidence", async () => {
     mocks.send.mockResolvedValueOnce({

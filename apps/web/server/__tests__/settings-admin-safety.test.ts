@@ -450,6 +450,11 @@ describe("settings admin stale target safety", () => {
     expect(isSupportedPracticeTimezone(" Europe/London ")).toBe(true);
     expect(isSupportedPracticeTimezone("")).toBe(false);
     expect(isSupportedPracticeTimezone("Mars/Olympus_Mons")).toBe(false);
+    expect(isSupportedPracticeTimezone("UTC")).toBe(true);
+    // Known to the browser, but not to the database or not the same way.
+    for (const value of ["PNT", "VST", "+0500", "+05:00"]) {
+      expect(isSupportedPracticeTimezone(value)).toBe(false);
+    }
   });
 
   it("records explicit jurisdiction without clobbering other settings", () => {
@@ -656,18 +661,21 @@ describe("settings admin stale target safety", () => {
       id: STAFF_ID,
       email: "invite@example.com",
       practiceId: PRACTICE_ID,
+      role: "admin",
       emailVerifiedAt: null,
       deletedAt: null,
     };
-    const { db, execute, insertValues } = createDb({
+    const { db, execute, insertValues, updateSet } = createDb({
       selectResults: [
         [{ name: "Neighborhood Veterinary" }],
         [],
         [{ name: "Neighborhood Veterinary" }],
         [invitedUser],
         [{ id: "previous-invite-token" }],
+        [{ id: USER_ID }],
       ],
       insertedRows: [invitedUser],
+      updatedRows: [invitedUser],
     });
     mocks.sendStaffInviteEmail
       .mockResolvedValueOnce({ success: false })
@@ -679,7 +687,7 @@ describe("settings admin stale target safety", () => {
     await expect(
       callerWithDb(db).inviteStaff({
         email: invitedUser.email,
-        role: "front_desk",
+        role: "admin",
       }),
     ).rejects.toMatchObject({
       code: "BAD_GATEWAY",
@@ -693,6 +701,12 @@ describe("settings admin stale target safety", () => {
         role: "front_desk",
       }),
     ).resolves.toMatchObject({ ok: true });
+    // The newest invitation decides what the person may do.
+    expect(updateSet).toHaveBeenCalledWith({
+      role: "front_desk",
+      isVeterinarian: false,
+      sessionVersion: expect.anything(),
+    });
 
     expect(mocks.sendStaffInviteEmail).toHaveBeenCalledTimes(2);
     expect(mocks.sendStaffInviteEmail).toHaveBeenNthCalledWith(
@@ -739,6 +753,45 @@ describe("settings admin stale target safety", () => {
     expect(SETTINGS_SOURCE).toContain("db: tx as unknown as Database");
   });
 
+  it("names a taken email plainly when it belongs to a clinic that can't be seen", async () => {
+    const refused = Object.assign(new Error("Failed query"), {
+      cause: Object.assign(new Error("duplicate key"), {
+        code: "23505",
+        constraint_name: "users_email_unique",
+      }),
+    });
+    const conflict = {
+      code: "CONFLICT",
+      message: "A user with that email already exists.",
+    };
+    const values = () => ({ returning: vi.fn(async () => { throw refused; }) });
+
+    const invite = createDb({
+      selectResults: [[{ name: "Neighborhood Veterinary" }], []],
+    });
+    invite.insertValues.mockImplementationOnce(values);
+    await expect(
+      callerWithDb(invite.db).inviteStaff({
+        email: "taken@example.com",
+        role: "viewer",
+      }),
+    ).rejects.toMatchObject(conflict);
+    expect(mocks.sendStaffInviteEmail).not.toHaveBeenCalled();
+
+    const create = createDb({
+      selectResults: [[{ id: PRACTICE_ID }], []],
+    });
+    create.insertValues.mockImplementationOnce(values);
+    await expect(
+      callerWithDb(create.db).createUser({
+        name: "Taylor",
+        email: "taken@example.com",
+        password: "password123",
+        role: "front_desk",
+      }),
+    ).rejects.toMatchObject(conflict);
+  });
+
   it("does not treat an ordinary unverified user as a pending invite retry", async () => {
     const { db, insertValues } = createDb({
       selectResults: [
@@ -749,6 +802,7 @@ describe("settings admin stale target safety", () => {
             email: "existing@example.com",
             practiceId: PRACTICE_ID,
             emailVerifiedAt: null,
+            lastActiveAt: new Date("2026-12-01T09:00:00Z"),
             deletedAt: null,
           },
         ],
@@ -1283,8 +1337,7 @@ describe("settings scheduling metadata delete safety", () => {
     expect(deactivateBlock).toContain("input.id === ctx.user.id");
     expect(deactivateBlock).toContain("pg_advisory_xact_lock");
     expect(deactivateBlock).toContain('targetUser.role === "admin"');
-    expect(deactivateBlock).toContain('eq(users.role, "admin")');
-    expect(deactivateBlock).toContain("ne(users.id, input.id)");
+    expect(deactivateBlock).toContain("await assertAnotherAdmin({");
     expect(deactivateBlock).toContain("eq(users.role, targetUser.role)");
     expect(deactivateBlock).toContain("eq(appointments.doctorId, input.id)");
     expect(deactivateBlock).toContain(
@@ -1310,8 +1363,7 @@ describe("settings scheduling metadata delete safety", () => {
     expect(updateUserBlock).toContain('data.role !== "admin"');
     expect(updateUserBlock).toContain("pg_advisory_xact_lock");
     expect(updateUserBlock).toContain('targetUser.role === "admin"');
-    expect(updateUserBlock).toContain('eq(users.role, "admin")');
-    expect(updateUserBlock).toContain("ne(users.id, id)");
+    expect(updateUserBlock).toContain("await assertAnotherAdmin({");
     expect(updateUserBlock).toContain("eq(users.role, targetUser.role)");
   });
 });

@@ -69,16 +69,23 @@ drill pass.
   filed yet exist only in primary object storage. Files an owner attached but
   never sent are not clinic data and are left out. A backup with `formUploads`
   rows, like one with `files` rows, restores only into its original practice.
+- **Treatment plans stay in their practice.** The database seals each
+  `visitTreatmentPlanRevisions` row together with its practice's id, so a
+  backup that has any also restores only into its original practice.
 - **Independent evidence:** when the controlled replica rollout includes the
   practice, the cron also writes a checksum-addressed JSON object beneath
   `database-backups/v2/{practiceId}/{YYYY-MM-DD}/` and a checksum-addressed
   catalog beneath `database-backup-catalog/v2/...`. Both are read back and
   checksum-verified before the independent copy is counted successful. The
-  catalog records the exact provider version ID of the backup object. The
-  export is rejected before upload if it exceeds the same 50 MB restore cap.
-  Backup heartbeat metrics distinguish `oversized` exports from
-  `otherFailed`, count exports at or above 80% of the cap as `nearLimit`, and
-  report `maxExportBytes` against `backupMaxBytes` for capacity planning.
+  catalog records the exact provider version ID of the backup object.
+- **Large clinics:** the app itself restores backups up to 50 MB. The nightly
+  job keeps saving a larger one, up to 200 MB, and the
+  [recovery command](#restore-runbook-clinic-data-recovery) restores it. Above
+  200 MB the export is rejected before upload and reported as a failed backup.
+  Backup heartbeat metrics count exports above 50 MB as `oversized` and exports
+  at or above 80% of that as `nearLimit`, report failures for any other reason
+  than size as `otherFailed`, and report `maxExportBytes` against
+  `backupMaxBytes` for capacity planning.
 - **Copies that need repair:** every export is checked against the restore
   rules. If a record breaks one, the backup is still saved and verified, but
   it counts as `needsRepair`, raises a "Practice backup needs repair" alert
@@ -193,7 +200,7 @@ successful result has `status: "artifact_integrity_verified"`,
 `restorePerformed: false`.
 
 Stop on any verifier error. Do not edit either JSON file to make it pass, do
-not restore an unverified object, and do not weaken the 50 MB bound. This
+not restore an unverified object, and do not weaken the 200 MB bound. This
 artifact-integrity check proves the downloaded artifacts agree and that their
 canonical counts match their arrays. It does not run the application's full
 row/cross-reference restore validator and does not replace the transactional
@@ -228,11 +235,11 @@ a complete recovery source for that incident.
    you have one from before the incident.)
 
 3. **Choose the empty target practice:**
-   - If the backup contains any `files` or `formUploads` rows, use only its
-     original practice.
+   - If the backup contains any `files`, `formUploads` or
+     `visitTreatmentPlanRevisions` rows, use only its original practice.
      Stop if that practice identity no longer exists; do not register a
      replacement practice and do not rewrite storage keys by hand.
-   - If the backup contains neither, you may register a fresh practice
+   - If the backup contains none of these, you may register a fresh practice
      and log in as its admin. [~4s]
 
 4. **Empty the target.** New practices are seeded with sample pets so the
@@ -251,11 +258,11 @@ a complete recovery source for that incident.
    with the exact destructive confirmation:
 
    ```sh
-   OWNER_RECOVERY_DATABASE_URL='<owner connection>' pnpm --filter @openpims/web backup:recover-practice -- \
+   OWNER_RECOVERY_DATABASE_URL='<owner connection>' pnpm --filter @openpims/web backup:recover-practice \
      restore --practice-id 'PRACTICE_UUID' --practice-name 'Clinic name' \
      --backup '/verified/backup.json' --restore-legal-evidence
 
-   OWNER_RECOVERY_DATABASE_URL='<owner connection>' pnpm --filter @openpims/web backup:recover-practice -- \
+   OWNER_RECOVERY_DATABASE_URL='<owner connection>' pnpm --filter @openpims/web backup:recover-practice \
      restore --practice-id 'PRACTICE_UUID' --practice-name 'Clinic name' \
      --backup '/verified/backup.json' --restore-legal-evidence --execute \
      --confirmation 'RESTORE:PRACTICE_UUID'
@@ -283,7 +290,8 @@ a complete recovery source for that incident.
 
 7. **After-restore hygiene** (by design, see sanitization above):
    - Staff accounts exist but need password resets.
-   - Webhooks are disabled with placeholder secrets; re-enable after rotating.
+   - Webhooks are disabled and their signing secrets are gone; add each one
+     again to get a new secret, then remove the old entry.
    - API keys are disabled; issue new ones.
    - Reconnect payment processing (Stripe state is not replayed). If the clinic
      pays for OpenVPM Cloud, put back its Stripe customer, subscription, and
@@ -302,9 +310,10 @@ that hold independently. Only after other transactions holding an in-flight
 provider lock have drained does the bulk insert transaction begin. A bulk
 insert failure rolls back restored rows but deliberately leaves the committed
 hold active for owner review; it must never silently reopen the clinic. Rows
-that already exist are skipped. The hold remains active until the owner
+that already exist are skipped. A restored row that refers to a record of
+another clinic stops the restore. The hold remains active until the owner
 reconciliation procedure explicitly releases it. Backups up to 50 MB of JSON
-are accepted.
+are accepted in the app, and up to 200 MB by the recovery command.
 
 Hold release is a database-enforced messaging gate, not just the
 `--reconciled-messaging` checklist assertion. The owner release transaction

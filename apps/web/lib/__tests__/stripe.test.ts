@@ -575,12 +575,16 @@ describe("create Stripe hosted sessions", () => {
   it("uses a stable local refund identity for Stripe retries", async () => {
     const { stripeModule, checkoutRetrieve, refundCreate } =
       await importStripeWithMock();
-    checkoutRetrieve.mockResolvedValue({ payment_intent: "pi_123" });
+    checkoutRetrieve.mockResolvedValue({
+      payment_intent: "pi_123",
+      metadata: { invoiceId: "invoice_123" },
+    });
     refundCreate.mockResolvedValue({ id: "re_123" });
 
     await expect(
       stripeModule.refundStripeCheckoutPayment({
         externalId: "stripe:connect:acct_9:checkout:cs_456",
+        invoiceId: "invoice_123",
         amountCents: 12550,
         idempotencyKey: "refund:payment:payment_123",
       })
@@ -604,6 +608,37 @@ describe("create Stripe hosted sessions", () => {
         stripeAccount: "acct_9",
       })
     );
+  });
+
+  it("refunds only a payment Stripe took for the same invoice", async () => {
+    const { stripeModule, checkoutRetrieve, refundCreate } =
+      await importStripeWithMock();
+    const refund = (externalId: string) =>
+      stripeModule.refundStripeCheckoutPayment({
+        externalId,
+        invoiceId: "invoice_123",
+        amountCents: 12550,
+        idempotencyKey: "refund:payment:payment_123",
+      });
+
+    checkoutRetrieve.mockResolvedValueOnce({
+      payment_intent: "pi_123",
+      metadata: { invoiceId: "invoice_of_another_clinic" },
+    });
+    await expect(
+      refund("stripe:connect:acct_9:checkout:cs_456")
+    ).rejects.toThrow("belongs to another invoice");
+
+    // Not read as a cash payment either: that would record a refund nobody got.
+    for (const unreadable of [
+      "stripe:connect: acct_9:checkout:cs_456",
+      "stripe:checkout:cs_456 ",
+      "stripe:checkout:../refunds",
+    ]) {
+      await expect(refund(unreadable)).rejects.toThrow("Unreadable");
+    }
+    expect(checkoutRetrieve).toHaveBeenCalledTimes(1);
+    expect(refundCreate).not.toHaveBeenCalled();
   });
 
   it("captures only the live invoice balance from a manual authorization", async () => {

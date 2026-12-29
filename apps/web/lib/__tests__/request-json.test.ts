@@ -64,7 +64,23 @@ describe("capped JSON request reader", () => {
         }),
         5
       )
-    ).resolves.toEqual({ ok: false });
+    ).resolves.toEqual({ ok: false, reason: "too_large" });
+  });
+
+  it("calls JSON that never arrived whole invalid", async () => {
+    const request = new Request("https://openvpm.test/api/example", {
+      method: "POST",
+      body: new ReadableStream({
+        pull(controller) {
+          controller.error(new Error("aborted"));
+        },
+      }),
+      duplex: "half",
+    } as RequestInit);
+    await expect(readJsonRequestBody(request)).resolves.toEqual({
+      ok: false,
+      reason: "invalid_json",
+    });
   });
 
   it("parses valid JSON and reports invalid JSON", async () => {

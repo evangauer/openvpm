@@ -1,4 +1,6 @@
+import { fetchRequestHandler } from "@trpc/server/adapters/fetch";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { z } from "zod";
 
 const mocks = vi.hoisted(() => ({
   getServerSession: vi.fn(),
@@ -16,6 +18,7 @@ const mocks = vi.hoisted(() => ({
   ),
   db: {
     select: vi.fn(),
+    execute: vi.fn(async () => []),
   },
   recordAuditLog: vi.fn(async () => undefined),
   noteAuthenticatedActivity: vi.fn(),
@@ -55,8 +58,13 @@ vi.mock("@/lib/telemetry/send", () => ({
   scheduleTelemetryCheck: mocks.scheduleTelemetryCheck,
 }));
 
-const { createRouter, createTRPCContext, protectedProcedure, requireRole } =
-  await import("../trpc");
+const {
+  createRouter,
+  createTRPCContext,
+  protectedProcedure,
+  publicProcedure,
+  requireRole,
+} = await import("../trpc");
 const { practices, users } = await import("@openpims/db");
 
 const PRACTICE_ID = "00000000-0000-0000-0000-0000000000aa";
@@ -356,5 +364,70 @@ describe("protected procedures enforce the current role and session", () => {
     ]);
 
     await expect(caller.adminOnly()).resolves.toBe("admin-ok");
+  });
+});
+
+describe("a call that is still arriving", () => {
+  const router = createRouter({
+    signedIn: protectedProcedure.input(z.string()).mutation(({ input }) => input),
+    anyone: publicProcedure.input(z.string()).mutation(({ input }) => input),
+    noInput: publicProcedure.mutation(() => "done"),
+  });
+
+  function answer(path: string, body: BodyInit | null) {
+    mocks.getServerSession.mockResolvedValueOnce(session());
+    mockActiveUserLookup([activeRow()]);
+    return fetchRequestHandler({
+      endpoint: "/api/trpc",
+      router,
+      req: new Request(`https://app.example.test/api/trpc/${path}`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body,
+        duplex: "half",
+      } as RequestInit),
+      createContext: createTRPCContext,
+    });
+  }
+
+  it.each(["signedIn", "anyone"])(
+    "holds no database connection (%s)",
+    async (path) => {
+      let sendRest!: () => void;
+      const rest = new Promise<void>((resolve) => {
+        sendRest = resolve;
+      });
+      // Waits to be asked for, so `reading` means the server wants the call.
+      let reading = false;
+      const answering = answer(
+        path,
+        new ReadableStream(
+          {
+            async pull(controller) {
+              reading = true;
+              await rest;
+              controller.enqueue(new TextEncoder().encode('{"json":"hello"}'));
+              controller.close();
+            },
+          },
+          { highWaterMark: 0 },
+        ),
+      );
+      await vi.waitFor(() => expect(reading).toBe(true));
+      // Only the check who is asking has used the database so far.
+      expect(mocks.withTenant).toHaveBeenCalledTimes(1);
+      expect(mocks.withSystem).not.toHaveBeenCalled();
+
+      sendRest();
+      const response = await answering;
+      expect(response.status).toBe(200);
+      expect(await response.text()).toContain("hello");
+    },
+  );
+
+  it("is refused when its input can't be read, but only where input is needed", async () => {
+    expect((await answer("anyone", '{"json":')).status).toBe(400);
+    expect((await answer("signedIn", '{"json":')).status).toBe(400);
+    expect((await answer("noInput", null)).status).toBe(200);
   });
 });

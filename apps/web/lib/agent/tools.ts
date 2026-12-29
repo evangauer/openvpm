@@ -451,6 +451,9 @@ const listLocations: AgentTool = {
   },
 };
 
+/** A long period would otherwise send every appointment in it to the model. */
+const LISTED_APPOINTMENTS_MAX = 200;
+
 const listAppointments: AgentTool = {
   name: "list_appointments",
   description: "List appointments within a date range (inclusive). Dates are ISO-8601.",
@@ -517,8 +520,9 @@ const listAppointments: AgentTool = {
           lte(appointments.startTime, new Date(endDate))
         )
       )
-      .orderBy(appointments.startTime);
-    return rows.map((r) => ({
+      .orderBy(appointments.startTime)
+      .limit(LISTED_APPOINTMENTS_MAX + 1);
+    const listed = rows.slice(0, LISTED_APPOINTMENTS_MAX).map((r) => ({
       id: r.id,
       startTime: r.startTime,
       endTime: r.endTime,
@@ -528,6 +532,11 @@ const listAppointments: AgentTool = {
       patient: r.patientName,
       client: clientName(r.clientFirst, r.clientLast),
     }));
+    if (rows.length <= LISTED_APPOINTMENTS_MAX) return listed;
+    return {
+      appointments: listed,
+      incomplete: `Only the first ${LISTED_APPOINTMENTS_MAX} appointments are listed and there are more. Say so, and look up a shorter period for the rest.`,
+    };
   },
 };
 

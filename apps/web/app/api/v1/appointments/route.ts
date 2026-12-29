@@ -23,6 +23,7 @@ import {
   users,
 } from "@openpims/db";
 import { authenticateApiKey } from "@/lib/api-auth";
+import { recordApiKeyAudit } from "@/lib/audit";
 import { withTenant } from "@/lib/tenant-db";
 import { dispatchWebhookEvent } from "@/lib/webhook-dispatcher";
 import { appointmentCreatedWebhookPayload } from "@/lib/appointment-webhooks";
@@ -427,6 +428,17 @@ export async function POST(req: Request) {
           practiceId: auth.ctx.practiceId,
         })
         .returning();
+      await recordApiKeyAudit(tx, auth.ctx, req, {
+        entityType: "appointment",
+        action: "created",
+        entityId: row!.id,
+        changes: {
+          clientId: row!.clientId,
+          patientId: row!.patientId,
+          startTime: row!.startTime,
+          endTime: row!.endTime,
+        },
+      });
       return { ok: true as const, row: row! };
     });
     if (!result.ok) return result.response;

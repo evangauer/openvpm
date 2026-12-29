@@ -51,13 +51,68 @@ describe("SOAP content helpers", () => {
     "reads only the text of %s, also in the editor",
     (saved, says) => {
       expect(soapSectionText(saved)).toBe(says);
-      expect(soapSectionText(soapSectionHtml(saved))).toBe(says);
+      // The editor also says where a named link goes.
+      const inEditor = soapSectionText(soapSectionHtml(saved));
+      expect(inEditor.replace(" (https://example.com/?a=1&b=>2)", "")).toBe(says);
     },
   );
 
+  it("keeps the address of a named link, as the editor has no links", () => {
+    const inEditor = (href: string, name: string) =>
+      soapSectionText(
+        soapSectionHtml(`<p>See <a target="_blank" href="${href}">${name}</a></p>`),
+      );
+    expect(inEditor("https://example.com/care?a=1&amp;b=&lt;2>", "<b>Handout</b>")).toBe(
+      "See Handout (https://example.com/care?a=1&b=<2>)",
+    );
+    expect(inEditor("mailto:lab@example.com?subject=T4", "The lab")).toBe(
+      "See The lab (lab@example.com)",
+    );
+    for (const [href, name] of [
+      // The name already says it.
+      ["http://example.com/", "Example.com"],
+      ["https://example.com/care", "https://example.com/care"],
+      ["mailto:lab@example.com?subject=T4", "lab@example.com"],
+      ["tel:+15555550123", "(555) 555-0123"],
+      // These lead nowhere outside the page they came from.
+      ["/a.pdf", "Labs"],
+      ["#top", "Top"],
+      ["javascript:alert(1)", "Labs"],
+    ] as const) {
+      expect(inEditor(href, name)).toBe(`See ${name}`);
+    }
+    for (const address of [
+      "file:///C:/Labs/T4.pdf",
+      "//example.com/t4",
+      "ftp://example.com/t4",
+    ]) {
+      expect(inEditor(address, "T4")).toBe(`See T4 (${address})`);
+    }
+    expect(inEditor("tel:+15555550123", "the lab")).toBe("See the lab (+15555550123)");
+    expect(inEditor("sms:5555550123?body=T4", "the lab")).toBe("See the lab (5555550123)");
+    expect(inEditor("https://example.com/care", "example.<b>com</b>/care")).toBe(
+      "See example. com /care",
+    );
+  });
+
+  it("finds a link's own address, also when the link was never closed", () => {
+    expect(
+      soapSectionHtml('<a title="or href=/b" href="https://example.com/a">Labs</a>'),
+    ).toBe(
+      '<a title="or href=/b" href="https://example.com/a">Labs (https://example.com/a)</a>',
+    );
+    expect(
+      soapSectionHtml(
+        '<a name="x">Plan</a> <a href="https://example.com/1">One<a href="https://example.com/2">Two</a> <a href="https://example.com/3">Cut',
+      ),
+    ).toBe(
+      '<a name="x">Plan</a> <a href="https://example.com/1">One (https://example.com/1) <a href="https://example.com/2">Two (https://example.com/2)</a> <a href="https://example.com/3">Cut (https://example.com/3)',
+    );
+  });
+
   it("gives the editor only tags that keep words in their place", () => {
     const formatted =
-      '<h2>Plan</h2><ol start="3"><li>Rest</li></ol><a href="https://example.com/?a=>1">Handout</a><P STYLE=\'margin: 0\'>BAR<BR /></P>';
+      '<h2>Plan</h2><ol start="3"><li>Rest</li></ol><a href="https://example.com/?a=>1">example.com/?a=&gt;1</a><P STYLE=\'margin: 0\'>BAR<BR /></P>';
     expect(soapSectionHtml(formatted)).toBe(formatted);
     expect(
       soapSectionHtml(

@@ -23,7 +23,8 @@ import {
   UPLOAD_REQUEST_MAX_BYTES,
   uploadRequestContentLengthTooLarge,
 } from "@/lib/upload-limits";
-import { readRequestBytesWithLimit } from "@/lib/request-body";
+import { parseFormBody, readRequestBytesWithLimit } from "@/lib/request-body";
+import { withStoringSlot, withUploadSlot } from "@/lib/upload-slots";
 import { billingEnforced, hasHostedFullAccess } from "@/lib/billing/plans";
 import { PATIENT_PHOTO_CATEGORY } from "@/lib/records/file-kinds";
 import { checksumSha256Hex } from "@/lib/file-replication";
@@ -67,6 +68,21 @@ function notFound(): NextResponse {
   return NextResponse.json({ error: "Not found" }, { status: 404 });
 }
 
+function tooLarge(): NextResponse {
+  return NextResponse.json(
+    { error: "Upload exceeds maximum request size" },
+    { status: 413 },
+  );
+}
+
+// 408, not 400: the phone offers to send the same photo again.
+function cutShort(): NextResponse {
+  return NextResponse.json(
+    { error: "That upload didn't arrive whole. Try again." },
+    { status: 408 },
+  );
+}
+
 function privateNoStore(response: NextResponse): NextResponse {
   response.headers.set("Cache-Control", "private, no-store, max-age=0");
   return response;
@@ -107,6 +123,34 @@ async function lookupCaptureSession(database: Database, token: string) {
   return row ?? null;
 }
 
+/**
+ * The link's session while it may still upload. Unknown, expired, orphaned,
+ * deleted-practice, recovery-held and read-only sessions are all null, so
+ * every one of them gets the same generic miss.
+ */
+async function openCaptureSession(systemTx: Database, token: string) {
+  const session = await lookupCaptureSession(systemTx, token);
+  if (!session || !session.createdBy) return null;
+  if (
+    !(await lockPracticeForExternalSideEffects(systemTx, session.practiceId))
+  ) {
+    return null;
+  }
+  // Hosted read-only practices cannot take on new uploads (mirrors
+  // /api/upload); keep the response generic so it is not a billing oracle.
+  if (
+    billingEnforced() &&
+    !hasHostedFullAccess(
+      session.tier,
+      session.billingStatus,
+      session.trialEndsAt,
+    )
+  ) {
+    return null;
+  }
+  return session;
+}
+
 async function handlePost(
   request: NextRequest,
   { params }: { params: Promise<{ token: string }> },
@@ -116,99 +160,85 @@ async function handlePost(
     return notFound();
   }
 
+  // Checked before any request-body or provider work.
+  if (
+    !(await withSystem(db, (systemTx) => openCaptureSession(systemTx, token)))
+  ) {
+    return notFound();
+  }
+
+  const ipResult = await rateLimit({
+    key: `capture-upload:ip:${clientIpFromRequest(request)}`,
+    limit: IP_LIMIT,
+    windowMs: IP_WINDOW_MS,
+  });
+  if (!ipResult.success) {
+    return NextResponse.json(
+      { error: "Too many requests" },
+      { status: 429, headers: rateLimitResponseHeaders(IP_LIMIT, ipResult) },
+    );
+  }
+
+  const tokenResult = await rateLimit({
+    key: captureRateLimitKey("capture-upload", token),
+    limit: TOKEN_LIMIT,
+    windowMs: TOKEN_WINDOW_MS,
+  });
+  if (!tokenResult.success) {
+    return NextResponse.json(
+      { error: "Too many requests" },
+      {
+        status: 429,
+        headers: rateLimitResponseHeaders(TOKEN_LIMIT, tokenResult),
+      },
+    );
+  }
+
+  if (uploadRequestContentLengthTooLarge(request.headers)) {
+    return NextResponse.json(
+      { error: "Upload exceeds maximum request size" },
+      { status: 413 },
+    );
+  }
+
+  const idempotencyKey = request.headers.get("idempotency-key")?.trim() ?? "";
+  if (!IDEMPOTENCY_KEY_PATTERN.test(idempotencyKey)) {
+    return NextResponse.json(
+      { error: "A canonical UUID Idempotency-Key header is required" },
+      { status: 400 },
+    );
+  }
+
+  const sender = `capture:${token}`;
+  return withUploadSlot(sender, async () => {
+    // With no transaction open: a phone on slow Wi-Fi can take a minute to
+    // send a photo, and a few of those would hold every database connection.
+    const body = await readRequestBytesWithLimit(
+      request,
+      UPLOAD_REQUEST_MAX_BYTES,
+    );
+    if (!body.ok) {
+      return body.reason === "too_large" ? tooLarge() : cutShort();
+    }
+    return withStoringSlot(sender, () =>
+      storePhoto(request, body.bytes, token, idempotencyKey),
+    );
+  });
+}
+
+async function storePhoto(
+  request: NextRequest,
+  bytes: Uint8Array<ArrayBuffer>,
+  token: string,
+  idempotencyKey: string,
+): Promise<NextResponse> {
+  const formData = await parseFormBody(request, bytes);
+  if (!formData) return cutShort();
+
   return withSystem(db, async (systemTx) => {
-    const session = await lookupCaptureSession(systemTx, token);
-    // Unknown, expired, orphaned, deleted-practice, and recovery-held sessions
-    // all get the same generic miss before request-body or provider work.
-    if (!session || !session.createdBy) {
-      return notFound();
-    }
-    if (
-      !(await lockPracticeForExternalSideEffects(systemTx, session.practiceId))
-    ) {
-      return notFound();
-    }
-
-    // Hosted read-only practices cannot take on new uploads (mirrors
-    // /api/upload); keep the response generic so it is not a billing oracle.
-    if (
-      billingEnforced() &&
-      !hasHostedFullAccess(
-        session.tier,
-        session.billingStatus,
-        session.trialEndsAt,
-      )
-    ) {
-      return notFound();
-    }
-
-    const ipResult = await rateLimit({
-      key: `capture-upload:ip:${clientIpFromRequest(request)}`,
-      limit: IP_LIMIT,
-      windowMs: IP_WINDOW_MS,
-    });
-    if (!ipResult.success) {
-      return NextResponse.json(
-        { error: "Too many requests" },
-        { status: 429, headers: rateLimitResponseHeaders(IP_LIMIT, ipResult) },
-      );
-    }
-
-    const tokenResult = await rateLimit({
-      key: captureRateLimitKey("capture-upload", token),
-      limit: TOKEN_LIMIT,
-      windowMs: TOKEN_WINDOW_MS,
-    });
-    if (!tokenResult.success) {
-      return NextResponse.json(
-        { error: "Too many requests" },
-        {
-          status: 429,
-          headers: rateLimitResponseHeaders(TOKEN_LIMIT, tokenResult),
-        },
-      );
-    }
-
-    if (uploadRequestContentLengthTooLarge(request.headers)) {
-      return NextResponse.json(
-        { error: "Upload exceeds maximum request size" },
-        { status: 413 },
-      );
-    }
-
-    const idempotencyKey = request.headers.get("idempotency-key")?.trim() ?? "";
-    if (!IDEMPOTENCY_KEY_PATTERN.test(idempotencyKey)) {
-      return NextResponse.json(
-        { error: "A canonical UUID Idempotency-Key header is required" },
-        { status: 400 },
-      );
-    }
-
-    // ---------- Parse multipart form data ----------
-    let formData: FormData;
-    try {
-      const body = await readRequestBytesWithLimit(
-        request,
-        UPLOAD_REQUEST_MAX_BYTES,
-      );
-      if (!body.ok) {
-        return NextResponse.json(
-          { error: "Upload exceeds maximum request size" },
-          { status: 413 },
-        );
-      }
-
-      const boundedBody = new ArrayBuffer(body.bytes.byteLength);
-      new Uint8Array(boundedBody).set(body.bytes);
-      const boundedRequest = new Request(request.url, {
-        method: request.method,
-        headers: request.headers,
-        body: boundedBody,
-      });
-      formData = await boundedRequest.formData();
-    } catch {
-      return NextResponse.json({ error: "Invalid form data" }, { status: 400 });
-    }
+    // The link or the clinic's access may have ended while the photo arrived.
+    const session = await openCaptureSession(systemTx, token);
+    if (!session) return notFound();
 
     const file = formData.get("file");
     if (!file || !(file instanceof File)) {

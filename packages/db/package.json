@@ -7,6 +7,7 @@
     ".": "./schema/index.ts",
     "./client": "./client.ts",
     "./connection-policy": "./connection-policy.ts",
+    "./query-errors": "./query-errors.ts",
     "./schema-drift": "./schema-drift.ts",
     "./rls-preflight": "./rls-preflight.ts",
     "./migration-conformance": "./migration-conformance.ts"
