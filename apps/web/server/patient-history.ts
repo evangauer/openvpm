@@ -22,6 +22,13 @@ import {
   type PatientHistoryRecordType,
   type PatientHistoryStateFilter,
 } from "@/lib/records/patient-history";
+import {
+  HTML_CODE_PATTERN,
+  HTML_TAG_PATTERN,
+  REMOVED_CODE,
+  TIDY_NOTE_PATTERN,
+  TIDY_TAG_PATTERN,
+} from "@/lib/records/soap-content";
 
 export type PatientHistoryCursor = {
   occurredAt: string;
@@ -61,41 +68,45 @@ export type PatientHistoryRawRow = {
 const noRecordId = sql`null::uuid`;
 const noText = sql`null::text`;
 
+/** The steps of soapSectionText after the tags; "&amp;" comes last, as "&amp;lt;" is text. */
+const VISIBLE_TEXT_STEPS: ReadonlyArray<readonly [pattern: string, shownAs: string]> = [
+  ["&nbsp;|&#160;|\u00a0", " "],
+  ["&quot;|&#34;", '"'],
+  ["&apos;|&#39;", "'"],
+  ["&lt;|&#60;", "<"],
+  ["&gt;|&#62;", ">"],
+  ["&amp;|&#38;", "&"],
+  ["\\s+", " "],
+];
+
+/** Fixed patterns only: written into the query, so its text stays the same. */
+function sqlLiteral(text: string): SQL {
+  return sql.raw(`'${text.replaceAll("'", "''")}'`);
+}
+
 /**
- * SOAP sections and addenda are stored as sanitized rich text. Search and
+ * SOAP sections and addenda are stored as typed or as rich text. Search and
  * excerpts must operate on what a clinician sees, never HTML tag names or a
  * prefix that can omit a late literal match.
  */
-function visibleClinicalText(value: SQL): SQL {
-  return sql`btrim(regexp_replace(
-    regexp_replace(
-      regexp_replace(
-        regexp_replace(
-          regexp_replace(
-            regexp_replace(
-              regexp_replace(
-                coalesce(${value}::text, ''),
-                '<[^>]*>', ' ', 'g'
-              ),
-              '&nbsp;|&#160;', ' ', 'gi'
-            ),
-            '&amp;', '&', 'gi'
-          ),
-          '&quot;', '"', 'gi'
-        ),
-        '&apos;|&#39;', '''', 'gi'
-      ),
-      '&lt;', '<', 'gi'
-    ),
-    '[[:space:]]+', ' ', 'g'
-  ))`;
+export function visibleClinicalText(value: SQL): SQL {
+  const note = sql`regexp_replace(coalesce(${value}::text, ''), ${sqlLiteral(HTML_CODE_PATTERN)}, ${sqlLiteral(REMOVED_CODE)}, 'gi')`;
+  const untagged = sql`regexp_replace(
+    ${note},
+    case when ${note} ~* ${sqlLiteral(TIDY_NOTE_PATTERN)} then ${sqlLiteral(TIDY_TAG_PATTERN)} else ${sqlLiteral(HTML_TAG_PATTERN)} end,
+    ' ', 'gi'
+  )`;
+  const visible = VISIBLE_TEXT_STEPS.reduce(
+    (text, [pattern, shownAs]) =>
+      sql`regexp_replace(${text}, ${sqlLiteral(pattern)}, ${sqlLiteral(shownAs)}, 'gi')`,
+    untagged,
+  );
+  return sql`btrim(${visible})`;
 }
 
-function labeledClinicalText(label: string, value: SQL): SQL {
-  const visible = visibleClinicalText(value);
-  return sql`case
-    when nullif(${visible}, '') is not null then concat(${label}::text, ': ', ${visible})
-  end`;
+/** Null when there is nothing to show. */
+function labeledText(label: string, shown: SQL): SQL {
+  return sql`nullif(concat(${label}::text, ': ', ${shown}), ${`${label}: `}::text)`;
 }
 
 /**
@@ -162,11 +173,11 @@ export function buildPatientHistoryQuery(args: {
         soap.finalizer_name::text as finalizer_name,
         concat_ws(
           E'\n',
-          ${labeledClinicalText("Subjective", sql`soap.subjective`)},
-          ${labeledClinicalText("Objective", sql`soap.objective`)},
-          ${labeledClinicalText("Assessment", sql`soap.assessment`)},
-          ${labeledClinicalText("Plan", sql`soap.plan`)},
-          ${labeledClinicalText("Addendum", sql`addenda.content`)},
+          ${labeledText("Subjective", visibleClinicalText(sql`soap.subjective`))},
+          ${labeledText("Objective", visibleClinicalText(sql`soap.objective`))},
+          ${labeledText("Assessment", visibleClinicalText(sql`soap.assessment`))},
+          ${labeledText("Plan", visibleClinicalText(sql`soap.plan`))},
+          ${labeledText("Addendum", sql`addenda.content`)},
           case when nullif(correction.reason, '') is not null
             then concat('Correction: ', correction.reason)
           end
@@ -185,7 +196,7 @@ export function buildPatientHistoryQuery(args: {
       left join lateral (
         select string_agg(
           ${visibleClinicalText(sql`addendum.content`)},
-          E'\n' order by addendum.created_at, addendum.id
+          ' ' order by addendum.created_at, addendum.id
         ) as content
         from ${soapNoteAddenda} addendum
         where addendum.practice_id = soap.practice_id

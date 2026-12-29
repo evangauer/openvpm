@@ -484,12 +484,18 @@ integration("Visit forms", () => {
       const abandoned = (await (await post({ name: "left.png", type: "image/png", bytes: PNG })).json()) as { id: string };
       const uploadsLib = await import("@/lib/forms/uploads");
       const { withSystem } = await import("@/lib/tenant-db");
-      expect(await withSystem(fixture.db, (tx) => uploadsLib.purgeAbandonedFormUploads(tx))).toBe(0);
+      expect(await withSystem(fixture.db, (tx) => uploadsLib.purgeAbandonedFormUploads(tx))).toEqual({
+        deleted: 0,
+        more: false,
+      });
       await db
         .update(schema.formUploads)
         .set({ createdAt: new Date(Date.now() - 3 * 86_400_000) })
         .where(eq(schema.formUploads.id, abandoned.id));
-      expect(await withSystem(fixture.db, (tx) => uploadsLib.purgeAbandonedFormUploads(tx))).toBe(1);
+      expect(await withSystem(fixture.db, (tx) => uploadsLib.purgeAbandonedFormUploads(tx))).toEqual({
+        deleted: 1,
+        more: false,
+      });
       expect(await db.select().from(schema.formUploads).where(eq(schema.formUploads.id, abandoned.id))).toEqual([]);
       expect(await uploadsLib.readFormUpload(`${practice!.id}/form-uploads/${abandoned.id}`)).toBeNull();
       // Filed uploads are kept.

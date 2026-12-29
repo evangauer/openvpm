@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { APICallError } from "ai";
 import { describe, expect, it, vi } from "vitest";
 import { and, eq, sql } from "drizzle-orm";
 import { NextRequest } from "next/server";
@@ -105,6 +106,15 @@ integration("Scribe in a visit", () => {
           species: "canine",
         })
         .returning();
+      const [otherPatient] = await db
+        .insert(schema.patients)
+        .values({
+          practiceId: practice!.id,
+          clientId: client!.id,
+          name: "Synthetic sibling",
+          species: "feline",
+        })
+        .returning();
       await db.insert(schema.patientAllergies).values({
         patientId: patient!.id,
         allergen: "Penicillin",
@@ -164,6 +174,24 @@ integration("Scribe in a visit", () => {
             ),
           )
           .orderBy(schema.scribeTranscriptSegments.createdAt);
+      /** A phone that loses its connection halfway through a part. */
+      const phoneCutShort = (token: string) =>
+        phoneRoute.POST(
+          new NextRequest(`http://localhost/api/scribe-capture/${token}`, {
+            method: "POST",
+            headers: {
+              "content-type": "application/json",
+              "x-scribe-device": DEVICE_A,
+            },
+            body: new ReadableStream({
+              pull(controller) {
+                controller.error(new Error("aborted"));
+              },
+            }),
+            duplex: "half",
+          } as ConstructorParameters<typeof NextRequest>[1]),
+          { params: Promise.resolve({ token }) },
+        );
       const phonePost = (
         token: string,
         body: unknown,
@@ -188,6 +216,7 @@ integration("Scribe in a visit", () => {
       const recordingKey = randomUUID();
       const first = {
         appointmentId: visit!.id,
+        patientId: patient!.id,
         clientKey: randomUUID(),
         recordingKey,
         audio: AUDIO,
@@ -195,6 +224,14 @@ integration("Scribe in a visit", () => {
       expect(await caller().scribe.transcribeVisitSegment(first)).toEqual({
         text: "Owner says Bella has not eaten for three days.",
       });
+      // A chart opened before an update names only the visit.
+      const { patientId: _patientId, ...withoutPatient } = first;
+      expect(await caller().scribe.transcribeVisitSegment(withoutPatient)).toEqual({
+        text: "Owner says Bella has not eaten for three days.",
+      });
+      expect(
+        (await caller().scribe.visitTranscript({ appointmentId: visit!.id })).segments,
+      ).toHaveLength(1);
       // A retried upload is stored once and does not call the provider again.
       expect(await caller().scribe.transcribeVisitSegment(first)).toEqual({
         text: "Owner says Bella has not eaten for three days.",
@@ -212,6 +249,7 @@ integration("Scribe in a visit", () => {
 
       const transcript = await caller().scribe.visitTranscript({
         appointmentId: visit!.id,
+        patientId: patient!.id,
       });
       expect(transcript.state).toBe("open");
       expect(transcript.segments.map((s) => s.text)).toEqual([
@@ -265,9 +303,37 @@ integration("Scribe in a visit", () => {
         { action: "recorded", entityId: visit!.id, changes: { fromPhone: 0 } },
       ]);
 
+      // --- Another patient's chart cannot reach this visit ----------------
+      const wrongChart = { appointmentId: visit!.id, patientId: otherPatient!.id };
+      await expect(
+        caller().scribe.visitTranscript(wrongChart),
+      ).rejects.toMatchObject({ code: "NOT_FOUND" });
+      await expect(
+        caller().scribe.transcribeVisitSegment({
+          ...first,
+          patientId: otherPatient!.id,
+          clientKey: randomUUID(),
+        }),
+      ).rejects.toMatchObject({ code: "NOT_FOUND" });
+      await expect(
+        caller().scribe.draftVisitNote(wrongChart),
+      ).rejects.toMatchObject({ code: "NOT_FOUND" });
+      await expect(
+        caller().scribe.startPhoneRecording(wrongChart),
+      ).rejects.toMatchObject({ code: "NOT_FOUND" });
+      await expect(
+        caller().scribe.clearVisitTranscript(wrongChart),
+      ).rejects.toMatchObject({ code: "NOT_FOUND" });
+      // Nothing was stored, sent or cleared for the wrong chart.
+      expect((await segmentsFor(visit!.id)).map((s) => s.text)).toEqual([
+        "Owner says Bella has not eaten for three days.",
+        "Temperature is 39.1. Starting maropitant.",
+      ]);
+      expect(mocks.transcribeScribeSegment).toHaveBeenCalledTimes(2);
+
       // --- Other people, other clinics, other devices ---------------------
       await expect(
-        caller(outsider!).scribe.visitTranscript({ appointmentId: visit!.id }),
+        caller(outsider!).scribe.visitTranscript({ appointmentId: visit!.id, patientId: patient!.id }),
       ).rejects.toThrow(/not found/i);
       await expect(
         caller(outsider!).scribe.transcribeVisitSegment({
@@ -276,7 +342,7 @@ integration("Scribe in a visit", () => {
         }),
       ).rejects.toThrow();
       await expect(
-        caller(frontDesk!).scribe.visitTranscript({ appointmentId: visit!.id }),
+        caller(frontDesk!).scribe.visitTranscript({ appointmentId: visit!.id, patientId: patient!.id }),
       ).rejects.toThrow();
       // A second device cannot start recording a visit that is being recorded.
       await expect(
@@ -302,17 +368,50 @@ integration("Scribe in a visit", () => {
         assessment: "",
         plan: "Maropitant.",
       });
-      await caller().scribe.draftVisitNote({ appointmentId: visit!.id });
+      await caller().scribe.draftVisitNote({ appointmentId: visit!.id, patientId: patient!.id });
       const draftInput = mocks.draftScribeNote.mock.calls[0]![0];
       expect(draftInput.transcript).toContain("Starting maropitant");
       expect(draftInput.chart.patient.name).toBe("Bella");
+      // A chart opened before an update can still write its note.
+      mocks.draftScribeNote.mockResolvedValueOnce({
+        subjective: "Not eating for three days.",
+        objective: "",
+        assessment: "",
+        plan: "",
+      });
+      expect(
+        await caller().scribe.draftVisitNote({ appointmentId: visit!.id }),
+      ).toMatchObject({ subjective: "Not eating for three days." });
       expect(draftInput.chart.allergies).toEqual([
         { allergen: "Penicillin", severity: "severe" },
       ]);
+      // One the provider refused isn't counted with the day's two drafts.
+      mocks.draftScribeNote.mockRejectedValueOnce(
+        new APICallError({
+          message: "Overloaded",
+          url: "https://ai.example.com",
+          requestBodyValues: {},
+          statusCode: 529,
+        }),
+      );
+      await expect(
+        caller().scribe.draftVisitNote({ appointmentId: visit!.id }),
+      ).rejects.toMatchObject({ message: "Could not draft the note. Try again." });
+      const [drafts] = await db
+        .select({ count: schema.rateLimitBuckets.count })
+        .from(schema.rateLimitBuckets)
+        .where(
+          eq(
+            schema.rateLimitBuckets.key,
+            `scribe-included-draft:${practice!.id}:${visit!.id}`,
+          ),
+        );
+      expect(drafts).toEqual({ count: 2 });
 
       // --- The phone link ----------------------------------------------------
       const phone = await caller().scribe.startPhoneRecording({
         appointmentId: visit!.id,
+        patientId: patient!.id,
       });
       const token = phone.url.match(/\/scribe-capture\/([0-9a-f]{64})$/)?.[1];
       expect(token).toBeTruthy();
@@ -322,7 +421,7 @@ integration("Scribe in a visit", () => {
         .where(eq(schema.captureSessions.appointmentId, visit!.id));
       expect(links).toEqual([{ purpose: "scribe" }]);
       expect(
-        (await caller().scribe.visitTranscript({ appointmentId: visit!.id }))
+        (await caller().scribe.visitTranscript({ appointmentId: visit!.id, patientId: patient!.id }))
           .phoneRecording,
       ).toMatchObject({ connected: false });
 
@@ -349,7 +448,7 @@ integration("Scribe in a visit", () => {
       ).toBe(409);
       expect((await phonePost(token!, { action: "finish" }, DEVICE_B)).status).toBe(409);
       expect(
-        (await caller().scribe.visitTranscript({ appointmentId: visit!.id }))
+        (await caller().scribe.visitTranscript({ appointmentId: visit!.id, patientId: patient!.id }))
           .phoneRecording,
       ).toMatchObject({ connected: true });
 
@@ -373,6 +472,8 @@ integration("Scribe in a visit", () => {
           )
         ).status,
       ).toBe(413);
+      // A refusal ends the recording; after this the phone sends it again.
+      expect((await phoneCutShort(token!)).status).toBe(503);
       expect(mocks.transcribeScribeSegment).toHaveBeenCalledTimes(2);
 
       // While the chart was recording a moment ago, the phone has to wait.
@@ -422,6 +523,7 @@ integration("Scribe in a visit", () => {
       expect(await segmentsFor(visit!.id)).toEqual([]);
       const after = await caller().scribe.visitTranscript({
         appointmentId: visit!.id,
+        patientId: patient!.id,
       });
       expect(after).toMatchObject({ state: "finalized", phoneRecording: null });
       // The visit is still "in exam", but Scribe is done with it.
@@ -432,10 +534,10 @@ integration("Scribe in a visit", () => {
         }),
       ).rejects.toMatchObject({ code: "PRECONDITION_FAILED" });
       await expect(
-        caller().scribe.startPhoneRecording({ appointmentId: visit!.id }),
+        caller().scribe.startPhoneRecording({ appointmentId: visit!.id, patientId: patient!.id }),
       ).rejects.toMatchObject({ code: "PRECONDITION_FAILED" });
       await expect(
-        caller().scribe.draftVisitNote({ appointmentId: visit!.id }),
+        caller().scribe.draftVisitNote({ appointmentId: visit!.id, patientId: patient!.id }),
       ).rejects.toMatchObject({ code: "PRECONDITION_FAILED" });
       expect((await phonePost(token!, { action: "check" })).status).toBe(404);
 
@@ -467,7 +569,7 @@ integration("Scribe in a visit", () => {
       ]);
 
       // --- Turning Scribe off deletes what it held --------------------------
-      await caller().scribe.startPhoneRecording({ appointmentId: longVisit!.id });
+      await caller().scribe.startPhoneRecording({ appointmentId: longVisit!.id, patientId: patient!.id });
       expect(await caller(admin!).scribe.setEnabled({ enabled: false })).toEqual({
         enabled: false,
       });
@@ -484,17 +586,49 @@ integration("Scribe in a visit", () => {
         );
       expect(openLinks).toEqual([]);
       await expect(
-        caller().scribe.visitTranscript({ appointmentId: longVisit!.id }),
+        caller().scribe.visitTranscript({ appointmentId: longVisit!.id, patientId: patient!.id }),
       ).rejects.toMatchObject({ code: "FORBIDDEN" });
 
-      // Nothing said in any of this reached the audit trail.
+      // Signing the note is audited by id alone.
+      const signed = await db
+        .select({
+          entityType: schema.auditLog.entityType,
+          changes: schema.auditLog.changes,
+        })
+        .from(schema.auditLog)
+        .where(
+          and(
+            eq(schema.auditLog.practiceId, practice!.id),
+            eq(schema.auditLog.action, "createSoapNote"),
+          ),
+        );
+      expect(signed).toHaveLength(1);
+      expect(signed[0]).toMatchObject({
+        entityType: "records",
+        changes: { patientId: patient!.id, appointmentId: visit!.id },
+      });
+      expect(Object.keys(signed[0]!.changes as object).sort()).toEqual([
+        "appointmentId",
+        "noteId",
+        "patientId",
+      ]);
+
+      // Nothing said or written in any of this reached the audit trail.
       const trail = JSON.stringify(
         await db
           .select({ changes: schema.auditLog.changes })
           .from(schema.auditLog)
           .where(eq(schema.auditLog.practiceId, practice!.id)),
-      );
-      for (const spoken of ["Bella", "maropitant", "Bland", "eaten"]) {
+      ).toLowerCase();
+      for (const spoken of [
+        "bella",
+        "maropitant",
+        "bland",
+        "eaten",
+        "not eating",
+        "gastroenteritis",
+        "t 39.1",
+      ]) {
         expect(trail).not.toContain(spoken);
       }
     } finally {

@@ -547,6 +547,7 @@ describe("public booking", () => {
       subject: "New appointment request for Maple",
       status: "pending",
     });
+    expect(commValues!.content).toContain("(new client)");
     expect(mocks.dispatchWebhookEvent).toHaveBeenCalledWith(
       PRACTICE_ID,
       "appointment.created",
@@ -600,6 +601,10 @@ describe("public booking", () => {
       "Client-reported pre-visit history (unverified)",
     );
     expect(communication.content).toContain(String(appointment.notes));
+    // Anyone who knows a client's email can ask in their name.
+    expect(communication.content).toMatch(
+      /^Client: .+ \(matched by email, not signed in\)\n/,
+    );
     // Public intake is request context. It does not mutate the permanent
     // address or other demographics of an existing client.
     expect(updateSet).not.toHaveBeenCalled();
@@ -709,6 +714,28 @@ describe("public booking", () => {
     await expect(
       publicCaller(legacy.db).book(bookInput({ intake: { symptoms: "Old page" } })),
     ).rejects.toMatchObject({ code: "CONFLICT" });
+  });
+
+  it("keeps a sender from adding lines to what staff read", async () => {
+    const { db, select, insert } = createDb();
+    const input = bookInput() as {
+      contact: Record<string, unknown>;
+      pet: Record<string, unknown>;
+    };
+    const forged = "Pat\nClient: Someone Else (signed in)";
+    for (const overrides of [
+      { contact: { ...input.contact, firstName: forged } },
+      { contact: { ...input.contact, lastName: forged } },
+      { contact: { ...input.contact, phone: "555\r\n0100" } },
+      { pet: { ...input.pet, name: "Milo\u2028x" } },
+      { pet: { ...input.pet, name: "Milo\u0085x" } },
+    ]) {
+      await expect(
+        publicCaller(db).book(bookInput(overrides)),
+      ).rejects.toMatchObject({ code: "BAD_REQUEST" });
+    }
+    expect(select).not.toHaveBeenCalled();
+    expect(insert).not.toHaveBeenCalled();
   });
 
   it("rejects overlong intake before database work", async () => {

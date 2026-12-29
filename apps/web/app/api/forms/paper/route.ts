@@ -8,6 +8,7 @@ import { rateLimit } from "@/lib/rate-limit";
 import { activeStaff } from "@/lib/forms/staff-session";
 import { FormUploadRejected, stageFormUpload } from "@/lib/forms/uploads";
 import { readFormUploadRequest } from "@/lib/forms/upload-request";
+import { withStoringSlot } from "@/lib/upload-slots";
 
 export const dynamic = "force-dynamic";
 
@@ -32,7 +33,7 @@ export async function POST(req: NextRequest) {
   if (typeof formId !== "string" || !/^[0-9a-f-]{36}$/.test(formId))
     return NextResponse.json({ error: "Choose the form this paper copy is." }, { status: 400 });
 
-  return withTenant(db, staff.practiceId, async (tx) => {
+  const store = () => withTenant(db, staff.practiceId, async (tx) => {
     const [form] = await tx
       .select({ id: forms.id })
       .from(forms)
@@ -62,4 +63,5 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ error: "We couldn't save that scan. Try again in a moment." }, { status: 503 });
     }
   });
+  return withStoringSlot(`user:${staff.userId}`, store);
 }

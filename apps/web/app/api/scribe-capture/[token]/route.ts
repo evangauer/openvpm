@@ -162,7 +162,12 @@ export async function POST(
   }
 
   const raw = await readRequestBytesWithLimit(request, REQUEST_MAX_BYTES);
-  if (!raw.ok) return errorResponse("That recording is too large.", 413);
+  if (!raw.ok) {
+    // The phone sends a part again after a 503, and gives up after a 4xx.
+    return raw.reason === "too_large"
+      ? errorResponse("That recording is too large.", 413)
+      : errorResponse("Part of the recording didn't arrive whole.", 503);
+  }
   let body: z.infer<typeof bodySchema>;
   try {
     body = bodySchema.parse(JSON.parse(new TextDecoder().decode(raw.bytes)));

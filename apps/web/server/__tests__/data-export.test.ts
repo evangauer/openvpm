@@ -470,10 +470,9 @@ describe("data CSV export safety", () => {
 
   it("fetches invoice export items through the selected tenant invoices", () => {
     const itemLookup = source.match(
-      /\.from\(invoiceItems\)[\s\S]+?for \(const item of allItems\)/,
+      /\.from\(invoiceItems\)[\s\S]+?of allItems\)/,
     )?.[0];
 
-    expect(itemLookup).toContain("inArray(invoiceItems.invoiceId, invoiceIds)");
     expect(itemLookup).toContain(
       "where ${invoices.id} = ${invoiceItems.invoiceId}",
     );

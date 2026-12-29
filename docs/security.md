@@ -20,7 +20,7 @@ The hosted application connects as `openpims_app`, a role with only `SELECT`, `I
 
 A scheduled job (`apps/web/app/api/cron/backup`, daily at 03:00 UTC) exports each practice's full data set to a private S3-compatible object storage bucket, one restorable snapshot per practice per day. The export includes the complete medical record: persisted SOAP drafts, immutable finalized SOAP attribution, correction and addendum evidence, clinical notes, problem lists, lab results, prescriptions, vaccination records, vital signs, and the controlled substance log, alongside scheduling, client, inventory, and billing data (`apps/web/lib/backup/export.ts`). When the separately gated replica target is configured, the job also writes and read-back verifies each JSON snapshot in an independent failure domain.
 
-Restores are validated before anything is written: the backup file is checked against the expected sections and row shapes, and invalid or oversized files (over 50 MB) are rejected (`validatePracticeExportRestore`, `apps/web/lib/backup/policy.ts`). Backup failures page the operators through the ops alert webhook, and a dead-man heartbeat monitors that the job actually ran.
+Restores are validated before anything is written: the backup file is checked against the expected sections and row shapes, and invalid or oversized files (over 50 MB in the app, over 200 MB for the maintainer's recovery command) are rejected (`validatePracticeExportRestore`, `apps/web/lib/backup/policy.ts`). A restored row that refers to a record of another clinic stops the restore and undoes it. Backup failures page the operators through the ops alert webhook, and a dead-man heartbeat monitors that the job actually ran.
 
 Attachment objects carry SHA-256/size manifests. A leased background worker copies them asynchronously to content-addressed keys in independent object storage, reads every copy back before marking it available, records append-only transition evidence, and periodically re-verifies coverage. The application may fall back only to a checksum-verified replica; missing, corrupt, and provider-failure states remain distinct. Operational activation additionally requires separate-account IAM without runtime delete authority, versioning/immutable retention, full backfill, and a destructive recovery drill as documented in `docs/file-object-recovery-runbook.md`.
 
@@ -39,13 +39,13 @@ Every response gets a strict header set (`apps/web/lib/security-headers.js`, app
 
 ## Audit log
 
-Mutations are recorded to an `audit_log` table with the practice, user, IP address, action, entity, and a redacted copy of the change (`apps/web/lib/audit.ts`). Secret-like fields (passwords, tokens, keys) are stripped before storage. Audit writes are best-effort and never block or fail the underlying request.
+Mutations are recorded to an `audit_log` table with the practice, user, IP address, action, entity, and a redacted copy of the change (`apps/web/lib/audit.ts`). Secret-like fields (passwords, tokens, keys) are stripped before storage. Most audit writes are best-effort and never block or fail the underlying request. SOAP notes and chart notes are stricter: their entries hold record ids, never what was written, and a note is saved only together with its entry.
 
 ## Capability URLs
 
 Public links are capability URLs: possession of the unguessable token is the credential, and the token grants only one narrow capability.
 
-- Client portal links (`/portal/<token>`) use a unique per-client access token and expose only that client's own data.
+- Client portal sign-in links (`/portal/access/<token>`) work once, for 15 minutes. Opening one starts a session that shows only that client's own data. It ends after 30 minutes without use, after seven days, or at sign-out.
 - The practice calendar feed (`/api/calendar/<token>`) uses a unique practice-level token that can be rotated, which invalidates every previously shared URL.
 
 ## Authentication

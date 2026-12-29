@@ -7,7 +7,21 @@ const mocks = vi.hoisted(() => ({
     cutoff: new Date("2026-06-28T04:30:00Z"),
   })),
   cronAuthError: vi.fn(() => null),
+  purgeAbandonedFormUploads: vi.fn(async () => ({ deleted: 0, more: false })),
+  purgeStaleScribeTranscripts: vi.fn(async () => 0),
   reportCronHeartbeat: vi.fn(async () => undefined),
+}));
+
+vi.mock("@/lib/tenant-db", () => ({
+  withSystem: async (_db: unknown, run: (tx: unknown) => unknown) => run({}),
+}));
+
+vi.mock("@/lib/forms/uploads", () => ({
+  purgeAbandonedFormUploads: mocks.purgeAbandonedFormUploads,
+}));
+
+vi.mock("@/lib/scribe/visit-store", () => ({
+  purgeStaleScribeTranscripts: mocks.purgeStaleScribeTranscripts,
 }));
 
 vi.mock("@/lib/rate-limit", () => ({
@@ -70,8 +84,45 @@ describe("rate-limit cleanup cron", () => {
       detail: "3 expired rate-limit buckets deleted",
       metrics: {
         deleted: 3,
+        scribeTranscriptsDeleted: 0,
+        formUploadsDeleted: 0,
       },
     });
+  });
+
+  it("deletes abandoned form files until none are left", async () => {
+    mocks.purgeAbandonedFormUploads
+      .mockResolvedValueOnce({ deleted: 500, more: true })
+      .mockResolvedValueOnce({ deleted: 500, more: true })
+      .mockResolvedValueOnce({ deleted: 20, more: false });
+
+    await GET(new Request("https://openvpm.test/api/cron/rate-limit-cleanup"));
+
+    expect(mocks.reportCronHeartbeat).toHaveBeenCalledWith(
+      expect.objectContaining({
+        metrics: expect.objectContaining({ formUploadsDeleted: 1020 }),
+      }),
+    );
+  });
+
+  it("stops deleting form files when its time is up", async () => {
+    vi.useFakeTimers();
+    mocks.purgeAbandonedFormUploads.mockImplementation(async () => {
+      vi.advanceTimersByTime(20_000);
+      return { deleted: 500, more: true };
+    });
+    try {
+      await GET(
+        new Request("https://openvpm.test/api/cron/rate-limit-cleanup"),
+      );
+      expect(mocks.purgeAbandonedFormUploads).toHaveBeenCalledTimes(2);
+    } finally {
+      vi.useRealTimers();
+      mocks.purgeAbandonedFormUploads.mockResolvedValue({
+        deleted: 0,
+        more: false,
+      });
+    }
   });
 
   it("alerts and reports failed heartbeat when cleanup crashes", async () => {

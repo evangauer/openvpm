@@ -1,14 +1,18 @@
 import { and, eq } from "drizzle-orm";
+import { NextRequest } from "next/server";
 import { expect } from "vitest";
 import {
   appointmentTypes,
   bookingPages,
+  clients,
   communications,
   portalSessions,
   practices,
 } from "@openpims/db";
 import {
+  generatePortalAccessToken,
   generatePortalSessionToken,
+  hashPortalAccessToken,
   hashPortalSessionToken,
 } from "@/lib/portal/tokens";
 import type { TRPCContext } from "../../trpc";
@@ -69,6 +73,33 @@ export async function runPublicRecoveryRegression(
       status: "sent",
     })
     .returning({ id: communications.id });
+  const signInToken = generatePortalAccessToken();
+  await ownerDb
+    .update(clients)
+    .set({
+      accessToken: hashPortalAccessToken(signInToken),
+      portalAccessTokenExpiresAt: new Date(Date.now() + 10 * 60_000),
+      portalAccessTokenUsedAt: null,
+    })
+    .where(eq(clients.id, clinic.client.id));
+  const openSignInLink = async () => {
+    const { POST } = await import("@/app/api/portal/session/route");
+    const response = await POST(
+      new NextRequest("http://localhost:3000/api/portal/session", {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          origin: "http://localhost:3000",
+        },
+        body: JSON.stringify({ token: signInToken }),
+      }),
+    );
+    const sessions = await ownerDb
+      .select({ id: portalSessions.id })
+      .from(portalSessions)
+      .where(eq(portalSessions.clientId, clinic.client.id));
+    return { status: response.status, sessions: sessions.length };
+  };
   const portalState = async () => {
     const [state] = await ownerDb
       .select({
@@ -152,6 +183,7 @@ export async function runPublicRecoveryRegression(
   );
   await expect(portal.markMessagesRead({})).rejects.toMatchObject(paused);
   await expect(portal.getMessages({})).resolves.toHaveProperty("items");
+  expect(await openSignInLink()).toEqual({ status: 503, sessions: 1 });
   expect(await counts()).toEqual(before);
   expect(await portalState()).toMatchObject({
     lastSeenAt,
@@ -166,6 +198,9 @@ export async function runPublicRecoveryRegression(
       recoveryHoldReleasedAt: new Date(),
     })
     .where(eq(practices.id, practiceId));
+  // The link refused during the hold still works, and only once.
+  expect(await openSignInLink()).toEqual({ status: 200, sessions: 2 });
+  expect(await openSignInLink()).toEqual({ status: 404, sessions: 2 });
   await expect(portal.markMessagesRead({})).resolves.toMatchObject({
     updated: 1,
   });

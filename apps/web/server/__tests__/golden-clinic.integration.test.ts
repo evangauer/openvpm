@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from "vitest";
 import { webhooks } from "@openpims/db";
 import { disposableClinic } from "./helpers/disposable-clinic";
 import { runCollectionRegression } from "./helpers/collection-regression";
+import { runSoapAuditRegression } from "./helpers/soap-audit-regression";
 import { runPublicRecoveryRegression } from "./helpers/public-recovery-regression";
 import { runGoldenClinic } from "./helpers/golden-clinic";
 
@@ -18,6 +19,7 @@ integration("Golden clinic workflow on disposable PostgreSQL", () => {
     try {
       const clinic = await runGoldenClinic(fixture);
       await runCollectionRegression(clinic);
+      await runSoapAuditRegression(fixture, clinic);
 
       // Legacy destinations must stay manageable without a DNS or HTTP call.
       const { webhooksRouter } = await import("../routers/webhooks");

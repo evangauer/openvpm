@@ -588,7 +588,7 @@ async function hostedSmsRolloutCheck(): Promise<{
   };
 }
 
-export async function GET() {
+async function checkHealth() {
   const startedAt = Date.now();
   const checks: Record<
     string,
@@ -769,17 +769,33 @@ export async function GET() {
   // Advisory checks are excluded from the readiness gate (status code) but are
   // still returned so operators can see what's intentionally deferred.
   const ok = Object.values(checks).every((check) => check.advisory || check.ok);
-  return NextResponse.json(
-    {
-      ok,
-      service: "openvpm-web",
-      mode: billingEnforced() ? "hosted" : "self-host",
-      checks,
-      latencyMs: Date.now() - startedAt,
-    },
-    {
-      status: ok ? 200 : 503,
-      headers: { "Cache-Control": "no-store, max-age=0" },
-    },
-  );
+  return {
+    ok,
+    service: "openvpm-web",
+    mode: billingEnforced() ? "hosted" : "self-host",
+    checks,
+    latencyMs: Date.now() - startedAt,
+  };
+}
+
+const SHARE_CHECK_MS = 10_000;
+let latest: { startedAt: number; health: ReturnType<typeof checkHealth> } | null =
+  null;
+
+export async function GET() {
+  // Anyone can ask, and every check asks the database and storage. Whoever
+  // asks while one is under way gets its answer, unless that one is stuck.
+  if (!latest || Date.now() - latest.startedAt > SHARE_CHECK_MS) {
+    const check = { startedAt: Date.now(), health: checkHealth() };
+    latest = check;
+    const done = () => {
+      if (latest === check) latest = null;
+    };
+    check.health.then(done, done);
+  }
+  const health = await latest.health;
+  return NextResponse.json(health, {
+    status: health.ok ? 200 : 503,
+    headers: { "Cache-Control": "no-store, max-age=0" },
+  });
 }

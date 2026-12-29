@@ -164,6 +164,7 @@ describe("billing refunds", () => {
         [cardPayment], // payment lookup
         [paidInvoice], // invoice identity
         [], // no existing refund
+        [paidInvoice], // invoice once its row is locked
         [], // adjustments
       ],
     });
@@ -191,6 +192,7 @@ describe("billing refunds", () => {
     });
     expect(mocks.refundStripeCheckoutPayment).toHaveBeenCalledWith({
       externalId: "stripe:connect:acct_9:checkout:cs_456",
+      invoiceId: INVOICE_ID,
       amountCents: 10000,
       idempotencyKey: `refund:payment:${PAYMENT_ID}`,
     });
@@ -208,7 +210,7 @@ describe("billing refunds", () => {
 
   it("audits only a due date that the refund actually persisted", async () => {
     const { db, insertValues, updateSet } = createDb({
-      selectResults: [[cardPayment], [paidInvoice], [], []],
+      selectResults: [[cardPayment], [paidInvoice], [], [paidInvoice], []],
     });
 
     await callerWithDb(db).refundPayment({
@@ -305,7 +307,7 @@ describe("billing refunds", () => {
 
   it("surfaces a Stripe refund failure and records nothing", async () => {
     const { db } = createDb({
-      selectResults: [[cardPayment], [paidInvoice], [], []],
+      selectResults: [[cardPayment], [paidInvoice], [], [paidInvoice], []],
     });
     const errorSpy = vi
       .spyOn(console, "error")
@@ -322,7 +324,8 @@ describe("billing refunds", () => {
         })
       ).rejects.toMatchObject({
         code: "BAD_GATEWAY",
-        message: "Stripe could not process the refund. Nothing was recorded.",
+        // It may have gone through all the same, if only the answer got lost.
+        message: expect.stringContaining("Check the payment in Stripe"),
       });
       expect(mocks.dispatchWebhookEvent).not.toHaveBeenCalled();
     } finally {
@@ -337,7 +340,7 @@ describe("billing refunds", () => {
       externalId: null,
     };
     const { db, insertValues } = createDb({
-      selectResults: [[manualPayment], [paidInvoice], [], []],
+      selectResults: [[manualPayment], [paidInvoice], [], [paidInvoice], []],
     });
 
     await callerWithDb(db).refundPayment({
@@ -349,6 +352,7 @@ describe("billing refunds", () => {
     // payment, so no Stripe refund happens (mock resolves null).
     expect(mocks.refundStripeCheckoutPayment).toHaveBeenCalledWith({
       externalId: null,
+      invoiceId: INVOICE_ID,
       amountCents: 10000,
       idempotencyKey: `refund:payment:${PAYMENT_ID}`,
     });

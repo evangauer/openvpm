@@ -44,6 +44,8 @@ export function Providers({
       },
     });
   });
+  // Below the server's limit, so a busy screen splits instead of being refused.
+  const maxItems = 40;
   const [trpcClient] = useState(() =>
     trpc.createClient({
       links: [
@@ -58,10 +60,12 @@ export function Providers({
             url: "/api/trpc",
             transformer: superjson,
             methodOverride: "POST",
+            maxItems,
           }),
           false: httpBatchLink({
             url: "/api/trpc",
             transformer: superjson,
+            maxItems,
           }),
         }),
       ],

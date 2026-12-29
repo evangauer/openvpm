@@ -6,7 +6,8 @@ import { basename } from "node:path";
 import { pathToFileURL } from "node:url";
 
 const MAX_CATALOG_BYTES = 1_000_000;
-const MAX_BACKUP_BYTES = 50_000_000;
+// The same limit as PRACTICE_BACKUP_FILE_MAX_BYTES in lib/backup/policy.ts.
+const MAX_BACKUP_BYTES = 200_000_000;
 const SUPPORTED_EXPORT_FORMAT_VERSION = 9;
 const PRACTICE_EXPORT_SECTIONS = [
   "locations",
@@ -239,7 +240,7 @@ export function verifyBackupEvidence(input) {
     throw new Error("fileSizeBytes must be a non-negative integer");
   }
   if (catalog.fileSizeBytes > MAX_BACKUP_BYTES) {
-    throw new Error("cataloged backup exceeds the supported 50 MB restore cap");
+    throw new Error("cataloged backup exceeds the supported 200 MB restore cap");
   }
   if (catalog.exportFormatVersion !== SUPPORTED_EXPORT_FORMAT_VERSION) {
     throw new Error(

@@ -317,6 +317,15 @@ function objectUrl(config: StorageConfig, key: string): string {
 
 export const OBJECT_STORAGE_IO_TIMEOUT_MS = 15_000;
 
+/**
+ * Uploads fit in that time. A large clinic's backup is many times bigger, so
+ * every two megabytes over 20 add a second. That still leaves the nightly job
+ * enough time for the others.
+ */
+function ioTimeoutMs(bytes = 0): number {
+  return OBJECT_STORAGE_IO_TIMEOUT_MS + Math.max(0, bytes - 20_000_000) / 2_000;
+}
+
 async function putObject(
   config: StorageConfig,
   key: string,
@@ -327,7 +336,7 @@ async function putObject(
   const controller = new AbortController();
   const timeout = setTimeout(
     () => controller.abort(),
-    OBJECT_STORAGE_IO_TIMEOUT_MS,
+    ioTimeoutMs(body.byteLength),
   );
 
   try {
@@ -445,7 +454,7 @@ async function readObject(
   const controller = new AbortController();
   const timeout = setTimeout(
     () => controller.abort(),
-    OBJECT_STORAGE_IO_TIMEOUT_MS,
+    ioTimeoutMs(options.maxBytes),
   );
 
   try {

@@ -114,7 +114,7 @@ function objectKeyFromPath(path: string[]): string | null {
  *    the caller must be signed in and belong to the owning practice.
  */
 export async function GET(
-  _req: NextRequest,
+  req: NextRequest,
   { params }: { params: Promise<{ path: string[] }> },
 ) {
   const { path } = await params;
@@ -188,6 +188,24 @@ export async function GET(
     metadata.storageStatus === "cleanup_pending"
   ) {
     return NextResponse.json({ error: "Not found" }, { status: 404 });
+  }
+
+  // A browser may keep a private file, but has to ask before each use. After
+  // signing out, or without the role for it, the kept copy no longer opens.
+  const cacheHeaders: Record<string, string> = isPublic
+    ? { "Cache-Control": "public, max-age=86400" }
+    : {
+        "Cache-Control": "private, no-cache",
+        ...(metadata.checksumSha256
+          ? { ETag: `"${metadata.checksumSha256}"` }
+          : {}),
+      };
+  if (
+    !isPublic &&
+    metadata.checksumSha256 &&
+    req.headers.get("if-none-match")?.includes(metadata.checksumSha256)
+  ) {
+    return new NextResponse(null, { status: 304, headers: cacheHeaders });
   }
 
   const primary = await readPrimaryObject(key, {
@@ -281,9 +299,7 @@ export async function GET(
         isPublic,
       }),
       "X-Content-Type-Options": "nosniff",
-      "Cache-Control": isPublic
-        ? "public, max-age=86400"
-        : "private, max-age=3600",
+      ...cacheHeaders,
     },
   });
 }
