@@ -28,6 +28,11 @@ function expiryDb(input: { due: unknown[]; updates?: unknown[][] }) {
   const selectBuilder: Record<string, unknown> = {};
   selectBuilder.from = vi.fn(() => selectBuilder);
   selectBuilder.innerJoin = vi.fn(() => selectBuilder);
+  let zoneJoin: unknown;
+  selectBuilder.leftJoin = vi.fn((_zones: unknown, condition: unknown) => {
+    zoneJoin = condition;
+    return selectBuilder;
+  });
   selectBuilder.where = vi.fn((condition: unknown) => {
     whereClause = condition;
     return selectBuilder;
@@ -67,6 +72,7 @@ function expiryDb(input: { due: unknown[]; updates?: unknown[][] }) {
     update,
     updateValues,
     whereClause: () => whereClause,
+    zoneJoin: () => zoneJoin,
   };
 }
 
@@ -80,8 +86,11 @@ describe("expireDuePrescriptions", () => {
 
     const query = new PgDialect().sqlToQuery(mock.whereClause() as SQL);
     expect(query.sql).toContain('"prescriptions"."end_date" <');
-    expect(query.sql).toContain("now() at time zone");
-    expect(query.sql).toContain('"practices"."timezone"');
+    // One clinic's unknown time zone must not stop the job for the others.
+    expect(query.sql).toContain("now() at time zone coalesce(zone.name, 'UTC')");
+    expect(new PgDialect().sqlToQuery(mock.zoneJoin() as SQL).sql).toBe(
+      'lower(zone.name) = lower(btrim("practices"."timezone"))',
+    );
     expect(query.sql).toContain("::date");
     expect(query.sql).not.toContain('"prescriptions"."end_date" <=');
     expect(mock.forUpdate).toHaveBeenCalledWith("update", {

@@ -450,6 +450,11 @@ describe("settings admin stale target safety", () => {
     expect(isSupportedPracticeTimezone(" Europe/London ")).toBe(true);
     expect(isSupportedPracticeTimezone("")).toBe(false);
     expect(isSupportedPracticeTimezone("Mars/Olympus_Mons")).toBe(false);
+    expect(isSupportedPracticeTimezone("UTC")).toBe(true);
+    // Known to the browser, but not to the database or not the same way.
+    for (const value of ["PNT", "VST", "+0500", "+05:00"]) {
+      expect(isSupportedPracticeTimezone(value)).toBe(false);
+    }
   });
 
   it("records explicit jurisdiction without clobbering other settings", () => {

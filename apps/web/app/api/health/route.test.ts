@@ -244,6 +244,37 @@ afterEach(() => {
   });
 });
 
+describe("health route load", () => {
+  it("answers everyone who asks during a check with that check", async () => {
+    mocks.dbExecute.mockClear();
+    const responses = await Promise.all([GET(), GET(), GET()]);
+    expect(mocks.dbExecute).toHaveBeenCalledTimes(1);
+    for (const response of responses) {
+      expect(response.status).toBe(200);
+      await expect(response.json()).resolves.toMatchObject({ ok: true });
+    }
+    await GET();
+    expect(mocks.dbExecute).toHaveBeenCalledTimes(2);
+  });
+
+  it("does not wait for a check that is stuck", async () => {
+    vi.useFakeTimers();
+    try {
+      let answer = (_rows: never[]) => {};
+      mocks.dbExecute.mockImplementationOnce(
+        () => new Promise((resolve) => { answer = resolve; }),
+      );
+      const stuck = GET();
+      vi.advanceTimersByTime(11_000);
+      expect((await GET()).status).toBe(200);
+      answer([]);
+      expect((await stuck).status).toBe(200);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+});
+
 describe("health route auth secret", () => {
   it("fails readiness in production with the published compose secret without echoing it", async () => {
     vi.stubEnv("NODE_ENV", "production");
