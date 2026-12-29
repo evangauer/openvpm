@@ -334,7 +334,7 @@ export const scribeRouter = createRouter({
             ctx.user.id,
           )
         : false;
-      await assertMayCallProvider(ctx, {
+      const call = await assertMayCallProvider(ctx, {
         name: "scribe-draft",
         perMinute: DRAFT_RATE_LIMIT,
         message: "Too many drafts at once. Wait a minute and try again.",
@@ -342,7 +342,10 @@ export const scribeRouter = createRouter({
         ...(fromRecording ? {} : { unit: "ai_action" as const }),
         // ...and in a preview it shares that recording's AI action.
         ...(fromRecording && recordingKey
-          ? { previewKey: scribeRecordingPreviewKey(recordingKey) }
+          ? {
+              includedDraftOf: recordingKey,
+              previewKey: scribeRecordingPreviewKey(recordingKey),
+            }
           : {}),
       });
 
@@ -357,6 +360,7 @@ export const scribeRouter = createRouter({
           { onUsage: (usage) => (model = usage) },
         );
       } catch (e) {
+        await call.failed(e);
         if (e instanceof AgentNotConfiguredError) {
           throw new TRPCError({
             code: "PRECONDITION_FAILED",

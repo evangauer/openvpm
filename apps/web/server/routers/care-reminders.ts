@@ -290,6 +290,7 @@ export const careRemindersRouter = createRouter({
     }),
 
   sendOutreach: manageProcedure
+    .meta({ keepWritesOnFailure: true })
     .input(outreachInput)
     .mutation(async ({ ctx, input }) => {
       const outcome = await ctx.db.transaction(async (tx) => {

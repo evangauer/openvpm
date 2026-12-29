@@ -130,9 +130,27 @@ export async function GET(
         doctorName: users.name,
       })
       .from(appointments)
-      .leftJoin(patients, eq(appointments.patientId, patients.id))
-      .leftJoin(appointmentTypes, eq(appointments.typeId, appointmentTypes.id))
-      .leftJoin(rooms, eq(appointments.roomId, rooms.id))
+      .leftJoin(
+        patients,
+        and(
+          eq(appointments.patientId, patients.id),
+          eq(patients.practiceId, practice.id),
+        ),
+      )
+      .leftJoin(
+        appointmentTypes,
+        and(
+          eq(appointments.typeId, appointmentTypes.id),
+          eq(appointmentTypes.practiceId, practice.id),
+        ),
+      )
+      .leftJoin(
+        rooms,
+        and(
+          eq(appointments.roomId, rooms.id),
+          eq(rooms.practiceId, practice.id),
+        ),
+      )
       .leftJoin(
         locations,
         and(
@@ -140,7 +158,13 @@ export async function GET(
           eq(locations.practiceId, practice.id),
         ),
       )
-      .leftJoin(users, eq(appointments.doctorId, users.id))
+      .leftJoin(
+        users,
+        and(
+          eq(appointments.doctorId, users.id),
+          eq(users.practiceId, practice.id),
+        ),
+      )
       .where(
         and(
           eq(appointments.practiceId, practice.id),

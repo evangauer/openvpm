@@ -19,6 +19,8 @@ export function safeAuthNextPath(
     const base = "https://app.openvpm.invalid";
     const parsed = new URL(value, base);
     if (parsed.origin !== base) return fallback;
+    // "/.//host" is read as a path here, but resolves to "//host": another site.
+    if (parsed.pathname.startsWith("//")) return fallback;
     if (AUTH_ROUTES.some((route) => parsed.pathname.startsWith(route))) {
       return fallback;
     }

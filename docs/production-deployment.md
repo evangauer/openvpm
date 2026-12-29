@@ -60,10 +60,14 @@ if a bug misses a filter. The RLS scripts trim `OPENPIMS_APP_DB_PASSWORD` and
 reuse it for live verification, so a whitespace-only value fails closed and
 `db:rls:test` connects with the same credential you put in `DATABASE_URL`.
 
-`DATABASE_POOL_MAX` caps connections per server instance. Set it on serverless
-platforms where many instances share a connection pooler. Pooled connections
-(for example a transaction pooler on port 6543) automatically disable prepared
-statements.
+`DATABASE_POOL_MAX` sets how many connections a server instance uses for
+requests (10 by default). Set it on serverless platforms where many instances
+share a connection pooler. Rate limits, usage records, and other work that must
+be saved on its own while a request is still running get their own connections,
+so that requests can't wait for each other forever: usually up to 3 more per
+instance. Count those in when you compare with the pooler's limit. Pooled
+connections (for example a transaction pooler on port 6543) automatically
+disable prepared statements.
 
 Always apply migrations before deploying the code that needs them.
 

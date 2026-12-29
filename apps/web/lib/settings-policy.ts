@@ -35,6 +35,9 @@ export function isSupportedPracticeTimezone(value: string): boolean {
   ) {
     return false;
   }
+  // The browser also takes codes like "PNT" and offsets like "+05:00". The
+  // database refuses the first and reads the second the other way around.
+  if (!/^(utc$|[a-z]+\/)/i.test(timezone)) return false;
 
   try {
     new Intl.DateTimeFormat("en-US", { timeZone: timezone }).format(

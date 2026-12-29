@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { readFileSync } from "node:fs";
 import { NextRequest } from "next/server";
 
 const mocks = vi.hoisted(() => {
@@ -117,6 +118,15 @@ describe("GET /api/calendar/[token]", () => {
     expect(body).toContain("UID:appt-appt-1@openvpm");
     expect(body).toContain("SUMMARY:Biscuit - Wellness Exam");
     expect(body).toContain("X-WR-CALNAME:Aspen Creek Animal Hospital schedule");
+  });
+
+  it("names only the clinic's own patients, staff and rooms", () => {
+    const source = readFileSync(new URL("./route.ts", import.meta.url), "utf8");
+    const joins = source.match(/\.leftJoin\([\s\S]*?\n      \)/g) ?? [];
+    expect(joins).toHaveLength(5);
+    for (const join of joins) {
+      expect(join).toMatch(/eq\(\w+\.practiceId, practice\.id\)/);
+    }
   });
 
   it("accepts the friendlier .ics suffix", async () => {

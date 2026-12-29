@@ -31,10 +31,9 @@ import {
   buildConsentPdfForVersion,
   CONSENT_PDF_RENDERER_V1,
   CONSENT_PDF_RENDERER_V2,
-  consentSignaturePngDecodes,
   type ConsentPdfRendererVersion,
 } from "@/lib/consult/consent-pdf";
-import { uploadBytesMatchMimeType } from "@/lib/upload-security";
+import { isSignaturePng } from "@/lib/consult/signature-png";
 import { readRequestBytesWithLimit } from "@/lib/request-body";
 import { billingEnforced, hasHostedFullAccess } from "@/lib/billing/plans";
 import { CONSENT_FILE_CATEGORY as CONSENT_CATEGORY } from "@/lib/records/file-kinds";
@@ -73,10 +72,6 @@ const IP_WINDOW_MS = 10 * 60 * 1000;
 
 /** JSON body cap: a canvas signature PNG is tens of KB; 1 MB is generous. */
 const SIGN_REQUEST_MAX_BYTES = 1_000_000;
-/** Decoded signature image cap. */
-const SIGNATURE_PNG_MAX_BYTES = 500_000;
-const SIGNATURE_PNG_MAX_DIMENSION = 2_048;
-const SIGNATURE_PNG_MAX_PIXELS = 2_000_000;
 const SIGNATURE_DATA_URL_PREFIX = "data:image/png;base64,";
 const CONSENT_FILE_CATEGORY = CONSENT_CATEGORY;
 /** Public recovery is deliberately short. After this window an operator must
@@ -86,28 +81,6 @@ const CONSENT_SIGNING_RECOVERY_WINDOW_MS = 15 * 60 * 1000;
  * fence is longer than that full path and prevents recovery from starting
  * while the database connection is released for provider I/O. */
 const CONSENT_STORAGE_LEASE_MS = 2 * 60 * 1000;
-
-function signaturePngDimensionsAllowed(bytes: Buffer): boolean {
-  // A PNG must begin with a 13-byte IHDR chunk. Bounding both dimensions and
-  // total pixels prevents a tiny compressed payload from making jsPDF decode
-  // an attacker-controlled, memory-heavy canvas.
-  if (
-    bytes.length < 24 ||
-    bytes.readUInt32BE(8) !== 13 ||
-    bytes.toString("ascii", 12, 16) !== "IHDR"
-  ) {
-    return false;
-  }
-  const width = bytes.readUInt32BE(16);
-  const height = bytes.readUInt32BE(20);
-  return (
-    width > 0 &&
-    height > 0 &&
-    width <= SIGNATURE_PNG_MAX_DIMENSION &&
-    height <= SIGNATURE_PNG_MAX_DIMENSION &&
-    width * height <= SIGNATURE_PNG_MAX_PIXELS
-  );
-}
 
 function notFound(): NextResponse {
   return NextResponse.json({ error: "Not found" }, { status: 404 });
@@ -715,10 +688,15 @@ async function handlePost(
 
   const body = await readRequestBytesWithLimit(request, SIGN_REQUEST_MAX_BYTES);
   if (!body.ok) {
-    return NextResponse.json(
-      { error: "Request exceeds maximum size" },
-      { status: 413 },
-    );
+    return body.reason === "too_large"
+      ? NextResponse.json(
+          { error: "Request exceeds maximum size" },
+          { status: 413 },
+        )
+      : NextResponse.json(
+          { error: "Your signature didn't arrive whole. Try again." },
+          { status: 400 },
+        );
   }
 
   let parsedPayload: unknown;
@@ -807,15 +785,7 @@ async function handlePost(
         { status: 400 },
       );
     }
-    if (
-      signatureBytes.length === 0 ||
-      signatureBytes.length > SIGNATURE_PNG_MAX_BYTES ||
-      !uploadBytesMatchMimeType("image/png", signatureBytes) ||
-      !signaturePngDimensionsAllowed(signatureBytes) ||
-      !consentSignaturePngDecodes(
-        `${SIGNATURE_DATA_URL_PREFIX}${signatureBytes.toString("base64")}`,
-      )
-    ) {
+    if (!isSignaturePng(signatureBytes)) {
       return NextResponse.json(
         { error: "Please provide your signature" },
         { status: 400 },

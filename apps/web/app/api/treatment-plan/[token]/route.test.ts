@@ -204,6 +204,31 @@ describe("public treatment-plan capability route", () => {
     expect(mocks.withTenant).not.toHaveBeenCalled();
   });
 
+  it("asks to try again when the answers don't arrive whole", async () => {
+    mocks.selectResults.push([session("pending")], [line]);
+    const cutShort = new Request(
+      `https://openvpm.test/api/treatment-plan/${TOKEN}`,
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: new ReadableStream({
+          pull(controller) {
+            controller.error(new Error("aborted"));
+          },
+        }),
+        duplex: "half",
+      } as RequestInit,
+    );
+    const response = await POST(cutShort as never, {
+      params: Promise.resolve({ token: TOKEN }),
+    });
+    expect(response.status).toBe(400);
+    await expect(response.json()).resolves.toEqual({
+      error: "Your answers didn't arrive whole. Try again.",
+    });
+    expect(mocks.withTenant).not.toHaveBeenCalled();
+  });
+
   it("returns the existing sign link for an exact retry after JSONB key reordering", async () => {
     mocks.selectResults.push(
       [
