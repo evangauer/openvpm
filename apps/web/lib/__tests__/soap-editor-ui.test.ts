@@ -79,6 +79,20 @@ describe("SOAP note editor UX", () => {
     expect(source).not.toContain("`<p>${placeholder}</p>`");
   });
 
+  it("takes neither links nor free styling from a saved note", () => {
+    const source = readFileSync("components/SoapNoteEditor.tsx", "utf8");
+    expect(source).toContain("link: false,");
+    expect(source).not.toContain("multicolor");
+
+    const color = new RegExp(/const COLOR_RE = \/(.*)\/i;/.exec(source)![1]!, "i");
+    for (const fine of ["#fde68a", "yellow", "rgb(253, 230, 138)", "hsl(48 97% 77% / 0.5)"]) {
+      expect(fine).toMatch(color);
+    }
+    for (const styling of ["red; position: fixed; inset: 0", "url(https://example.invalid/x)", "var(--x)", ""]) {
+      expect(styling).not.toMatch(color);
+    }
+  });
+
   it("autosaves drafts and disables finalization until content is ready", () => {
     const source = readFileSync(
       "app/(dashboard)/records/new-soap/[patientId]/page.tsx",

@@ -74,4 +74,10 @@ describe("imported history workspace", () => {
     expect(checklist).toContain("never releases");
     expect(checklist).toContain('role="progressbar"');
   });
+
+  it("shows imported lab results to the roles that can open them in a chart", () => {
+    expect(router.match(/assertMayReadSection\(input\.section, ctx\.user\.role\);/g)).toHaveLength(2);
+    expect(router).toContain('section === "labs" && role === "front_desk"');
+    expect(page).toContain('id !== "labs" || session?.user?.role !== "front_desk"');
+  });
 });
