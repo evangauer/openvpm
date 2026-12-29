@@ -1,5 +1,8 @@
-import { sql } from "drizzle-orm";
-import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+import { randomUUID } from "node:crypto";
+import { TRPCError } from "@trpc/server";
+import { eq, sql } from "drizzle-orm";
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
+import { clients, practices } from "@openpims/db";
 
 vi.mock("next-auth", async (original) => ({
   ...(await original<typeof import("next-auth")>()),
@@ -7,40 +10,58 @@ vi.mock("next-auth", async (original) => ({
 }));
 
 const integration =
-  process.env.REQUEST_POOL_DB_INTEGRATION === "1" ? describe : describe.skip;
+  process.env.REQUEST_TRANSACTIONS_DB_INTEGRATION === "1"
+    ? describe
+    : describe.skip;
 
-// Every call to the public booking page holds a transaction and counts a rate
-// limit in a second one. Bundling as many calls as the pool has connections
-// used to leave all of them waiting for each other, and the server with them.
-integration("One request cannot use up the database connections", () => {
+integration("What one request does to the database", () => {
   let database: typeof import("@openpims/db/client");
-  let handle: typeof import("../../app/api/trpc/[trpc]/route");
+  let tenant: typeof import("@/lib/tenant-db");
+  let trpc: typeof import("../trpc");
+  let route: typeof import("../../app/api/trpc/[trpc]/route");
+  const practiceId = randomUUID();
 
   beforeAll(async () => {
     const host = new URL(process.env.DATABASE_URL ?? "").hostname;
     if (!["localhost", "127.0.0.1", "[::1]"].includes(host)) {
       throw new Error("This test needs a disposable local PostgreSQL");
     }
-    vi.stubEnv("NEXTAUTH_SECRET", "synthetic-secret-for-the-request-pool-test");
+    vi.stubEnv("NEXTAUTH_SECRET", "synthetic-secret-for-the-request-test");
     vi.stubEnv("HOSTED_BILLING_ENABLED", "false");
+    vi.stubEnv("OPS_ALERT_WEBHOOK_URL", "");
     database = await import("@openpims/db/client");
-    handle = await import("../../app/api/trpc/[trpc]/route");
+    tenant = await import("@/lib/tenant-db");
+    trpc = await import("../trpc");
+    route = await import("../../app/api/trpc/[trpc]/route");
+    await tenant.withSystem(database.db, (tx) =>
+      tx.insert(practices).values({ id: practiceId, name: "Synthetic Request Clinic" }),
+    );
   });
 
+  afterEach(() => vi.restoreAllMocks());
+
   afterAll(async () => {
+    await tenant.withSystem(database.db, async (tx) => {
+      await tx.delete(clients).where(eq(clients.practiceId, practiceId));
+      await tx.delete(practices).where(eq(practices.id, practiceId));
+    });
     vi.unstubAllEnvs();
     await globalThis.__openpimsDb?.nested?.client.end({ timeout: 5 });
     await globalThis.__openpimsDb?.client.end({ timeout: 5 });
     globalThis.__openpimsDb = undefined;
   });
 
+  // Every call to the public booking page holds a transaction and counts a
+  // rate limit in a second one. Bundling as many calls as the pool has
+  // connections used to leave all of them waiting for each other, and the
+  // server with them.
   it.each([10, 50])("answers %i bundled calls and the next query", async (count) => {
     const calls = Array.from({ length: count }, () => "booking.getPage").join(",");
     const input = Object.fromEntries(
       Array.from({ length: count }, (_, i) => [i, { json: { slug: "no-such-clinic" } }]),
     );
     const answer = await Promise.race([
-      handle.GET(
+      route.GET(
         new Request(
           `http://localhost:3000/api/trpc/${calls}?batch=1&input=${encodeURIComponent(JSON.stringify(input))}`,
         ),
@@ -52,4 +73,68 @@ integration("One request cannot use up the database connections", () => {
     expect(await answer!.json()).toHaveLength(count);
     await expect(database.db.execute(sql`select 1`)).resolves.toBeDefined();
   }, 15_000);
+
+  // The name can't be stored, so the insert is refused.
+  it("answers a refused query without its values", async () => {
+    const logged = vi.spyOn(console, "error").mockImplementation(() => undefined);
+    const answer = await route.POST(
+      new Request("http://localhost:3000/api/trpc/auth.register?batch=1", {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          origin: "http://localhost:3000",
+        },
+        body: JSON.stringify({
+          0: {
+            json: {
+              practiceName: "Synthetic \u0000 Clinic",
+              name: "Sam",
+              country: "US",
+              timezone: "America/New_York",
+              email: "refused-query@example.invalid",
+              password: "password123",
+            },
+          },
+        }),
+      }),
+    );
+    const [{ error }] = (await answer.json()) as [
+      { error: { json: { message: string } } },
+    ];
+
+    expect(answer.status).toBe(500);
+    expect(error.json.message).toBe("Something went wrong. Please try again.");
+    const log = logged.mock.calls.flat().map(String).join("\n");
+    expect(log).toContain('Failed query: invalid byte sequence for encoding "…"');
+    expect(log).not.toMatch(/insert into|refused-query@example|\$2[aby]\$/);
+  });
+
+  it.each([
+    ["staff", "protectedProcedure"],
+    ["public", "publicProcedure"],
+  ] as const)("undoes a failed %s call, unless it says otherwise", async (_name, kind) => {
+    const failAfterSaving = (keepWritesOnFailure: boolean) =>
+      trpc[kind].meta({ keepWritesOnFailure }).mutation(async ({ ctx }) => {
+        await ctx.db.insert(clients).values({
+          practiceId,
+          firstName: keepWritesOnFailure ? "Kept" : "Undone",
+          lastName: kind,
+        });
+        throw new TRPCError({ code: "BAD_GATEWAY", message: "The provider refused." });
+      });
+    const caller = trpc
+      .createRouter({ undone: failAfterSaving(false), kept: failAfterSaving(true) })
+      .createCaller({
+        db: database.db,
+        session: { user: { id: randomUUID(), practiceId, role: "admin" } },
+      } as never);
+
+    await expect(caller.undone()).rejects.toThrow("The provider refused.");
+    await expect(caller.kept()).rejects.toThrow("The provider refused.");
+
+    const saved = await tenant.withSystem(database.db, (tx) =>
+      tx.select({ name: clients.firstName }).from(clients).where(eq(clients.lastName, kind)),
+    );
+    expect(saved).toEqual([{ name: "Kept" }]);
+  });
 });

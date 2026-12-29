@@ -343,13 +343,14 @@ jobs:
           DUPLICATE_SUBMIT_DB_INTEGRATION: "1"
         run: pnpm --filter @openpims/web exec vitest run server/__tests__/duplicate-submit-idempotency.integration.test.ts
 
-      # Rate limits and file reservations commit in a transaction of their own.
-      # Prove that a request bundling more calls than the pool has connections
-      # is answered, and that the next query still gets through.
-      - name: Execute request connection contract
+      # Every call runs in a transaction. Prove that a request bundling more
+      # calls than the pool has connections is still answered, that a failed
+      # call leaves nothing behind, and that a refused query keeps its values
+      # out of the answer and the log.
+      - name: Execute request transaction contract
         env:
-          REQUEST_POOL_DB_INTEGRATION: "1"
-        run: pnpm --filter @openpims/web exec vitest run server/__tests__/request-pool.integration.test.ts
+          REQUEST_TRANSACTIONS_DB_INTEGRATION: "1"
+        run: pnpm --filter @openpims/web exec vitest run server/__tests__/request-transactions.integration.test.ts
 
       # Sign-in limits live in PostgreSQL. Prove as openpims_app that forged
       # or proxy-hidden addresses can't lock a self-hosted clinic out, a guest

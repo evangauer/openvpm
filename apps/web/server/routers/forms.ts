@@ -49,7 +49,7 @@ import {
 } from "@/lib/forms";
 import { formSubmissionDigest, newFormLinkId, storedForm } from "@/lib/forms/server";
 import { livePublicForm } from "@/lib/forms/live";
-import { attachFormUploads, lockClaimableUploads, promoteFormUploads, readFormUpload } from "@/lib/forms/uploads";
+import { attachFormUploads, FormUploadRejected, lockClaimableUploads, promoteFormUploads, readFormUpload } from "@/lib/forms/uploads";
 import { readPaperForm } from "@/lib/forms/paper";
 import { FORM_ALERTS_SETTING, formAlertsEnabled, queueFormAlert } from "@/lib/forms/alerts";
 
@@ -649,7 +649,7 @@ export const formsRouter = createRouter({
       }).catch((error: unknown) => {
         throw new TRPCError({
           code: "SERVICE_UNAVAILABLE",
-          message: error instanceof Error && error.name === "Error" ? "Files couldn't be saved. Try again." : (error as Error).message,
+          message: error instanceof FormUploadRejected ? error.message : "Files couldn't be saved. Try again.",
         });
       });
       if (replications.length)
@@ -951,8 +951,6 @@ export const formsRouter = createRouter({
           cause: { issues },
         });
       const digest = formSubmissionDigest({ formId: row.id, revision: row.revision, answers: input.answers });
-      // Public procedures commit whatever ran before an error, so every check
-      // comes before the first write.
       const submissionRequestId = live.requestId ?? input.id;
       const sameSend = async () => {
         const [existing] = await ctx.db

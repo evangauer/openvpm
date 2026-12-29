@@ -2487,6 +2487,7 @@ export const settingsRouter = createRouter({
    * A retry for the same pending invite reuses the user and rotates the token.
    */
   inviteStaff: adminProcedure
+    .meta({ keepWritesOnFailure: true })
     .input(
       z.object({
         email: emailInput,

@@ -3,6 +3,7 @@ import { drizzle } from "drizzle-orm/postgres-js";
 import postgres, { type Sql } from "postgres";
 import * as schema from "./schema/index";
 import { isPooledDatabaseConnection } from "./connection-policy";
+import { keepValuesOutOfQueryErrors, withoutQueryValues } from "./query-errors";
 
 type DbClient = ReturnType<typeof drizzle<typeof schema>>;
 type PostgresOptions = NonNullable<Parameters<typeof postgres>[1]>;
@@ -72,6 +73,7 @@ function createDb(url: string, level: number): CachedDb {
     options.max = Math.min(max ?? DEFAULT_POOL_MAX, NESTED_POOL_MAX);
   }
 
+  keepValuesOutOfQueryErrors();
   const client = postgres(url, options);
   return {
     url,
@@ -110,11 +112,17 @@ export const db = new Proxy({} as DbClient, {
     const level = heldTransactions.getStore() ?? 0;
     const pool = getDb(level);
     if (prop === "transaction") {
-      const transaction: DbClient["transaction"] = (run, config) =>
-        pool.transaction(
-          (tx) => heldTransactions.run(level + 1, () => run(tx)),
-          config,
-        );
+      const transaction: DbClient["transaction"] = async (run, config) => {
+        try {
+          return await pool.transaction(
+            (tx) => heldTransactions.run(level + 1, () => run(tx)),
+            config,
+          );
+        } catch (error) {
+          // Some checks only run at commit, which is not a query of its own.
+          throw withoutQueryValues(error);
+        }
+      };
       return transaction;
     }
     return (pool as any)[prop];

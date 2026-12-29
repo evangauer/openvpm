@@ -1720,6 +1720,7 @@ export const billingRouter = createRouter({
     }),
 
   createPaymentAccountOnboarding: protectedProcedure
+    .meta({ keepWritesOnFailure: true })
     .use(requireRole("admin"))
     .mutation(async ({ ctx }) => {
       if (!stripeConfigured()) {

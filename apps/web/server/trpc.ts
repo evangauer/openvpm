@@ -10,6 +10,7 @@ import { nextAuthSecretRejected } from "@/lib/auth-secret";
 import { recordAuditLog } from "@/lib/audit";
 import { db } from "@openpims/db/client";
 import type { Database } from "@openpims/db/client";
+import { isDatabaseError } from "@openpims/db/query-errors";
 import { withTenant, withSystem } from "@/lib/tenant-db";
 import { lockPracticeForExternalSideEffects } from "@/lib/recovery-hold";
 import { assertHostedRlsRoleOnce } from "@/lib/rls-assertion";
@@ -236,14 +237,36 @@ export async function createTRPCContext(opts?: {
   };
 }
 
-const t = initTRPC.context<TRPCContext>().meta<{
+/**
+ * tRPC answers with the text of any error, also of one nobody expected. When
+ * the database refused something, that text is about our tables, not something
+ * the reader can act on. It stays in the log.
+ */
+function publicErrorMessage(error: TRPCError): string {
+  const unexpected =
+    error.code === "INTERNAL_SERVER_ERROR" &&
+    error.message === error.cause?.message;
+  return unexpected && isDatabaseError(error.cause)
+    ? "Something went wrong. Please try again."
+    : error.message;
+}
+
+type ProcedureMeta = {
   platformAdminRead?: boolean;
   soapAudit?: boolean;
-}>().create({
+  /**
+   * Keep what a failed call wrote. For calls that already reached a provider
+   * or a client when they fail, and write that down so a retry can go on.
+   */
+  keepWritesOnFailure?: boolean;
+};
+
+const t = initTRPC.context<TRPCContext>().meta<ProcedureMeta>().create({
   transformer: superjson,
   errorFormatter({ shape, error }) {
     return {
       ...shape,
+      message: publicErrorMessage(error),
       data: {
         ...shape.data,
         zodError:
@@ -395,15 +418,27 @@ function patientMergeDatabaseError(error: unknown): TRPCError | null {
 }
 
 /**
+ * tRPC hands a failed call back as a value, so the transaction around it would
+ * commit whatever ran before the error: half a save, reported as failed.
+ * Throwing the error undoes it.
+ */
+function undoFailedCall(
+  result: { ok: true } | { ok: false; error: TRPCError },
+  meta: ProcedureMeta | undefined,
+): void {
+  if (!result.ok && !meta?.keepWritesOnFailure) throw result.error;
+}
+
+/**
  * Public / pre-auth endpoints (registration, the token-based client portal).
  * They have no tenant session and do their own scoping (tokens, email, rate
  * limits), so they run in a system DB context that bypasses tenant RLS.
  */
 export const publicProcedure = t.procedure.use(
-  async ({ ctx, next, type, path }) => {
+  async ({ ctx, next, type, path, meta }) => {
     const effects: PostCommitEffect[] = [];
-    const result = await withSystem(ctx.db, (tx) =>
-      next({
+    const result = await withSystem(ctx.db, async (tx) => {
+      const called = await next({
         ctx: {
           ...ctx,
           db: tx,
@@ -414,8 +449,10 @@ export const publicProcedure = t.procedure.use(
             effects.push(effect);
           },
         },
-      }),
-    );
+      });
+      undoFailedCall(called, meta);
+      return called;
+    });
     if (result.ok) {
       await runPostCommitEffects(ctx.db, effects, path);
     }
@@ -590,29 +627,8 @@ export const protectedProcedure = t.procedure.use(
           },
         });
 
-        if (
-          (meta?.soapAudit || [
-            "patientNotes.create",
-            "offline.saveSoapDraft",
-            "offlineField.prepare",
-            "offlineField.sync",
-            // Filing creates the client, patients, weights and documents
-            // together; a paper form saves its submission and claims its scan.
-            "forms.file",
-            "forms.savePaper",
-          ].includes(path) ||
-            path.startsWith("labReports.")) &&
-          !result.ok
-        ) {
-          // tRPC returns errors as values; force rollback of the note and audit.
-          throw result.error;
-        }
-        if (path === "patients.merge" && !result.ok) {
-          // tRPC represents resolver exceptions as error results. Rethrowing
-          // here keeps the outer tenant transaction fail-closed and exposes
-          // the wrapped PostgreSQL cause to the narrow merge error mapper.
-          throw result.error;
-        }
+        // Also exposes the PostgreSQL cause to the error mappers below.
+        undoFailedCall(result, meta);
 
         if (type === "mutation" && result.ok) {
           // Surface deferred clinical invariants while this transaction can
