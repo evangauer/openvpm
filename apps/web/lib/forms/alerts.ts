@@ -2,7 +2,7 @@ import { and, eq, isNull } from "drizzle-orm";
 import { formSubmissions, practices } from "@openpims/db";
 import type { Database } from "@openpims/db/client";
 import { appBaseUrl } from "@/lib/app-url";
-import { runAfterResponse } from "@/lib/after-response";
+import { runWithoutWaiting } from "@/lib/after-response";
 import { mailableName } from "@/lib/email-html";
 import { sendFormAlertEmail } from "@/lib/email";
 import { rateLimit } from "@/lib/rate-limit";
@@ -177,12 +177,12 @@ export async function sendFormAlert(
 }
 
 /**
- * Called once the owner's send has committed. The email goes out after the
- * owner's page has its answer, and a failure is logged without details; it
- * never reaches the owner or undoes their send.
+ * Called once the owner's send has committed. The owner doesn't wait for the
+ * email, and it goes out even if they close the page right away. A failure is
+ * logged without details; it never reaches the owner or undoes their send.
  */
 export function queueFormAlert(db: Database, input: { practiceId: string; submissionId: string }): void {
-  runAfterResponse("forms-alert", async () => {
+  runWithoutWaiting("forms-alert", async () => {
     const outcome = await sendFormAlert(db, input);
     if (outcome === "failed") console.error("[forms-alert] email not sent");
   });

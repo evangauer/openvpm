@@ -238,11 +238,16 @@ describe("tRPC post-commit effects", () => {
     },
   );
 
-  it("maps only the named deferred SOAP invariant and runs no audit or effect", async () => {
-    mocks.executeErrors.push({
-      code: "23514",
-      constraint_name: "soap_notes_appointment_invariant",
-    });
+  it.each([
+    ["as PostgreSQL reports it", (cause: unknown) => cause],
+    ["wrapped by Drizzle", (cause: unknown) => new Error("Failed query", { cause })],
+  ])("maps the named deferred SOAP invariant %s and runs no audit or effect", async (_how, thrown) => {
+    mocks.executeErrors.push(
+      thrown({
+        code: "23514",
+        constraint_name: "soap_notes_appointment_invariant",
+      }),
+    );
     const caller = router.createCaller({
       db: { kind: "root-tenant" },
       session: {

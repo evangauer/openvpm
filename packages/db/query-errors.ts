@@ -60,6 +60,20 @@ export function isDatabaseError(error: unknown): boolean {
   );
 }
 
+/**
+ * The constraint PostgreSQL refused a query for, if that is why it failed.
+ * Drizzle wraps the database's error, so its code is not on the outer one.
+ */
+export function refusedByConstraint(error: unknown, constraint: string): boolean {
+  let current = error;
+  for (let depth = 0; depth < 6; depth += 1) {
+    if (typeof current !== "object" || current === null) return false;
+    if ("constraint_name" in current && current.constraint_name === constraint) return true;
+    current = "cause" in current ? current.cause : null;
+  }
+  return false;
+}
+
 function errorChain(error: unknown): Error[] {
   const chain: Error[] = [];
   let current = error;

@@ -54,6 +54,8 @@ const mocks = vi.hoisted(() => {
     }
   }
 
+  const insertValues = vi.fn(async (_values: unknown) => undefined);
+
   return {
     AgentNotConfiguredError,
     AgentPracticeNotFoundError,
@@ -64,8 +66,10 @@ const mocks = vi.hoisted(() => {
     activePracticeSelectBuilders,
     authenticateApiKey: vi.fn(),
     runAgent: vi.fn(),
+    insertValues,
     tx: {
       kind: "tenant-db",
+      insert: vi.fn(() => ({ values: insertValues })),
       select: vi.fn(() => {
         const result = activePracticeRows.shift() ?? [
           { id: "active-practice" },
@@ -270,6 +274,51 @@ describe("POST /api/v1/agent", () => {
     expect(response.status).toBe(200);
     expect(effect).toHaveBeenCalledWith({});
     expect(order).toEqual(["agent", "commit", "effect"]);
+  });
+
+  it("logs the key and what it changed, never the conversation", async () => {
+    const appointmentId = "00000000-0000-4000-8000-0000000000a1";
+    mocks.runAgent.mockResolvedValueOnce({
+      text: "Booked Biscuit, who has been limping.",
+      toolCalls: [
+        {
+          name: "find_client",
+          input: { query: "Ada Lovelace" },
+          result: [{ id: "client", name: "Ada Lovelace" }],
+        },
+        {
+          name: "book_appointment",
+          input: { notes: "Biscuit is limping" },
+          result: { id: appointmentId, status: "scheduled" },
+        },
+        { name: "book_appointment", input: {}, error: "Doctor is busy" },
+      ],
+      iterations: 3,
+      stopReason: "stop",
+    });
+
+    const response = await POST(
+      request({ instruction: "Biscuit is limping, book Ada Lovelace" }),
+    );
+
+    expect(response.status).toBe(200);
+    expect(mocks.insertValues).toHaveBeenCalledExactlyOnceWith({
+      practiceId: PRACTICE_ID,
+      userId: null,
+      entityType: "agent",
+      action: "run",
+      entityId: null,
+      ipAddress: null,
+      changes: {
+        apiKeyId: API_KEY_ID,
+        allowWrites: false,
+        tools: [
+          { name: "find_client", id: null },
+          { name: "book_appointment", id: appointmentId },
+          { name: "book_appointment", id: null, failed: true },
+        ],
+      },
+    });
   });
 
   it("rejects write-enabled agent runs without the agent:write scope", async () => {

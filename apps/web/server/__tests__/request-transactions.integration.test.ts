@@ -2,7 +2,8 @@ import { randomUUID } from "node:crypto";
 import { TRPCError } from "@trpc/server";
 import { eq, sql } from "drizzle-orm";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
-import { clients, practices } from "@openpims/db";
+import { z } from "zod";
+import { auditLog, clients, practices, users } from "@openpims/db";
 
 vi.mock("next-auth", async (original) => ({
   ...(await original<typeof import("next-auth")>()),
@@ -20,6 +21,7 @@ integration("What one request does to the database", () => {
   let trpc: typeof import("../trpc");
   let route: typeof import("../../app/api/trpc/[trpc]/route");
   const practiceId = randomUUID();
+  const userId = randomUUID();
 
   beforeAll(async () => {
     const host = new URL(process.env.DATABASE_URL ?? "").hostname;
@@ -33,16 +35,26 @@ integration("What one request does to the database", () => {
     tenant = await import("@/lib/tenant-db");
     trpc = await import("../trpc");
     route = await import("../../app/api/trpc/[trpc]/route");
-    await tenant.withSystem(database.db, (tx) =>
-      tx.insert(practices).values({ id: practiceId, name: "Synthetic Request Clinic" }),
-    );
+    await tenant.withSystem(database.db, async (tx) => {
+      await tx.insert(practices).values({ id: practiceId, name: "Synthetic Request Clinic" });
+      await tx.insert(users).values({
+        id: userId,
+        practiceId,
+        name: "Sam",
+        email: `request-${userId}@example.invalid`,
+        passwordHash: "synthetic",
+        role: "admin",
+      });
+    });
   });
 
   afterEach(() => vi.restoreAllMocks());
 
   afterAll(async () => {
     await tenant.withSystem(database.db, async (tx) => {
+      await tx.delete(auditLog).where(eq(auditLog.practiceId, practiceId));
       await tx.delete(clients).where(eq(clients.practiceId, practiceId));
+      await tx.delete(users).where(eq(users.practiceId, practiceId));
       await tx.delete(practices).where(eq(practices.id, practiceId));
     });
     vi.unstubAllEnvs();
@@ -136,5 +148,36 @@ integration("What one request does to the database", () => {
       tx.select({ name: clients.firstName }).from(clients).where(eq(clients.lastName, kind)),
     );
     expect(saved).toEqual([{ name: "Kept" }]);
+  });
+
+  // An unknown field is dropped before the change is made, but the log takes
+  // the request as it came. What the log can't store must not cost the entry.
+  it.each([
+    ["with the text it can't store replaced", "unstorable", { name: "Sam", extra: "\ufffd" }],
+    ["without details it can't record at all", "tooDeep", { detailsMissing: true }],
+  ] as const)("logs a change %s", async (_name, action, changes) => {
+    vi.spyOn(console, "error").mockImplementation(() => undefined);
+    let deep: unknown = "end";
+    for (let level = 0; level < 50_000; level += 1) deep = [deep];
+    const extra = action === "tooDeep" ? deep : "\u0000";
+    const save = trpc.protectedProcedure
+      .input(z.object({ name: z.string() }))
+      .mutation(({ input }) => input);
+    const caller = trpc.createRouter({ [action]: save }).createCaller({
+      db: database.db,
+      session: { user: { id: userId, practiceId, role: "admin" } },
+    } as never) as unknown as Record<string, (input: unknown) => Promise<unknown>>;
+
+    await expect(caller[action]!({ name: "Sam", extra })).resolves.toEqual({ name: "Sam" });
+
+    await vi.waitFor(async () => {
+      const entries = await tenant.withSystem(database.db, (tx) =>
+        tx
+          .select({ userId: auditLog.userId, changes: auditLog.changes })
+          .from(auditLog)
+          .where(eq(auditLog.entityType, action)),
+      );
+      expect(entries).toEqual([{ userId, changes }]);
+    });
   });
 });

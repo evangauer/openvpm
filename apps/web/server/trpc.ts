@@ -8,9 +8,10 @@ import { and, eq, isNull, sql } from "drizzle-orm";
 import { authOptions } from "@/lib/auth";
 import { nextAuthSecretRejected } from "@/lib/auth-secret";
 import { recordAuditLog } from "@/lib/audit";
+import { runWithoutWaiting } from "@/lib/after-response";
 import { db } from "@openpims/db/client";
 import type { Database } from "@openpims/db/client";
-import { isDatabaseError } from "@openpims/db/query-errors";
+import { isDatabaseError, refusedByConstraint } from "@openpims/db/query-errors";
 import { withTenant, withSystem } from "@/lib/tenant-db";
 import { lockPracticeForExternalSideEffects } from "@/lib/recovery-hold";
 import { assertHostedRlsRoleOnce } from "@/lib/rls-assertion";
@@ -662,12 +663,7 @@ export const protectedProcedure = t.procedure.use(
       }
       if (
         type === "mutation" &&
-        typeof error === "object" &&
-        error !== null &&
-        "code" in error &&
-        error.code === "23514" &&
-        "constraint_name" in error &&
-        error.constraint_name === "soap_notes_appointment_invariant"
+        refusedByConstraint(error, "soap_notes_appointment_invariant")
       ) {
         throw new TRPCError({
           code: "CONFLICT",
@@ -691,16 +687,18 @@ export const protectedProcedure = t.procedure.use(
       !path.startsWith("labReports.")
     ) {
       const rawInput = await getRawInput().catch(() => undefined);
-      void withSystem(db, (sysTx) =>
-        recordAuditLog(sysTx, {
-          practiceId: user.practiceId,
-          userId: user.id,
-          ip: ctx.ip,
-          path,
-          rawInput,
-          resultData: (result as { data?: unknown }).data,
-        }),
-      ).catch(() => {});
+      runWithoutWaiting("audit", () =>
+        withSystem(db, (sysTx) =>
+          recordAuditLog(sysTx, {
+            practiceId: user.practiceId,
+            userId: user.id,
+            ip: ctx.ip,
+            path,
+            rawInput,
+            resultData: (result as { data?: unknown }).data,
+          }),
+        ),
+      );
     }
     if (result.ok) {
       await runPostCommitEffects(ctx.db, effects, path);
