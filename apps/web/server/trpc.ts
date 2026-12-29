@@ -430,12 +430,24 @@ function undoFailedCall(
 }
 
 /**
+ * Waits until the whole call has arrived. Its sender may be slow or go quiet
+ * halfway, and must not hold a database connection meanwhile. Input that can't
+ * be read is reported later, by the procedure that needs it.
+ */
+async function waitForWholeCall(
+  getRawInput: () => Promise<unknown>,
+): Promise<void> {
+  await getRawInput().catch(() => undefined);
+}
+
+/**
  * Public / pre-auth endpoints (registration, the token-based client portal).
  * They have no tenant session and do their own scoping (tokens, email, rate
  * limits), so they run in a system DB context that bypasses tenant RLS.
  */
 export const publicProcedure = t.procedure.use(
-  async ({ ctx, next, type, path, meta }) => {
+  async ({ ctx, next, type, path, getRawInput, meta }) => {
+    await waitForWholeCall(getRawInput);
     const effects: PostCommitEffect[] = [];
     const result = await withSystem(ctx.db, async (tx) => {
       const called = await next({
@@ -550,6 +562,7 @@ export const protectedProcedure = t.procedure.use(
         },
       });
     }
+    await waitForWholeCall(getRawInput);
     // Run the whole request in a tenant DB context so Postgres RLS scopes every
     // query to this practice (defense-in-depth behind the app-layer filters).
     const effects: PostCommitEffect[] = [];

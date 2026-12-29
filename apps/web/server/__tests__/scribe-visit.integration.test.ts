@@ -173,6 +173,24 @@ integration("Scribe in a visit", () => {
             ),
           )
           .orderBy(schema.scribeTranscriptSegments.createdAt);
+      /** A phone that loses its connection halfway through a part. */
+      const phoneCutShort = (token: string) =>
+        phoneRoute.POST(
+          new NextRequest(`http://localhost/api/scribe-capture/${token}`, {
+            method: "POST",
+            headers: {
+              "content-type": "application/json",
+              "x-scribe-device": DEVICE_A,
+            },
+            body: new ReadableStream({
+              pull(controller) {
+                controller.error(new Error("aborted"));
+              },
+            }),
+            duplex: "half",
+          } as ConstructorParameters<typeof NextRequest>[1]),
+          { params: Promise.resolve({ token }) },
+        );
       const phonePost = (
         token: string,
         body: unknown,
@@ -431,6 +449,8 @@ integration("Scribe in a visit", () => {
           )
         ).status,
       ).toBe(413);
+      // A refusal ends the recording; after this the phone sends it again.
+      expect((await phoneCutShort(token!)).status).toBe(503);
       expect(mocks.transcribeScribeSegment).toHaveBeenCalledTimes(2);
 
       // While the chart was recording a moment ago, the phone has to wait.

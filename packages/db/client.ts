@@ -2,7 +2,11 @@ import { AsyncLocalStorage } from "node:async_hooks";
 import { drizzle } from "drizzle-orm/postgres-js";
 import postgres, { type Sql } from "postgres";
 import * as schema from "./schema/index";
-import { isPooledDatabaseConnection } from "./connection-policy";
+import {
+  databasePoolMax,
+  databasePoolSize,
+  isPooledDatabaseConnection,
+} from "./connection-policy";
 import { keepValuesOutOfQueryErrors, withoutQueryValues } from "./query-errors";
 
 type DbClient = ReturnType<typeof drizzle<typeof schema>>;
@@ -24,7 +28,6 @@ declare global {
 
 let _pool: CachedDb | null = null;
 
-const DEFAULT_POOL_MAX = 10;
 const NESTED_POOL_MAX = 3;
 
 /**
@@ -50,17 +53,6 @@ function getConnectionString() {
 // Supabase's transaction pooler (PgBouncer, port 6543) does not support the
 // prepared statements postgres-js uses by default, so disable them for pooled
 // connections. Direct/local connections keep prepares on for performance.
-function databasePoolMax(): number | undefined {
-  const raw = process.env.DATABASE_POOL_MAX?.trim();
-  if (!raw) return undefined;
-
-  const value = Number(raw);
-  if (!Number.isInteger(value) || value <= 0) {
-    throw new Error("DATABASE_POOL_MAX must be a positive integer");
-  }
-  return value;
-}
-
 function createDb(url: string, level: number): CachedDb {
   const options: PostgresOptions = isPooledDatabaseConnection(url)
     ? { prepare: false }
@@ -70,7 +62,7 @@ function createDb(url: string, level: number): CachedDb {
     options.max = max;
   }
   if (level > 0) {
-    options.max = Math.min(max ?? DEFAULT_POOL_MAX, NESTED_POOL_MAX);
+    options.max = Math.min(databasePoolSize(), NESTED_POOL_MAX);
   }
 
   keepValuesOutOfQueryErrors();

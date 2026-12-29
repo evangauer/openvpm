@@ -374,10 +374,15 @@ async function handlePost(
     DECISIONS_REQUEST_MAX_BYTES,
   );
   if (!body.ok) {
-    return NextResponse.json(
-      { error: "Request exceeds maximum size" },
-      { status: 413 },
-    );
+    return body.reason === "too_large"
+      ? NextResponse.json(
+          { error: "Request exceeds maximum size" },
+          { status: 413 },
+        )
+      : NextResponse.json(
+          { error: "Your answers didn't arrive whole. Try again." },
+          { status: 400 },
+        );
   }
   let parsed: unknown;
   try {
