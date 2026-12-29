@@ -1,3 +1,4 @@
+import { APICallError, RetryError } from "ai";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { readFileSync } from "node:fs";
 import {
@@ -13,7 +14,10 @@ const mocks = vi.hoisted(() => ({
   draftScribeNote: vi.fn(),
   transcribeScribeSegment: vi.fn(),
   isScribeAudioConfigured: vi.fn(() => true),
-  rateLimit: vi.fn(async () => ({ success: true })),
+  rateLimit: vi.fn(
+    async (): Promise<{ success: boolean; resetAt?: Date }> => ({ success: true }),
+  ),
+  refundRateLimit: vi.fn(async () => undefined),
   recordUsage: vi.fn(async () => undefined),
   readHostedAiAccess: vi.fn(async () => ({
     allowed: true,
@@ -61,6 +65,7 @@ vi.mock("@/lib/scribe/transcribe", async (importOriginal) => ({
 vi.mock("@/lib/rate-limit", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/rate-limit")>()),
   rateLimit: mocks.rateLimit,
+  refundRateLimit: mocks.refundRateLimit,
 }));
 vi.mock("@/lib/billing/usage", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/billing/usage")>()),
@@ -92,6 +97,7 @@ vi.mock("@/lib/scribe/visit-store", async (importOriginal) => ({
 }));
 
 const { scribeRouter } = await import("../routers/scribe");
+const { SoapDraftUnavailableError } = await import("@/lib/ai/soap-draft");
 
 const PRACTICE_ID = "00000000-0000-0000-0000-0000000000aa";
 const USER_ID = "00000000-0000-0000-0000-000000000001";
@@ -458,6 +464,110 @@ describe("scribe drafting", () => {
     });
     expect(mocks.recordUsage).not.toHaveBeenCalled();
     expect(insertValues).not.toHaveBeenCalled();
+  });
+});
+
+describe("drafts included with a recording", () => {
+  const ownRecording = {
+    createdBy: USER_ID,
+    appointmentId: null,
+    source: "browser",
+    audioSeconds: 1,
+    deviceKeyHash: null,
+  };
+
+  it("ends after a day's worth, before the provider is called", async () => {
+    mocks.findRecording.mockResolvedValueOnce(ownRecording);
+    mocks.rateLimit
+      .mockResolvedValueOnce({ success: true })
+      .mockResolvedValueOnce({ success: false });
+
+    await expect(
+      caller(createDb([OPTED_IN]).db).draftFromTranscript({
+        transcript: TRANSCRIPT,
+        recordingKey: RECORDING_KEY,
+      }),
+    ).rejects.toMatchObject({
+      code: "TOO_MANY_REQUESTS",
+      message: expect.stringContaining("drafted many times today"),
+    });
+
+    expect(mocks.rateLimit).toHaveBeenLastCalledWith({
+      key: `scribe-included-draft:${PRACTICE_ID}:${RECORDING_KEY}`,
+      limit: 20,
+      windowMs: 24 * 60 * 60 * 1000,
+    });
+    expect(mocks.draftScribeNote).not.toHaveBeenCalled();
+  });
+
+  const refused = (statusCode?: number) =>
+    new APICallError({
+      message: "No answer",
+      url: "https://ai.example.com",
+      requestBodyValues: {},
+      statusCode,
+    });
+
+  it.each([
+    ["the provider is overloaded", refused(529), true],
+    [
+      "it stays overloaded",
+      new RetryError({
+        message: "Gave up",
+        reason: "maxRetriesExceeded",
+        errors: [refused(529), refused(529)],
+      }),
+      true,
+    ],
+    ["it can't be reached", refused(), true],
+    [
+      "Google refuses our sign-in",
+      Object.assign(new Error("Error code invalid_target"), {
+        response: { status: 400 },
+        code: 400,
+      }),
+      true,
+    ],
+    [
+      "Google's sign-in can't be reached",
+      Object.assign(new Error("request failed"), { code: "ENOTFOUND" }),
+      true,
+    ],
+    ["our time limit ends its work", new DOMException("Too slow", "TimeoutError"), false],
+    ["its answer can't be read", refused(200), false],
+    ["its answer has no note", new SoapDraftUnavailableError(), false],
+  ])("when %s, the draft is given back: %#", async (_when, error, givenBack) => {
+    const resetAt = new Date("2026-05-02T09:00:00Z");
+    mocks.findRecording.mockResolvedValueOnce(ownRecording);
+    mocks.rateLimit
+      .mockResolvedValueOnce({ success: true })
+      .mockResolvedValueOnce({ success: true, resetAt });
+    mocks.draftScribeNote.mockRejectedValueOnce(error);
+
+    await expect(
+      caller(createDb([OPTED_IN]).db).draftFromTranscript({
+        transcript: TRANSCRIPT,
+        recordingKey: RECORDING_KEY,
+      }),
+    ).rejects.toThrow();
+
+    expect(mocks.refundRateLimit.mock.calls).toEqual(
+      givenBack
+        ? [[`scribe-included-draft:${PRACTICE_ID}:${RECORDING_KEY}`, resetAt]]
+        : [],
+    );
+  });
+
+  it("does not limit pasted transcripts, which are counted one by one", async () => {
+    await caller(createDb([OPTED_IN]).db).draftFromTranscript({
+      transcript: TRANSCRIPT,
+    });
+    expect(mocks.rateLimit).toHaveBeenCalledTimes(1);
+    expect(mocks.recordUsage).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({ billableQuantity: 1 }),
+      expect.anything(),
+    );
   });
 });
 

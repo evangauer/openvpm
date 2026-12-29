@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { APICallError } from "ai";
 import { describe, expect, it, vi } from "vitest";
 import { and, eq, sql } from "drizzle-orm";
 import { NextRequest } from "next/server";
@@ -384,6 +385,28 @@ integration("Scribe in a visit", () => {
       expect(draftInput.chart.allergies).toEqual([
         { allergen: "Penicillin", severity: "severe" },
       ]);
+      // One the provider refused isn't counted with the day's two drafts.
+      mocks.draftScribeNote.mockRejectedValueOnce(
+        new APICallError({
+          message: "Overloaded",
+          url: "https://ai.example.com",
+          requestBodyValues: {},
+          statusCode: 529,
+        }),
+      );
+      await expect(
+        caller().scribe.draftVisitNote({ appointmentId: visit!.id }),
+      ).rejects.toMatchObject({ message: "Could not draft the note. Try again." });
+      const [drafts] = await db
+        .select({ count: schema.rateLimitBuckets.count })
+        .from(schema.rateLimitBuckets)
+        .where(
+          eq(
+            schema.rateLimitBuckets.key,
+            `scribe-included-draft:${practice!.id}:${visit!.id}`,
+          ),
+        );
+      expect(drafts).toEqual({ count: 2 });
 
       // --- The phone link ----------------------------------------------------
       const phone = await caller().scribe.startPhoneRecording({

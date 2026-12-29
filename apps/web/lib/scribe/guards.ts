@@ -1,4 +1,5 @@
 import { reservePreviewAi } from "@/lib/billing/preview-reservations";
+import { APICallError, RetryError } from "ai";
 import { and, eq, isNull } from "drizzle-orm";
 import { TRPCError } from "@trpc/server";
 import { auditLog, practices } from "@openpims/db";
@@ -7,7 +8,7 @@ import type { UsageUnit } from "@openpims/db";
 import { readHostedAiAccess } from "@/lib/billing/ai-access";
 import { readUsageAvailability } from "@/lib/billing/usage-limits";
 import { billingEnforced } from "@/lib/billing/plans";
-import { rateLimit } from "@/lib/rate-limit";
+import { rateLimit, refundRateLimit } from "@/lib/rate-limit";
 import {
   lockPracticeForExternalSideEffects,
   RECOVERY_HOLD_BLOCK_MESSAGE,
@@ -60,6 +61,30 @@ export function scribeNotAvailable(): TRPCError {
   });
 }
 
+/**
+ * Notes drafted from one recording or visit in a day. They are included with
+ * the recorded minutes, so without an end one short recording could be used
+ * for drafts all day.
+ */
+export const SCRIBE_INCLUDED_DRAFTS_PER_DAY = 20;
+
+/**
+ * The provider refused, or could not be reached. An answer cut off by our own
+ * time limit is not this: the provider did that work, and is paid for it.
+ */
+function providerRefused(error: unknown): boolean {
+  const cause = RetryError.isInstance(error) ? error.lastError : error;
+  // Without a status, there was no connection.
+  if (APICallError.isInstance(cause)) return (cause.statusCode ?? 503) >= 400;
+  // Signing in to Google comes first and has errors of its own, with the
+  // status of its answer or the name of the network problem.
+  const { response, code } = (cause ?? {}) as {
+    response?: { status?: unknown };
+    code?: unknown;
+  };
+  return typeof response?.status === "number" || typeof code === "string";
+}
+
 /** One browser recording and the note drafted from it share one preview AI action. */
 export function scribeRecordingPreviewKey(recordingKey: string): string {
   return `scribe:recording:${recordingKey}`;
@@ -69,7 +94,8 @@ export function scribeRecordingPreviewKey(recordingKey: string): string {
  * Everything that must hold before a transcript or recording leaves for the AI
  * provider, in the order the in-chart AI draft uses: the Scribe gates, the
  * per-person rate limit, the recovery hold, then hosted AI access re-read
- * under the practice lock.
+ * under the practice lock. Call `failed` with the error if the call then fails:
+ * an included draft the provider refused doesn't count.
  */
 export async function assertMayCallProvider(
   ctx: ScribeContext,
@@ -79,6 +105,8 @@ export async function assertMayCallProvider(
     message: string;
     /** The usage this call spends, checked against a trial's hard cap. */
     unit?: UsageUnit;
+    /** The recording or visit whose included drafts this call is one of. */
+    includedDraftOf?: string;
     /**
      * In a preview, calls with the same key spend one AI action together, so
      * one visit's recording and its draft count once.
@@ -111,6 +139,26 @@ export async function assertMayCallProvider(
   if (!allowance.success) {
     throw new TRPCError({ code: "TOO_MANY_REQUESTS", message: limit.message });
   }
+  let failed = async (_error: unknown): Promise<void> => {};
+  if (limit.includedDraftOf) {
+    const key = `scribe-included-draft:${ctx.practiceId}:${limit.includedDraftOf}`;
+    const included = await rateLimit({
+      key,
+      limit: SCRIBE_INCLUDED_DRAFTS_PER_DAY,
+      windowMs: 24 * 60 * 60 * 1000,
+    });
+    if (!included.success) {
+      throw new TRPCError({
+        code: "TOO_MANY_REQUESTS",
+        message:
+          "This recording has been drafted many times today. Edit the last draft, or try again tomorrow.",
+      });
+    }
+    failed = async (error) => {
+      if (!providerRefused(error)) return;
+      await refundRateLimit(key, included.resetAt).catch(() => undefined);
+    };
+  }
 
   if (!(await lockPracticeForExternalSideEffects(ctx.db, ctx.practiceId))) {
     throw new TRPCError({
@@ -141,6 +189,7 @@ export async function assertMayCallProvider(
   if (aiAccess.reason === "preview") {
     await reservePreviewAi(ctx.practiceId, limit.previewKey);
   }
+  return { failed };
 }
 
 /**
