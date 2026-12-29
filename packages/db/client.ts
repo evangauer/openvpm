@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from "node:async_hooks";
 import { drizzle } from "drizzle-orm/postgres-js";
 import postgres, { type Sql } from "postgres";
 import * as schema from "./schema/index";
@@ -9,6 +10,8 @@ type CachedDb = {
   url: string;
   client: Sql;
   db: DbClient;
+  /** Serves transactions opened while this pool's connection is still held. */
+  nested?: CachedDb;
 };
 
 declare global {
@@ -18,7 +21,22 @@ declare global {
   var __openpimsDb: CachedDb | undefined;
 }
 
-let _db: DbClient | null = null;
+let _pool: CachedDb | null = null;
+
+const DEFAULT_POOL_MAX = 10;
+const NESTED_POOL_MAX = 3;
+
+/**
+ * How many transactions the running code already holds a connection for.
+ *
+ * Some work must commit on its own while a request's transaction is still open:
+ * rate limits, file reservations, usage records. If it took its connection from
+ * the same pool, a handful of requests could each hold one connection while
+ * waiting for a second, and none would ever finish. So a transaction opened
+ * inside another one draws from the next pool. Waiting only ever goes from one
+ * pool to the next, which means the last one always completes.
+ */
+const heldTransactions = new AsyncLocalStorage<number>();
 
 function getConnectionString() {
   const url = process.env.DATABASE_URL;
@@ -42,13 +60,16 @@ function databasePoolMax(): number | undefined {
   return value;
 }
 
-function createDb(url: string): CachedDb {
+function createDb(url: string, level: number): CachedDb {
   const options: PostgresOptions = isPooledDatabaseConnection(url)
     ? { prepare: false }
     : {};
   const max = databasePoolMax();
   if (max) {
     options.max = max;
+  }
+  if (level > 0) {
+    options.max = Math.min(max ?? DEFAULT_POOL_MAX, NESTED_POOL_MAX);
   }
 
   const client = postgres(url, options);
@@ -59,29 +80,44 @@ function createDb(url: string): CachedDb {
   };
 }
 
-function getDb(): DbClient {
+function rootPool(): CachedDb {
   const url = getConnectionString();
 
   if (process.env.NODE_ENV !== "production") {
     const cached = globalThis.__openpimsDb;
     if (cached?.url === url) {
-      return cached.db;
+      return cached;
     }
 
-    const next = createDb(url);
+    const next = createDb(url, 0);
     globalThis.__openpimsDb = next;
-    return next.db;
+    return next;
   }
 
-  if (!_db) {
-    _db = createDb(url).db;
+  return (_pool ??= createDb(url, 0));
+}
+
+function getDb(level: number): DbClient {
+  let pool = rootPool();
+  for (let depth = 1; depth <= level; depth += 1) {
+    pool = pool.nested ??= createDb(pool.url, depth);
   }
-  return _db;
+  return pool.db;
 }
 
 export const db = new Proxy({} as DbClient, {
   get(_target, prop) {
-    return (getDb() as any)[prop];
+    const level = heldTransactions.getStore() ?? 0;
+    const pool = getDb(level);
+    if (prop === "transaction") {
+      const transaction: DbClient["transaction"] = (run, config) =>
+        pool.transaction(
+          (tx) => heldTransactions.run(level + 1, () => run(tx)),
+          config,
+        );
+      return transaction;
+    }
+    return (pool as any)[prop];
   },
 });
 
