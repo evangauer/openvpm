@@ -7,7 +7,7 @@ import { normalizeE164 } from "@/lib/messaging/phone";
 import { idIn, insertBatches } from "@/lib/db/batches";
 import { rowsFromExecute } from "@/lib/db/execute-rows";
 import { refersToAnotherClinic } from "@/lib/backup/own-references";
-import { consentSignaturePngDecodes } from "@/lib/consult/consent-pdf";
+import { isSignaturePng } from "@/lib/consult/signature-png";
 import {
   isPracticeBackupJsonSizeValid,
   PRACTICE_BACKUP_FILE_MAX_BYTES,
@@ -1005,28 +1005,9 @@ function portableSignaturePng(value: unknown): Buffer | null {
     return null;
   }
   const bytes = Buffer.from(value, "base64");
-  if (
-    bytes.length < 24 ||
-    bytes.length > 500_000 ||
-    bytes.toString("base64") !== value ||
-    bytes.readUInt32BE(8) !== 13 ||
-    bytes.toString("ascii", 12, 16) !== "IHDR"
-  ) {
-    return null;
-  }
-  const width = bytes.readUInt32BE(16);
-  const height = bytes.readUInt32BE(20);
-  if (
-    width < 1 ||
-    height < 1 ||
-    width > 2_048 ||
-    height > 2_048 ||
-    width * height > 2_000_000 ||
-    !consentSignaturePngDecodes(`data:image/png;base64,${value}`)
-  ) {
-    return null;
-  }
-  return bytes;
+  return bytes.toString("base64") === value && isSignaturePng(bytes)
+    ? bytes
+    : null;
 }
 
 function validateRestoreRows(

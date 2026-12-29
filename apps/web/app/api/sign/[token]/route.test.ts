@@ -1207,9 +1207,9 @@ describe("POST /api/sign/[token]", () => {
     expect(claimIndex).toBeLessThan(
       ROUTE_SOURCE.indexOf("buildConsentPdfForVersion(", claimIndex),
     );
-    expect(ROUTE_SOURCE.indexOf("consentSignaturePngDecodes(")).toBeLessThan(
-      claimIndex,
-    );
+    const signatureCheck = ROUTE_SOURCE.indexOf("!isSignaturePng(");
+    expect(signatureCheck).toBeGreaterThan(0);
+    expect(signatureCheck).toBeLessThan(claimIndex);
     const renderSource = ROUTE_SOURCE.slice(
       ROUTE_SOURCE.indexOf("const pdf = buildConsentPdfForVersion("),
       ROUTE_SOURCE.indexOf("const reservation = await reserveConsentFile"),
