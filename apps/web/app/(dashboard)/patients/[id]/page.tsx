@@ -110,6 +110,8 @@ import {
 import { PATIENT_SPECIES_EMOJI } from "@/lib/patients/species";
 import { type BodyConditionScale } from "@/lib/ambulatory-workspace";
 import {
+  temperatureInUnit,
+  weightEntryText,
   formatTemperature,
   formatWeight,
   temperatureEntryBounds,
@@ -118,7 +120,8 @@ import {
   weightInputToKilograms,
   type ClinicUnits,
 } from "@/lib/clinic-units";
-import { MALFORMED_ENTRY_MESSAGE, useEntryUnits } from "@/lib/use-entry-units";
+import { MeasurementUnit } from "@/components/records/measurement-unit";
+import { MALFORMED_ENTRY_MESSAGE, useEntryUnits, useUnitChoice } from "@/lib/use-entry-units";
 
 function PatientChartChunkLoading() {
   return (
@@ -482,10 +485,14 @@ export default function PatientDetailPage() {
   } = useEntryUnits(verifiedRecordsSettings?.units.weightEntryUnit ?? null, {
     weightKg,
   });
+  const weightChoice = useUnitChoice(
+    weightEntryUnit ?? "kg",
+    !!weightKg || malformedWeight.length > 0,
+  );
   const canonicalPatientWeight = weightEntryUnit
     ? weightInputToKilograms(
         weightKg,
-        weightEntryUnit,
+        weightChoice.source,
         PATIENT_WEIGHT_MIN_KG,
         PATIENT_WEIGHT_MAX_KG,
       )
@@ -495,6 +502,7 @@ export default function PatientDetailPage() {
       toast.success("Weight recorded");
       setWeightMeasuredAt("");
       void refreshPatientDetail();
+      weightChoice.reset();
       setWeightKg("");
     },
     onError: (err) => toast.error(err.message),
@@ -1547,29 +1555,46 @@ export default function PatientDetailPage() {
               >
                 <div className="flex flex-col gap-3 sm:flex-row sm:items-end sm:justify-between">
                   <div className="w-full sm:max-w-xs">
-                    <label className="mb-1 block text-xs font-medium text-muted-foreground">
-                      Weight ({weightEntryUnit})
+                    <label htmlFor="patient-weight" className="mb-1 block text-xs font-medium text-muted-foreground">
+                      Weight ({weightChoice.unit})
                     </label>
-                    <input
+                    <input id="patient-weight"
                       type="number"
                       name="weightKg"
                       {...(weightEntryUnit
                         ? weightEntryBounds(
-                            weightEntryUnit,
+                            weightChoice.unit,
                             PATIENT_WEIGHT_MIN_KG,
                             PATIENT_WEIGHT_MAX_KG,
                           )
                         : { disabled: true })}
-                      value={weightKg}
+                      {...(weightChoice.switched && canonicalPatientWeight ? { step: "any", min: undefined, max: undefined } : {})}
+                      value={weightChoice.switched && canonicalPatientWeight
+                        ? weightEntryText(canonicalPatientWeight, weightChoice.unit)
+                        : weightKg}
                       required
                       aria-invalid={
                         malformedWeight.length > 0 ||
                         (weightKg.trim().length > 0 &&
                           !isPatientWeightInputValid(canonicalPatientWeight))
                       }
-                      onChange={(event) => setWeightKg(event.target.value)}
+                      onChange={(event) => {
+                        weightChoice.edit(event.target.value);
+                        setWeightKg(event.target.value);
+                      }}
                       className="w-full rounded-md border border-border bg-background px-2 py-1.5 text-sm outline-none focus:ring-2 focus:ring-primary/30"
                     />
+                    {weightEntryUnit && (
+                      <MeasurementUnit
+                        label="Weight unit"
+                        unit={weightChoice.unit}
+                        select={weightChoice.select}
+                        disabled={addWeight.isPending || malformedWeight.length > 0 || (!!weightKg && !isPatientWeightInputValid(canonicalPatientWeight))}
+                        preview={canonicalPatientWeight && !(malformedWeight.length > 0 || (!!weightKg && !isPatientWeightInputValid(canonicalPatientWeight)))
+                          ? formatWeight(canonicalPatientWeight, weightChoice.unit, true)
+                          : ""}
+                      />
+                    )}
                   </div>
                   <label className="block text-xs font-medium text-muted-foreground">
                     Measured at (
@@ -1802,6 +1827,8 @@ function VitalsTab({
       toast.success("Vitals recorded");
       void utils.patients.getById.invalidate();
       utils.vitals.listByPatient.invalidate({ patientId });
+      temperatureChoice.reset();
+      weightChoice.reset();
       setForm(initialVitalsForm());
     },
     onError: (err) => toast.error(err.message),
@@ -1820,9 +1847,19 @@ function VitalsTab({
     temperatureC: form.temperatureC,
     weightKg: form.weightKg,
   });
+  const weightChoice = useUnitChoice(
+    entryUnits?.weightEntryUnit ?? "kg",
+    !!form.weightKg || malformed.includes("weightKg"),
+  );
+  const temperatureChoice = useUnitChoice(
+    entryUnits?.temperatureUnit ?? "C",
+    !!form.temperatureC || malformed.includes("temperatureC"),
+  );
   const set =
     (k: keyof VitalsFormState) => (e: React.ChangeEvent<HTMLInputElement>) => {
       const value = e.target.value;
+      if (k === "weightKg") weightChoice.edit(value);
+      if (k === "temperatureC") temperatureChoice.edit(value);
       setForm((f) => ({ ...f, [k]: value }));
     };
   const num = (v?: string) => {
@@ -1832,11 +1869,11 @@ function VitalsTab({
   };
   const canonicalTemperature = temperatureInputToCelsius(
     form.temperatureC,
-    entryUnits.temperatureUnit,
+    temperatureChoice.source,
   );
   const canonicalWeight = weightInputToKilograms(
     form.weightKg,
-    entryUnits.weightEntryUnit,
+    weightChoice.source,
     VITALS_WEIGHT_MIN_KG,
     VITALS_WEIGHT_MAX_KG,
   );
@@ -1892,20 +1929,31 @@ function VitalsTab({
         >
           <div className="grid grid-cols-2 gap-3 sm:grid-cols-3">
             <div>
-              <label className="mb-1 block text-xs font-medium text-muted-foreground">
-                Temp ({entryUnits.temperatureUnit})
+              <label htmlFor="chart-temperatureC" className="mb-1 block text-xs font-medium text-muted-foreground">
+                Temp ({temperatureChoice.unit})
               </label>
-              <input
+              <input id="chart-temperatureC"
                 type="number"
                 name="temperatureC"
-                {...temperatureEntryBounds(entryUnits.temperatureUnit)}
-                value={form.temperatureC}
+                {...temperatureEntryBounds(temperatureChoice.unit)}
+                value={temperatureChoice.switched && canonicalTemperature
+                  ? String(temperatureInUnit(Number(canonicalTemperature), temperatureChoice.unit))
+                  : form.temperatureC}
                 aria-invalid={
                   malformed.includes("temperatureC") ||
                   !isVitalsOptionalTemperatureInputValid(canonicalTemperature)
                 }
                 onChange={set("temperatureC")}
                 className="w-full rounded-md border border-border bg-background px-2 py-1.5 text-sm outline-none focus:ring-2 focus:ring-primary/30"
+              />
+              <MeasurementUnit
+                label="Temperature unit"
+                unit={temperatureChoice.unit}
+                select={temperatureChoice.select}
+                disabled={record.isPending || malformed.includes("temperatureC") || !isVitalsOptionalTemperatureInputValid(canonicalTemperature)}
+                preview={canonicalTemperature && !(malformed.includes("temperatureC") || !isVitalsOptionalTemperatureInputValid(canonicalTemperature))
+                  ? formatTemperature(canonicalTemperature, temperatureChoice.unit)
+                  : ""}
               />
             </div>
             <div>
@@ -1945,24 +1993,36 @@ function VitalsTab({
               />
             </div>
             <div>
-              <label className="mb-1 block text-xs font-medium text-muted-foreground">
-                Weight ({entryUnits.weightEntryUnit})
+              <label htmlFor="chart-weightKg" className="mb-1 block text-xs font-medium text-muted-foreground">
+                Weight ({weightChoice.unit})
               </label>
-              <input
+              <input id="chart-weightKg"
                 type="number"
                 name="weightKg"
                 {...weightEntryBounds(
-                  entryUnits.weightEntryUnit,
+                  weightChoice.unit,
                   VITALS_WEIGHT_MIN_KG,
                   VITALS_WEIGHT_MAX_KG,
                 )}
-                value={form.weightKg}
+                {...(weightChoice.switched && canonicalWeight ? { step: "any" as const, min: undefined, max: undefined } : {})}
+                value={weightChoice.switched && canonicalWeight
+                  ? weightEntryText(canonicalWeight, weightChoice.unit)
+                  : form.weightKg}
                 aria-invalid={
                   malformed.includes("weightKg") ||
                   !isVitalsOptionalWeightInputValid(canonicalWeight)
                 }
                 onChange={set("weightKg")}
                 className="w-full rounded-md border border-border bg-background px-2 py-1.5 text-sm outline-none focus:ring-2 focus:ring-primary/30"
+              />
+              <MeasurementUnit
+                label="Weight unit"
+                unit={weightChoice.unit}
+                select={weightChoice.select}
+                disabled={record.isPending || malformed.includes("weightKg") || !isVitalsOptionalWeightInputValid(canonicalWeight)}
+                preview={canonicalWeight && !(malformed.includes("weightKg") || !isVitalsOptionalWeightInputValid(canonicalWeight))
+                  ? formatWeight(canonicalWeight, weightChoice.unit, true)
+                  : ""}
               />
             </div>
             <div>

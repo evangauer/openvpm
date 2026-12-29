@@ -59,3 +59,31 @@ export function useEntryUnits<T>(
     },
   };
 }
+
+/**
+ * Switching changes only the view. Keep the original text and its unit until
+ * the next edit so repeated switches never compound rounding errors.
+ */
+export function useUnitChoice<T extends string>(initial: T, hasText: boolean) {
+  const [{ selected, typed }, setChoice] = useState<{
+    selected: T | null;
+    typed: T | null;
+  }>({ selected: null, typed: null });
+  const source = hasText ? (typed ?? initial) : initial;
+  const unit = selected ?? source;
+  return {
+    source,
+    unit,
+    switched: hasText && source !== unit,
+    select: (next: T) =>
+      setChoice((previous) => ({ ...previous, selected: next })),
+    reset: () => setChoice({ selected: null, typed: null }),
+    // Read any selection queued in this batch. Clearing the text releases
+    // its source unit but keeps the user's explicit choice for the next edit.
+    edit: (value: string) =>
+      setChoice((previous) => ({
+        ...previous,
+        typed: value ? (previous.selected ?? initial) : null,
+      })),
+  };
+}

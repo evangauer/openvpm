@@ -105,9 +105,7 @@ export function clinicUnits(practiceSettings: unknown): ClinicUnits {
 
 function isDecimalEntry(value: string, maxDecimals: number): boolean {
   const match = /^(?:\d+(?:\.(\d*))?|\.(\d+))$/.exec(value);
-  return (
-    match !== null && (match[1] ?? match[2] ?? "").length <= maxDecimals
-  );
+  return match !== null && (match[1] ?? match[2] ?? "").length <= maxDecimals;
 }
 
 function toStoredKilograms(value: number, unit: WeightUnit): number {
@@ -156,7 +154,7 @@ export function temperatureInputToCelsius(
     : INVALID_ENTRY;
 }
 
-/** Shortest text in the unit that converts back to exactly the stored kg. */
+/** Compact text that converts back to the stored gram. */
 export function weightEntryText(
   weightKg: number | string,
   unit: WeightUnit,
@@ -166,6 +164,11 @@ export function weightEntryText(
     Number(weightKg),
     STORED_WEIGHT_SCALE,
   );
+  // A gram rounds back from 0.04 oz, but that overstates it by 13%.
+  // Below one imperial unit, keep four significant digits for display.
+  if ((unit === "lb" || unit === "oz") && stored > 0 && stored < kilograms) {
+    return String(Number((stored / kilograms).toPrecision(4)));
+  }
   for (let decimals = 0; decimals < storedDecimals; decimals += 1) {
     const candidate = roundClinicalMeasurement(stored / kilograms, decimals);
     if (toStoredKilograms(candidate, unit) === stored) return String(candidate);
@@ -201,24 +204,53 @@ function formatStored(
   return Number.isFinite(parsed) ? format(parsed) : "—";
 }
 
+export function pairedWeightUnit(unit: WeightUnit): WeightUnit {
+  return ({ kg: "lb", lb: "kg", oz: "g", g: "oz" } as const)[unit];
+}
+
+function weightLabel(
+  kg: number,
+  unit: WeightUnit,
+  precise: boolean,
+  primary = false,
+) {
+  const value = weightInUnit(kg, unit);
+  // Round the secondary kg label from whole grams. Formatting 1.005
+  // directly with toFixed(2) would display 1.00 instead of 1.01.
+  if (unit === "kg" && !primary && !precise && value >= 1) {
+    const hundredths = Math.round(Math.round(value * 1000) / 10);
+    return (hundredths / 100).toFixed(2) + " kg";
+  }
+  const text =
+    precise ||
+    value < 1 ||
+    (primary && unit === "kg" && kg !== roundClinicalMeasurement(kg, 2))
+      ? weightEntryText(kg, unit)
+      : value.toFixed(unit === "g" ? 0 : unit === "oz" ? 1 : 2);
+  return `${text} ${unit}`;
+}
+
 export function formatWeight(
   weightKg: number | string | null | undefined,
   unit: WeightUnit,
+  precise = false,
 ): string {
-  return formatStored(
-    weightKg,
-    (value) => `${weightInUnit(value, unit)} ${unit}`,
-  );
+  return formatStored(weightKg, (kg) => {
+    const other = pairedWeightUnit(unit);
+    return `${weightLabel(kg, unit, precise, true)} (${weightLabel(kg, other, precise)})`;
+  });
 }
 
 export function formatTemperature(
   temperatureC: number | string | null | undefined,
   unit: TemperatureUnit,
 ): string {
-  return formatStored(
-    temperatureC,
-    (value) => `${temperatureInUnit(value, unit)} ${unit}`,
-  );
+  return formatStored(temperatureC, (value) => {
+    const other = unit === "F" ? "C" : "F";
+    const label = (u: TemperatureUnit) =>
+      `${temperatureInUnit(value, u).toFixed(1)} °${u}`;
+    return `${label(unit)} (${label(other)})`;
+  });
 }
 
 /**

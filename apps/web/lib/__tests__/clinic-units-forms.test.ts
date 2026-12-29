@@ -17,6 +17,7 @@ const harness = vi.hoisted(() => ({
     props: Record<string, unknown>;
     children: unknown[];
   }[],
+  pending: false,
   mutate: vi.fn(),
   onSuccess: undefined as undefined | (() => unknown),
 }));
@@ -44,7 +45,7 @@ vi.mock("@/lib/trpc", () => {
   const main = {
     useMutation: (options: { onSuccess?: () => unknown }) => {
       harness.onSuccess = options.onSuccess;
-      return { isPending: false, mutate: harness.mutate };
+      return { isPending: harness.pending, mutate: harness.mutate };
     },
   };
   const other = { useMutation: () => ({ isPending: false }) };
@@ -105,6 +106,7 @@ function call(props: Props, handler: string, event?: unknown): void {
 
 beforeEach(() => {
   harness.cells = [];
+  harness.pending = false;
   harness.mutate.mockReset();
   vi.stubGlobal("React", {
     ...React,
@@ -152,6 +154,14 @@ function openVisitVitals(units: CardProps["units"], canRecord = true) {
   redraw();
   return {
     markup: () => markup,
+    choose: (label: string, value: string) => {
+      const picker = propsOf((props) => props["aria-label"] === label);
+      expect(picker.disabled).toBe(false);
+      call(picker, "onChange", { target: { value } });
+      redraw();
+    },
+    current: (name: string) =>
+      propsOf((props) => props.name === name && props.type === "number").value,
     setUnits: (next: CardProps["units"]) => {
       shownUnits = next;
       redraw();
@@ -163,9 +173,7 @@ function openVisitVitals(units: CardProps["units"], canRecord = true) {
       // React sends a change event only when the reported value changes.
       if (value !== before) {
         call(
-          propsOf(
-            (props) => props.name === name && props.type === "number",
-          ),
+          propsOf((props) => props.name === name && props.type === "number"),
           "onChange",
           { currentTarget: { name, value }, target: { name, value } },
         );
@@ -216,6 +224,114 @@ describe("visit vitals entry", () => {
       });
     },
   );
+
+  it("switches views without reinterpreting text or compounding rounding", async () => {
+    const card = openVisitVitals(US);
+    card.type("weightKg", "26");
+    card.type("temperatureC", "101.4");
+    card.choose("Weight unit", "kg");
+    card.choose("Temperature unit", "C");
+    expect(card.current("weightKg")).toBe("11.793");
+    expect(card.current("temperatureC")).toBe("38.6");
+    card.setUnits(METRIC);
+    card.choose("Temperature unit", "F");
+    expect(card.current("temperatureC")).toBe("101.4");
+    card.choose("Weight unit", "oz");
+    card.choose("Weight unit", "lb");
+    expect(card.current("weightKg")).toBe("26");
+    card.submit();
+    expect(harness.mutate.mock.calls[0]![0]).toMatchObject({
+      weightKg: 11.793,
+      temperatureC: 38.6,
+    });
+    await card.saved();
+    expect(card.markup()).toContain("Weight (kg)");
+    expect(card.markup()).toContain("Temp (C)");
+  });
+
+  it("uses the selected unit for an edit before the next render", () => {
+    const card = openVisitVitals(US);
+    const picker = propsOf((p) => p["aria-label"] === "Weight unit");
+    call(picker, "onChange", { target: { value: "g" } });
+    card.type("weightKg", "5");
+    expect(card.current("weightKg")).toBe("5");
+    card.submit();
+    expect(harness.mutate.mock.calls[0]![0]).toMatchObject({ weightKg: 0.005 });
+  });
+
+  it("previews the exact weight the visit will save", () => {
+    const card = openVisitVitals(US);
+    card.type("weightKg", "26.004");
+    expect(card.markup()).toContain("11.795 kg");
+    card.submit();
+    expect(harness.mutate.mock.calls[0]![0]).toMatchObject({ weightKg: 11.795 });
+  });
+
+  it("saves edits in the chosen unit and preserves a gram through the ounce view", () => {
+    const card = openVisitVitals(US);
+    card.type("weightKg", "26");
+    card.choose("Weight unit", "g");
+    card.type("weightKg", "1");
+    card.choose("Weight unit", "oz");
+    expect(card.current("weightKg")).toBe("0.03527");
+    const field = propsOf((p) => p.name === "weightKg" && p.type === "number");
+    expect(field.step).toBe("any");
+    expect(field.min).toBeUndefined();
+    expect(field.max).toBeUndefined();
+    card.choose("Temperature unit", "C");
+    card.type("temperatureC", "37.2");
+    card.choose("Temperature unit", "F");
+    card.submit();
+    expect(harness.mutate.mock.calls[0]![0]).toMatchObject({
+      weightKg: 0.001,
+      temperatureC: 37.2,
+    });
+  });
+
+  it("locks both unit pickers while the visit is being saved", () => {
+    harness.pending = true;
+    openVisitVitals(US);
+    for (const label of ["Weight unit", "Temperature unit"]) {
+      expect(propsOf((p) => p["aria-label"] === label).disabled).toBe(true);
+    }
+  });
+
+  it("blocks switching on invalid and incomplete entries until clear", () => {
+    const card = openVisitVitals(US);
+    card.choose("Weight unit", "g");
+    for (const text of ["1.5", "1e"]) {
+      card.type("weightKg", text);
+      expect(propsOf((p) => p["aria-label"] === "Weight unit").disabled).toBe(
+        true,
+      );
+      expect(card.saveDisabled()).toBe(true);
+    }
+    card.type("weightKg", "");
+    expect(card.markup()).toContain("Weight (g)");
+    card.choose("Weight unit", "oz");
+  });
+
+  it("keeps chosen units through a clear and retype until a successful save", async () => {
+    const card = openVisitVitals(US);
+    card.choose("Weight unit", "g");
+    card.choose("Temperature unit", "C");
+    card.type("weightKg", "1");
+    card.type("temperatureC", "39");
+    card.type("weightKg", "");
+    card.type("temperatureC", "");
+    expect(card.markup()).toContain("Weight (g)");
+    expect(card.markup()).toContain("Temp (C)");
+    card.type("weightKg", "5");
+    card.type("temperatureC", "38.6");
+    card.submit();
+    expect(harness.mutate.mock.calls[0]![0]).toMatchObject({
+      weightKg: 0.005,
+      temperatureC: 38.6,
+    });
+    await card.saved();
+    expect(card.markup()).toContain("Weight (lb)");
+    expect(card.markup()).toContain("Temp (F)");
+  });
 
   it("stores typed values in the units they were typed under", async () => {
     const card = openVisitVitals(US);
@@ -342,6 +458,11 @@ describe("weight correction", () => {
     redraw(weightUnit);
     return {
       redraw,
+      choose: (value: DialogProps["weightUnit"]) => {
+        const picker = propsOf((props) => props.label === "Weight unit");
+        call(picker, "select", value);
+        redraw(weightUnit);
+      },
       type: (value: string, unit: DialogProps["weightUnit"]) => {
         call(
           propsOf((props) => props.type === "number"),
@@ -363,6 +484,65 @@ describe("weight correction", () => {
           .join(""),
     };
   }
+
+  it("previews the stored grams before submitting a correction in pounds", () => {
+    const dialog = openCorrection("lb");
+    dialog.type("26.004", "lb");
+    const picker = propsOf((props) => props.label === "Weight unit");
+    expect(picker.preview).toContain("11.795 kg");
+    dialog.submit();
+    expect(harness.mutate.mock.calls[0]![0]).toMatchObject({
+      weightKg: "11.795",
+    });
+  });
+
+  it("does not rewrite the saved weight when changing units before a date correction", () => {
+    const dialog = openCorrection("oz");
+    dialog.choose("lb");
+    dialog.choose("g");
+    expect(propsOf((props) => props.type === "number").value).toBe("156");
+    call(
+      propsOf((props) => props.type === "datetime-local"),
+      "onChange",
+      { target: { value: "2024-05-30T12:00" } },
+    );
+    dialog.redraw("oz");
+    dialog.submit();
+    expect(harness.mutate.mock.calls[0]![0]).toMatchObject({
+      weightKg: "0.156",
+      recordedAt: new Date("2024-05-30T12:00:00Z"),
+    });
+  });
+
+  it("keeps the correction unit on clear but resets it when reopened", () => {
+    const dialog = openCorrection("lb");
+    dialog.choose("g");
+    dialog.type("", "lb");
+    const picker = () => propsOf((props) => props.label === "Weight unit");
+    expect(picker().disabled).toBe(false);
+    expect(picker().unit).toBe("g");
+    dialog.type("5", "lb");
+    dialog.submit();
+    expect(harness.mutate.mock.calls[0]![0]).toMatchObject({
+      weightKg: "0.005",
+    });
+    harness.onSuccess?.();
+    dialog.redraw("lb");
+    call(
+      propsOf((props) => props.variant === "ghost"),
+      "onClick",
+    );
+    dialog.redraw("lb");
+    expect(picker().unit).toBe("lb");
+  });
+
+  it("uses the selected correction unit after editing", () => {
+    const dialog = openCorrection("oz");
+    dialog.choose("g");
+    dialog.type("100", "lb");
+    dialog.submit();
+    expect(harness.mutate.mock.calls[0]![0]).toMatchObject({ weightKg: "0.1" });
+  });
 
   it("converts with the unit the dialog opened under", () => {
     const dialog = openCorrection("oz");

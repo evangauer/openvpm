@@ -43,10 +43,17 @@ import { ClinicalCorrectionControl } from "@/components/records/clinical-correct
 import { cn } from "@/lib/utils";
 import { useOnlineStatus } from "@/lib/use-online-status";
 import { useUnsavedChangesGuard } from "@/lib/use-unsaved-changes-guard";
-import { MALFORMED_ENTRY_MESSAGE, useEntryUnits } from "@/lib/use-entry-units";
+import { MeasurementUnit } from "@/components/records/measurement-unit";
+import {
+  MALFORMED_ENTRY_MESSAGE,
+  useEntryUnits,
+  useUnitChoice,
+} from "@/lib/use-entry-units";
 import { type BodyConditionScale } from "@/lib/ambulatory-workspace";
 import {
   STORED_UNITS,
+  temperatureInUnit,
+  weightEntryText,
   formatTemperature,
   formatWeight,
   temperatureEntryBounds,
@@ -133,13 +140,13 @@ function VitalNumberInput({
   value: string;
   min?: number;
   max?: number;
-  step?: number;
+  step?: number | "any";
   valid: boolean;
   disabled?: boolean;
   onChange: React.ChangeEventHandler<HTMLInputElement>;
 }) {
   return (
-    <label className="space-y-1 text-xs font-medium text-muted-foreground">
+    <label className="block space-y-1 text-xs font-medium text-muted-foreground">
       {label}
       <Input
         name={name}
@@ -191,11 +198,21 @@ export function EncounterVitalsCard({
     temperatureC: form.temperatureC,
     weightKg: form.weightKg,
   });
+  const weightChoice = useUnitChoice(
+    entryUnits?.weightEntryUnit ?? "kg",
+    !!form.weightKg || malformed.includes("weightKg"),
+  );
+  const temperatureChoice = useUnitChoice(
+    entryUnits?.temperatureUnit ?? "C",
+    !!form.temperatureC || malformed.includes("temperatureC"),
+  );
   const vitalsQuery = trpc.vitals.listByAppointment.useQuery({
     appointmentId,
   });
   const recordVitals = trpc.vitals.record.useMutation({
     onSuccess: async () => {
+      temperatureChoice.reset();
+      weightChoice.reset();
       setForm({ ...EMPTY_VITALS_FORM });
       toast.success("Visit vitals recorded");
       await Promise.all([
@@ -223,6 +240,8 @@ export function EncounterVitalsCard({
   ) {
     const field = event.currentTarget.name as keyof VitalsFormState;
     const value = event.currentTarget.value;
+    if (field === "weightKg") weightChoice.edit(value);
+    if (field === "temperatureC") temperatureChoice.edit(value);
     setForm((current) => ({ ...current, [field]: value }));
   }
 
@@ -236,12 +255,12 @@ export function EncounterVitalsCard({
   const vitalsReady = Boolean(vitalsQuery.data) && !vitalsQuery.error;
   // Without units the two inputs below are disabled, so both values are blank.
   const canonicalTemperature = entryUnits
-    ? temperatureInputToCelsius(form.temperatureC, entryUnits.temperatureUnit)
+    ? temperatureInputToCelsius(form.temperatureC, temperatureChoice.source)
     : "";
   const canonicalWeight = entryUnits
     ? weightInputToKilograms(
         form.weightKg,
-        entryUnits.weightEntryUnit,
+        weightChoice.source,
         VITALS_WEIGHT_MIN_KG,
         VITALS_WEIGHT_MAX_KG,
       )
@@ -332,11 +351,7 @@ export function EncounterVitalsCard({
           </div>
         ) : null}
         {canRecord ? (
-          <form
-            {...formProps}
-            onSubmit={submitVitals}
-            className="space-y-3"
-          >
+          <form {...formProps} onSubmit={submitVitals} className="space-y-3">
             {!isOnline ? (
               <div
                 className="rounded-md border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-sm text-amber-950 dark:text-amber-100"
@@ -347,21 +362,60 @@ export function EncounterVitalsCard({
               </div>
             ) : null}
             <div className="grid grid-cols-2 gap-3 sm:grid-cols-3">
-              <VitalNumberInput
-                label={
-                  entryUnits ? `Temp (${entryUnits.temperatureUnit})` : "Temp"
-                }
-                name="temperatureC"
-                {...(entryUnits
-                  ? temperatureEntryBounds(entryUnits.temperatureUnit)
-                  : { disabled: true })}
-                value={form.temperatureC}
-                valid={
-                  !malformed.includes("temperatureC") &&
-                  isVitalsOptionalTemperatureInputValid(canonicalTemperature)
-                }
-                onChange={updateField}
-              />
+              <div>
+                <VitalNumberInput
+                  label={
+                    entryUnits ? `Temp (${temperatureChoice.unit})` : "Temp"
+                  }
+                  name="temperatureC"
+                  {...(entryUnits
+                    ? temperatureEntryBounds(temperatureChoice.unit)
+                    : { disabled: true })}
+                  value={
+                    temperatureChoice.switched && canonicalTemperature
+                      ? String(
+                          temperatureInUnit(
+                            Number(canonicalTemperature),
+                            temperatureChoice.unit,
+                          ),
+                        )
+                      : form.temperatureC
+                  }
+                  valid={
+                    !malformed.includes("temperatureC") &&
+                    isVitalsOptionalTemperatureInputValid(canonicalTemperature)
+                  }
+                  onChange={updateField}
+                />
+                {entryUnits && (
+                  <MeasurementUnit
+                    label="Temperature unit"
+                    unit={temperatureChoice.unit}
+                    select={temperatureChoice.select}
+                    disabled={
+                      recordVitals.isPending ||
+                      malformed.includes("temperatureC") ||
+                      !isVitalsOptionalTemperatureInputValid(
+                        canonicalTemperature,
+                      )
+                    }
+                    preview={
+                      canonicalTemperature &&
+                      !(
+                        malformed.includes("temperatureC") ||
+                        !isVitalsOptionalTemperatureInputValid(
+                          canonicalTemperature,
+                        )
+                      )
+                        ? formatTemperature(
+                            canonicalTemperature,
+                            temperatureChoice.unit,
+                          )
+                        : ""
+                    }
+                  />
+                )}
+              </div>
               <VitalNumberInput
                 label="HR (bpm)"
                 name="heartRateBpm"
@@ -384,27 +438,55 @@ export function EncounterVitalsCard({
                 )}
                 onChange={updateField}
               />
-              <VitalNumberInput
-                label={
-                  entryUnits
-                    ? `Weight (${entryUnits.weightEntryUnit})`
-                    : "Weight"
-                }
-                name="weightKg"
-                {...(entryUnits
-                  ? weightEntryBounds(
-                      entryUnits.weightEntryUnit,
-                      VITALS_WEIGHT_MIN_KG,
-                      VITALS_WEIGHT_MAX_KG,
-                    )
-                  : { disabled: true })}
-                value={form.weightKg}
-                valid={
-                  !malformed.includes("weightKg") &&
-                  isVitalsOptionalWeightInputValid(canonicalWeight)
-                }
-                onChange={updateField}
-              />
+              <div>
+                <VitalNumberInput
+                  label={
+                    entryUnits ? `Weight (${weightChoice.unit})` : "Weight"
+                  }
+                  name="weightKg"
+                  {...(entryUnits
+                    ? weightEntryBounds(
+                        weightChoice.unit,
+                        VITALS_WEIGHT_MIN_KG,
+                        VITALS_WEIGHT_MAX_KG,
+                      )
+                    : { disabled: true })}
+                  {...(weightChoice.switched && canonicalWeight
+                    ? { step: "any" as const, min: undefined, max: undefined }
+                    : {})}
+                  value={
+                    weightChoice.switched && canonicalWeight
+                      ? weightEntryText(canonicalWeight, weightChoice.unit)
+                      : form.weightKg
+                  }
+                  valid={
+                    !malformed.includes("weightKg") &&
+                    isVitalsOptionalWeightInputValid(canonicalWeight)
+                  }
+                  onChange={updateField}
+                />
+                {entryUnits && (
+                  <MeasurementUnit
+                    label="Weight unit"
+                    unit={weightChoice.unit}
+                    select={weightChoice.select}
+                    disabled={
+                      recordVitals.isPending ||
+                      malformed.includes("weightKg") ||
+                      !isVitalsOptionalWeightInputValid(canonicalWeight)
+                    }
+                    preview={
+                      canonicalWeight &&
+                      !(
+                        malformed.includes("weightKg") ||
+                        !isVitalsOptionalWeightInputValid(canonicalWeight)
+                      )
+                        ? formatWeight(canonicalWeight, weightChoice.unit, true)
+                        : ""
+                    }
+                  />
+                )}
+              </div>
               <VitalNumberInput
                 label={`BCS (1-${bodyConditionScale})`}
                 name="bodyConditionScore"

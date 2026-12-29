@@ -1,5 +1,7 @@
 "use client";
 
+import { MeasurementUnit } from "@/components/records/measurement-unit";
+import { useUnitChoice } from "@/lib/use-entry-units";
 import { useState } from "react";
 import { toast } from "sonner";
 import { trpc } from "@/lib/trpc";
@@ -12,6 +14,8 @@ import {
 import {
   weightEntryBounds,
   weightEntryHint,
+  formatWeight,
+  weightEntryText,
   type WeightUnit,
 } from "@/lib/clinic-units";
 import {
@@ -48,6 +52,7 @@ export function WeightCorrectionDialog({
   const [weightInput, setWeightInput] = useState(
     weightDisplayInput(weight.weightKg, weightUnit),
   );
+  const [badInput, setBadInput] = useState(false);
   const [measuredAt, setMeasuredAt] = useState("");
   const [reason, setReason] = useState("");
   const correction = trpc.patients.correctWeight.useMutation({
@@ -64,24 +69,23 @@ export function WeightCorrectionDialog({
       ? new Date(weight.recordedAt)
       : dateTimeLocalInputUtcInstant(measuredAt, timeZone)
     : null;
+  const weightChoice = useUnitChoice(entryUnit, !!weightInput || badInput);
   const canonicalWeightKg = correctedWeightKilograms(
     weightInput,
     weight.weightKg,
-    entryUnit,
+    weightChoice.source,
   );
   // The saved weight may not fit the limits for new entries in this unit, and
   // the browser must not block correcting only its date.
-  const weightLimits = isUnchangedWeight(
-    weightInput,
-    weight.weightKg,
-    entryUnit,
-  )
-    ? { step: "any" }
-    : weightEntryBounds(
-        entryUnit,
-        PATIENT_WEIGHT_MIN_KG,
-        PATIENT_WEIGHT_MAX_KG,
-      );
+  const weightLimits =
+    weightChoice.switched ||
+    isUnchangedWeight(weightInput, weight.weightKg, weightChoice.source)
+      ? { step: "any" }
+      : weightEntryBounds(
+          weightChoice.unit,
+          PATIENT_WEIGHT_MIN_KG,
+          PATIENT_WEIGHT_MAX_KG,
+        );
   const weightValid = isPatientWeightInputValid(canonicalWeightKg);
   const valid =
     weightValid &&
@@ -95,7 +99,9 @@ export function WeightCorrectionDialog({
         size="sm"
         disabled={!timeZone}
         onClick={() => {
+          weightChoice.reset();
           setEntryUnit(weightUnit);
+          setBadInput(false);
           setWeightInput(weightDisplayInput(weight.weightKg, weightUnit));
           setMeasuredAt(
             formatDateTimeLocalInputForTimeZone(weight.recordedAt, timeZone),
@@ -139,15 +145,25 @@ export function WeightCorrectionDialog({
               }}
             >
               <label className="block text-sm font-medium">
-                Corrected weight ({entryUnit})
+                Corrected weight ({weightChoice.unit})
                 <input
                   className="mt-1 w-full rounded-md border bg-background p-2"
                   type="number"
                   {...weightLimits}
                   required
-                  value={weightInput}
+                  value={
+                    weightChoice.switched && weightValid
+                      ? weightEntryText(canonicalWeightKg, weightChoice.unit)
+                      : weightInput
+                  }
                   aria-invalid={!weightValid}
-                  onChange={(event) => setWeightInput(event.target.value)}
+                  onInput={(event) =>
+                    setBadInput(event.currentTarget.validity.badInput)
+                  }
+                  onChange={(event) => {
+                    weightChoice.edit(event.target.value);
+                    setWeightInput(event.target.value);
+                  }}
                 />
                 {weightValid ? null : (
                   <span
@@ -155,13 +171,28 @@ export function WeightCorrectionDialog({
                     role="alert"
                   >
                     {weightEntryHint(
-                      entryUnit,
+                      weightChoice.unit,
                       PATIENT_WEIGHT_MIN_KG,
                       PATIENT_WEIGHT_MAX_KG,
                     )}
                   </span>
                 )}
               </label>
+              <MeasurementUnit
+                label="Weight unit"
+                unit={weightChoice.unit}
+                select={weightChoice.select}
+                disabled={
+                  correction.isPending ||
+                  badInput ||
+                  (!!weightInput && !weightValid)
+                }
+                preview={
+                  canonicalWeightKg && !!weightValid
+                    ? formatWeight(canonicalWeightKg, weightChoice.unit, true)
+                    : ""
+                }
+              />
               <label className="block text-sm font-medium">
                 Measured at ({timeZone})
                 <input
