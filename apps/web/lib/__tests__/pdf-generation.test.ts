@@ -28,7 +28,10 @@ describe("medical summary header", () => {
       prescriptions: [],
       generatedDate: "11.07.2026",
     });
-    expect(doc.output()).toContain("/FontFile2");
+    const output = doc.output();
+    expect(output).toContain("/FontFile2");
+    expect(output).not.toContain("????");
+    expect(source).toContain("NotoSans-Regular.ttf");
     expect(source).toContain("NotoSans-Bold.ttf");
     expect(source).toContain("NotoSans-Italic.ttf");
   });

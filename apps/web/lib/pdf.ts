@@ -588,7 +588,7 @@ export function generateMedicalSummaryPdf(data: MedicalSummaryData): jsPDF {
   function sectionHeading(title: string) {
     y = ensureSpace(doc, y, 16);
     y += 4;
-    doc.setFont(FONT, "bold");
+    doc.setFont(medicalFont, "bold");
     doc.setFontSize(12);
     setColor(doc, COLOR_TEAL);
     doc.text(title, PAGE_MARGIN, y);
@@ -607,14 +607,14 @@ export function generateMedicalSummaryPdf(data: MedicalSummaryData): jsPDF {
   drawPawMark(doc, PAGE_MARGIN, y, logoSize);
   y += logoSize + 8;
 
-  doc.setFont(FONT, "bold");
+  doc.setFont(medicalFont, "bold");
   doc.setFontSize(20);
   setColor(doc, COLOR_TEAL);
   const nameLines = doc.splitTextToSize(data.practiceName, CONTENT_WIDTH);
   doc.text(nameLines, PAGE_MARGIN, y);
   y += nameLines.length * 8;
 
-  doc.setFont(FONT, "normal");
+  doc.setFont(medicalFont, "normal");
   doc.setFontSize(9);
   setColor(doc, COLOR_GRAY);
   if (data.practiceAddress) {
@@ -627,7 +627,7 @@ export function generateMedicalSummaryPdf(data: MedicalSummaryData): jsPDF {
   }
   y += 4;
 
-  doc.setFont(FONT, "bold");
+  doc.setFont(medicalFont, "bold");
   doc.setFontSize(16);
   setColor(doc, COLOR_DARK);
   doc.text("MEDICAL RECORD SUMMARY", PAGE_MARGIN, y);
@@ -639,7 +639,7 @@ export function generateMedicalSummaryPdf(data: MedicalSummaryData): jsPDF {
   // ---- Patient Info ---------------------------------------------------------
   sectionHeading("Patient Information");
 
-  doc.setFont(FONT, "normal");
+  doc.setFont(medicalFont, "normal");
   doc.setFontSize(10);
   setColor(doc, COLOR_DARK);
 
@@ -658,10 +658,10 @@ export function generateMedicalSummaryPdf(data: MedicalSummaryData): jsPDF {
   for (const [label, value] of patientFields) {
     if (value === undefined) continue;
     const xPos = col === 0 ? PAGE_MARGIN : colMid;
-    doc.setFont(FONT, "bold");
+    doc.setFont(medicalFont, "bold");
     doc.text(`${label}: `, xPos, y);
     const labelW = doc.getTextWidth(`${label}: `);
-    doc.setFont(FONT, "normal");
+    doc.setFont(medicalFont, "normal");
     doc.text(value, xPos + labelW, y);
     col++;
     if (col === 2) {
@@ -674,27 +674,27 @@ export function generateMedicalSummaryPdf(data: MedicalSummaryData): jsPDF {
   // ---- Owner Info -----------------------------------------------------------
   sectionHeading("Owner Information");
 
-  doc.setFont(FONT, "normal");
+  doc.setFont(medicalFont, "normal");
   doc.setFontSize(10);
   setColor(doc, COLOR_DARK);
 
-  doc.setFont(FONT, "bold");
+  doc.setFont(medicalFont, "bold");
   doc.text("Name: ", PAGE_MARGIN, y);
-  doc.setFont(FONT, "normal");
+  doc.setFont(medicalFont, "normal");
   doc.text(data.clientName, PAGE_MARGIN + doc.getTextWidth("Name: "), y);
   y += 6;
 
   if (data.clientPhone) {
-    doc.setFont(FONT, "bold");
+    doc.setFont(medicalFont, "bold");
     doc.text("Phone: ", PAGE_MARGIN, y);
-    doc.setFont(FONT, "normal");
+    doc.setFont(medicalFont, "normal");
     doc.text(data.clientPhone, PAGE_MARGIN + doc.getTextWidth("Phone: "), y);
     y += 6;
   }
   if (data.clientEmail) {
-    doc.setFont(FONT, "bold");
+    doc.setFont(medicalFont, "bold");
     doc.text("Email: ", PAGE_MARGIN, y);
-    doc.setFont(FONT, "normal");
+    doc.setFont(medicalFont, "normal");
     doc.text(data.clientEmail, PAGE_MARGIN + doc.getTextWidth("Email: "), y);
     y += 6;
   }
@@ -711,10 +711,10 @@ export function generateMedicalSummaryPdf(data: MedicalSummaryData): jsPDF {
       doc.setFillColor(ar, ag, ab);
       doc.rect(PAGE_MARGIN, y - 4, CONTENT_WIDTH, 7, "F");
 
-      doc.setFont(FONT, "bold");
+      doc.setFont(medicalFont, "bold");
       setColor(doc, "#dc2626");
       doc.text(allergy.allergen, PAGE_MARGIN + 2, y);
-      doc.setFont(FONT, "normal");
+      doc.setFont(medicalFont, "normal");
       setColor(doc, COLOR_GRAY);
       doc.text(
         `(${allergy.severity})`,
@@ -743,12 +743,12 @@ export function generateMedicalSummaryPdf(data: MedicalSummaryData): jsPDF {
     doc.setFontSize(10);
     for (const problem of data.problems) {
       y = ensureSpace(doc, y, 8);
-      doc.setFont(FONT, "normal");
+      doc.setFont(medicalFont, "normal");
       setColor(doc, COLOR_DARK);
       let text = `• ${problem.description}`;
       if (problem.onsetDate) text += ` (onset: ${problem.onsetDate})`;
       doc.text(text, PAGE_MARGIN + 2, y);
-      doc.setFont(FONT, "italic");
+      doc.setFont(medicalFont, "italic");
       setColor(doc, COLOR_GRAY);
       doc.text(`[${problem.status}]`, PAGE_WIDTH - PAGE_MARGIN, y, {
         align: "right",
@@ -769,7 +769,7 @@ export function generateMedicalSummaryPdf(data: MedicalSummaryData): jsPDF {
     const [lr, lg, lb] = hexToRgb(COLOR_LIGHT_GRAY);
     doc.setFillColor(lr, lg, lb);
     doc.rect(PAGE_MARGIN, y - 4, CONTENT_WIDTH, 8, "F");
-    doc.setFont(FONT, "bold");
+    doc.setFont(medicalFont, "bold");
     doc.setFontSize(9);
     setColor(doc, COLOR_DARK);
     doc.text("Vaccine", vColName + 2, y);
@@ -777,7 +777,7 @@ export function generateMedicalSummaryPdf(data: MedicalSummaryData): jsPDF {
     doc.text("Next Due", vColNext - 2, y, { align: "right" });
     y += 8;
 
-    doc.setFont(FONT, "normal");
+    doc.setFont(medicalFont, "normal");
     for (const vax of data.vaccinations) {
       y = ensureSpace(doc, y, 7);
       setColor(doc, COLOR_DARK);
@@ -797,7 +797,7 @@ export function generateMedicalSummaryPdf(data: MedicalSummaryData): jsPDF {
     for (const note of notesToShow) {
       y = ensureSpace(doc, y, 30);
 
-      doc.setFont(FONT, "bold");
+      doc.setFont(medicalFont, "bold");
       doc.setFontSize(10);
       setColor(doc, COLOR_DARK);
       doc.text(
@@ -809,7 +809,7 @@ export function generateMedicalSummaryPdf(data: MedicalSummaryData): jsPDF {
       );
       y += 6;
 
-      doc.setFont(FONT, "normal");
+      doc.setFont(medicalFont, "normal");
       doc.setFontSize(8);
       setColor(doc, COLOR_GRAY);
       const attribution = note.imported
@@ -818,7 +818,7 @@ export function generateMedicalSummaryPdf(data: MedicalSummaryData): jsPDF {
       writeWrappedText(attribution, PAGE_MARGIN, CONTENT_WIDTH);
       y += 2;
       if (note.replacementForLabel) {
-        doc.setFont(FONT, "bold");
+        doc.setFont(medicalFont, "bold");
         setColor(doc, COLOR_TEAL);
         writeWrappedText(
           `Signed replacement for retained ${note.replacementForLabel}`,
@@ -839,10 +839,10 @@ export function generateMedicalSummaryPdf(data: MedicalSummaryData): jsPDF {
       for (const [prefix, content] of soapSections) {
         if (!content) continue;
         y = ensureSpace(doc, y, 10);
-        doc.setFont(FONT, "bold");
+        doc.setFont(medicalFont, "bold");
         setColor(doc, COLOR_TEAL);
         doc.text(prefix, PAGE_MARGIN + 4, y);
-        doc.setFont(FONT, "normal");
+        doc.setFont(medicalFont, "normal");
         setColor(doc, COLOR_DARK);
         writeWrappedText(content, PAGE_MARGIN + 14, CONTENT_WIDTH - 14);
         y += 2;
@@ -850,7 +850,7 @@ export function generateMedicalSummaryPdf(data: MedicalSummaryData): jsPDF {
 
       for (const addendum of note.addenda ?? []) {
         y = ensureSpace(doc, y, 14);
-        doc.setFont(FONT, "bold");
+        doc.setFont(medicalFont, "bold");
         setColor(doc, COLOR_TEAL);
         writeWrappedText(
           `Addendum - ${addendum.authorName}, ${addendum.createdAt}`,
@@ -858,7 +858,7 @@ export function generateMedicalSummaryPdf(data: MedicalSummaryData): jsPDF {
           CONTENT_WIDTH - 8,
           5,
         );
-        doc.setFont(FONT, "normal");
+        doc.setFont(medicalFont, "normal");
         setColor(doc, COLOR_DARK);
         writeWrappedText(
           soapSectionText(addendum.content),
@@ -876,7 +876,7 @@ export function generateMedicalSummaryPdf(data: MedicalSummaryData): jsPDF {
 
   if (data.chartNotes !== undefined) {
     sectionHeading("Recent Chart Notes");
-    doc.setFont(FONT, "normal");
+    doc.setFont(medicalFont, "normal");
     doc.setFontSize(9);
     setColor(doc, COLOR_GRAY);
     if (data.chartNotes === null) {
@@ -902,7 +902,7 @@ export function generateMedicalSummaryPdf(data: MedicalSummaryData): jsPDF {
       }
       for (const note of data.chartNotes.items) {
         y = ensureSpace(doc, y, 20);
-        doc.setFont(FONT, "bold");
+        doc.setFont(medicalFont, "bold");
         setColor(doc, COLOR_DARK);
         writeWrappedText(
           `${note.type} - ${note.date}`,
@@ -910,7 +910,7 @@ export function generateMedicalSummaryPdf(data: MedicalSummaryData): jsPDF {
           CONTENT_WIDTH,
           5,
         );
-        doc.setFont(FONT, "normal");
+        doc.setFont(medicalFont, "normal");
         setColor(doc, COLOR_GRAY);
         writeWrappedText(
           `Authored by ${note.authorName}`,
@@ -932,7 +932,7 @@ export function generateMedicalSummaryPdf(data: MedicalSummaryData): jsPDF {
     sectionHeading("Record Corrections");
     for (const correction of data.recordCorrections ?? []) {
       y = ensureSpace(doc, y, 18);
-      doc.setFont(FONT, "bold");
+      doc.setFont(medicalFont, "bold");
       doc.setFontSize(9);
       setColor(doc, COLOR_DARK);
       writeWrappedText(
@@ -940,7 +940,7 @@ export function generateMedicalSummaryPdf(data: MedicalSummaryData): jsPDF {
         PAGE_MARGIN + 4,
         CONTENT_WIDTH - 8,
       );
-      doc.setFont(FONT, "normal");
+      doc.setFont(medicalFont, "normal");
       setColor(doc, COLOR_GRAY);
       writeWrappedText(
         `Entered in error by ${correction.correctedByName} on ${correction.correctedAt}`,
@@ -954,7 +954,7 @@ export function generateMedicalSummaryPdf(data: MedicalSummaryData): jsPDF {
         CONTENT_WIDTH - 8,
       );
       if (correction.replacementLabel) {
-        doc.setFont(FONT, "bold");
+        doc.setFont(medicalFont, "bold");
         setColor(doc, COLOR_TEAL);
         writeWrappedText(
           `Signed replacement: ${correction.replacementLabel}`,
@@ -979,7 +979,7 @@ export function generateMedicalSummaryPdf(data: MedicalSummaryData): jsPDF {
     const [lr2, lg2, lb2] = hexToRgb(COLOR_LIGHT_GRAY);
     doc.setFillColor(lr2, lg2, lb2);
     doc.rect(PAGE_MARGIN, y - 4, CONTENT_WIDTH, 8, "F");
-    doc.setFont(FONT, "bold");
+    doc.setFont(medicalFont, "bold");
     doc.setFontSize(9);
     setColor(doc, COLOR_DARK);
     doc.text("Medication", pColMed + 2, y);
@@ -988,7 +988,7 @@ export function generateMedicalSummaryPdf(data: MedicalSummaryData): jsPDF {
     doc.text("Status", pColStat - 2, y, { align: "right" });
     y += 8;
 
-    doc.setFont(FONT, "normal");
+    doc.setFont(medicalFont, "normal");
     for (const rx of data.prescriptions) {
       y = ensureSpace(doc, y, 7);
       setColor(doc, COLOR_DARK);
@@ -1007,7 +1007,7 @@ export function generateMedicalSummaryPdf(data: MedicalSummaryData): jsPDF {
   for (let i = 1; i <= pageCount; i++) {
     doc.setPage(i);
     const pageHeight = doc.internal.pageSize.getHeight();
-    doc.setFont(FONT, "italic");
+    doc.setFont(medicalFont, "italic");
     doc.setFontSize(8);
     setColor(doc, COLOR_GRAY);
     doc.text(
