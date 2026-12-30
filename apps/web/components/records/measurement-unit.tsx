@@ -27,6 +27,8 @@ export function MeasurementUnit<T extends TemperatureUnit | WeightUnit>({
         className="rounded-md border border-border bg-background px-2 py-1 disabled:opacity-60"
         value={unit}
         disabled={disabled}
+        // A parent input handler can redraw the old unit before change fires.
+        onInput={(event) => event.stopPropagation()}
         onChange={(event) => {
           const next = options.find((option) => option === event.target.value);
           if (next) select(next as T);
