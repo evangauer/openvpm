@@ -33,25 +33,25 @@ describe("weight correction display units", () => {
     }
   });
   it("applies new-entry limits only once the weight is edited", () => {
-    // 0.04 oz is how a stored gram reads; it is too fine for a new entry.
-    expect(weightDisplayInput("0.001", "oz")).toBe("0.04");
-    expect(correctedWeightKilograms("0.04", "10", "oz")).toBe("NaN");
+    // 0.03527 oz is how a stored gram reads; it is too fine for a new entry.
+    expect(weightDisplayInput("0.001", "oz")).toBe("0.03527");
+    expect(correctedWeightKilograms("0.03527", "10", "oz")).toBe("NaN");
     // The stored maximum reads slightly above the pound limit for new entries.
     expect(weightDisplayInput("99999.999", "lb")).toBe("220462.26");
     expect(correctedWeightKilograms("220462.26", "10", "lb")).toBe("NaN");
     expect(correctedWeightKilograms("0.002", "10", "lb")).toBe("NaN");
 
     expect(dialogSource).toMatch(
-      /isUnchangedWeight\(\s+weightInput,\s+weight\.weightKg,\s+entryUnit,\s+\)\s+\? \{ step: "any" \}\s+: weightEntryBounds\(/,
+      /weightChoice\.switched\s+\|\|\s+isUnchangedWeight\(\s*weightInput,\s*weight\.weightKg,\s*weightChoice\.source,?\s*\)\s+\? \{ step: "any" \}\s+: weightEntryBounds\(\s*weightChoice\.unit,/,
     );
     expect(dialogSource).toContain("{...weightLimits}");
   });
-  it("fixes the units when the dialog opens", () => {
+  it("starts each correction in the clinic unit and labels the selected unit", () => {
     expect(dialogSource.match(/setEntryUnit\(/g)).toHaveLength(1);
     expect(dialogSource).toMatch(
-      /onClick=\{\(\) => \{\s+setEntryUnit\(weightUnit\);/,
+      /onClick=\{\(\) => \{\s+weightChoice\.reset\(\);\s+setEntryUnit\(weightUnit\);/,
     );
-    expect(dialogSource).toContain("Corrected weight ({entryUnit})");
+    expect(dialogSource).toContain("Corrected weight ({weightChoice.unit})");
   });
   it("keeps metric inputs and empty values intact for validation", () => {
     expect(correctedWeightKilograms("12.500", "10", "kg")).toBe("12.500");

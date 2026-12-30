@@ -51,6 +51,17 @@ describe("patient trend chart units", () => {
     },
   );
 
+  it("includes the paired range and preserves one-gram differences", () => {
+    const markup = renderToStaticMarkup(
+      React.createElement(WeightTrendChart, {
+        unit: "lb",
+        data: [data[0]!, { ...data[1]!, weightKg: 11.794 }],
+      }),
+    );
+    expect(markup).toContain("26 lb to 26.001 lb");
+    expect(markup).toContain("11.793 kg to 11.794 kg");
+  });
+
   it("gives neighboring stored grams different plotted values", () => {
     for (const unit of WEIGHT_UNITS) {
       for (const startGrams of [1, 90, 11_700, 725_700, 99_999_700]) {
@@ -75,5 +86,6 @@ describe("patient trend chart units", () => {
     expect(source).toContain('dataKey="temperature"');
     expect(source).toContain("name={`Temp ${temperatureUnit}`}");
     expect(source).toContain("temperatureInUnit(point.temperatureC");
+    expect(source).toContain("entry.payload?.dual ?? entry.value");
   });
 });
