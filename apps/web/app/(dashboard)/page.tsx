@@ -452,6 +452,7 @@ export default function DashboardPage() {
                     <p className="text-xs text-muted-foreground">
                       {appt.typeName}
                       {appt.doctorName ? ` with ${appt.doctorName}` : ""}
+                      {appt.doctorLeft ? " (left)" : ""}
                     </p>
                   )}
                 </div>

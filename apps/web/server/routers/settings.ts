@@ -96,6 +96,17 @@ import {
 import { isValidMigrationSource } from "@/lib/import/sources";
 import { parseBookingPageConfig } from "@/lib/booking/page-config";
 import { takeAppointmentSchedulingLock } from "@/lib/scheduling/location";
+import { isOnlyProviderWithHours } from "@/lib/scheduling/provider-availability";
+import {
+  accessHeldBy,
+  accessHeldByFormerStaff,
+  endClientSignInsFrom,
+  endKeysAndWebhooks,
+  passwordsKnownTo,
+  replaceCalendarLink,
+  visitsBookedWith,
+} from "@/lib/staff-access";
+import { withTenant } from "@/lib/tenant-db";
 import { isSharedDemoUser } from "@/lib/demo-access";
 import { billingContactEmail } from "@/lib/billing/contact";
 import {
@@ -492,6 +503,83 @@ async function assertAnotherAdmin(ctx: {
       message: "A practice must keep at least one active admin user.",
     });
   }
+}
+
+const sharedAccessToEndInput = z.object({
+  replaceCalendarLink: z.boolean().optional(),
+  keyIds: z.array(z.string().guid()).max(1000).optional(),
+  webhookIds: z.array(z.string().guid()).max(1000).optional(),
+});
+
+/**
+ * Replaces the calendar link once everything else is saved. It may have to wait
+ * for others in the clinic, and nobody should keep access meanwhile. The answer
+ * is complete when the request is.
+ */
+function replaceCalendarLinkAfterCommit(
+  ctx: {
+    practiceId: string;
+    user: { id: string };
+    ip?: string | null;
+    postCommitEffect: (effect: (rootDb: Database) => Promise<void>) => void;
+  },
+  input: { replaceCalendarLink?: boolean },
+) {
+  const answer = { calendarLinkReplaced: false };
+  if (input.replaceCalendarLink) {
+    ctx.postCommitEffect(async (rootDb) => {
+      answer.calendarLinkReplaced = await withTenant(
+        rootDb,
+        ctx.practiceId,
+        (tx) =>
+          replaceCalendarLink(tx, {
+            practiceId: ctx.practiceId,
+            userId: ctx.user.id,
+            ip: ctx.ip,
+          }),
+      );
+    });
+  }
+  return answer;
+}
+
+/** The person whose account an admin wants to close, if they may. */
+async function staffToDeactivate(ctx: {
+  db: Pick<Database, "select">;
+  practiceId: string;
+  adminId: string;
+  userId: string;
+}) {
+  if (ctx.userId === ctx.adminId) {
+    throw new TRPCError({
+      code: "BAD_REQUEST",
+      message: "You cannot deactivate your own user account.",
+    });
+  }
+
+  const [person] = await ctx.db
+    .select({
+      id: users.id,
+      name: users.name,
+      email: users.email,
+      role: users.role,
+    })
+    .from(users)
+    .where(
+      and(
+        eq(users.id, ctx.userId),
+        eq(users.practiceId, ctx.practiceId),
+        activePracticePredicate(ctx.practiceId),
+        isNull(users.deletedAt),
+      ),
+    )
+    .limit(1);
+  if (!person) {
+    throw new TRPCError({ code: "NOT_FOUND", message: "User not found" });
+  }
+
+  if (person.role === "admin") await assertAnotherAdmin(ctx);
+  return person;
 }
 
 async function assertProviderHasNoActiveAppointments(ctx: {
@@ -2957,99 +3045,97 @@ export const settingsRouter = createRouter({
       return updated;
     }),
 
-  deactivateUser: adminProcedure
+  /** What an admin should know before closing someone's account. */
+  staffDeactivationCheck: adminProcedure
     .input(z.object({ id: z.string().guid() }))
+    .query(async ({ ctx, input }) => {
+      const person = await staffToDeactivate({
+        db: ctx.db,
+        practiceId: ctx.practiceId,
+        adminId: ctx.user.id,
+        userId: input.id,
+      });
+      const [practice] = await ctx.db
+        .select({ timezone: practices.timezone, email: practices.email })
+        .from(practices)
+        .where(activePracticeWhere(ctx.practiceId))
+        .limit(1);
+      const address = (email: string | null) => email?.trim().toLowerCase();
+      return {
+        access: await accessHeldBy(ctx.db, ctx.practiceId, person),
+        // What closing the account doesn't settle.
+        visits: await visitsBookedWith(ctx.db, ctx.practiceId, person.id),
+        timezone: practice!.timezone,
+        passwordsKnown: await passwordsKnownTo(ctx.db, ctx.practiceId, {
+          personId: person.id,
+        }),
+        clinicEmail:
+          address(practice!.email) === address(person.email)
+            ? practice!.email
+            : null,
+        onlyProviderWithHours: await isOnlyProviderWithHours(
+          ctx.db,
+          ctx.practiceId,
+          person.id,
+        ),
+      };
+    }),
+
+  deactivateUser: adminProcedure
+    .input(sharedAccessToEndInput.extend({ id: z.string().guid() }))
     .mutation(async ({ ctx, input }) => {
-      if (input.id === ctx.user.id) {
+      // Everyone who tries the demo works with the same team.
+      if (isSharedDemoUser(ctx.user.email)) {
         throw new TRPCError({
-          code: "BAD_REQUEST",
-          message: "You cannot deactivate your own user account.",
+          code: "FORBIDDEN",
+          message: "The shared demo can only preview removing staff.",
         });
       }
-
       await ctx.db.transaction(async (tx) => {
         await tx.execute(
           sql`select pg_advisory_xact_lock(hashtext(${staffAdminRosterLockKey(
             ctx.practiceId,
           )}::text))`,
         );
+        const person = await staffToDeactivate({
+          db: tx,
+          practiceId: ctx.practiceId,
+          adminId: ctx.user.id,
+          userId: input.id,
+        });
 
-        const [targetUser] = await tx
-          .select({ id: users.id, role: users.role })
-          .from(users)
+        // Whoever leaves must be shut out at once, so visits still booked with
+        // them don't stand in the way. Those stay on the schedule until
+        // someone else takes them.
+        await endKeysAndWebhooks(tx, ctx.practiceId, input);
+        await endClientSignInsFrom(tx, ctx.practiceId, person.id);
+
+        await tx
+          .update(staffSchedules)
+          .set({ deletedAt: new Date() })
           .where(
             and(
-              eq(users.id, input.id),
-              eq(users.practiceId, ctx.practiceId),
-              activePracticePredicate(ctx.practiceId),
-              isNull(users.deletedAt),
-            ),
-          )
-          .limit(1);
-
-        if (!targetUser) {
-          throw new TRPCError({ code: "NOT_FOUND", message: "User not found" });
-        }
-
-        if (targetUser.role === "admin") {
-          await assertAnotherAdmin({
-            db: tx,
-            practiceId: ctx.practiceId,
-            userId: input.id,
-          });
-        }
-
-        const [activeAppointment] = await tx
-          .select({ id: appointments.id })
-          .from(appointments)
-          .where(
-            and(
-              eq(appointments.doctorId, input.id),
-              eq(appointments.practiceId, ctx.practiceId),
-              activePracticePredicate(ctx.practiceId),
-              isNull(appointments.deletedAt),
-              inArray(appointments.status, activeSchedulingStatuses),
-            ),
-          )
-          .limit(1);
-
-        if (activeAppointment) {
-          throw new TRPCError({
-            code: "BAD_REQUEST",
-            message:
-              "Cannot deactivate a staff member assigned to active appointments.",
-          });
-        }
-
-        const [activeSchedule] = await tx
-          .select({ id: staffSchedules.id })
-          .from(staffSchedules)
-          .where(
-            and(
-              eq(staffSchedules.userId, input.id),
+              eq(staffSchedules.userId, person.id),
               eq(staffSchedules.practiceId, ctx.practiceId),
-              activePracticePredicate(ctx.practiceId),
               isNull(staffSchedules.deletedAt),
             ),
-          )
-          .limit(1);
+          );
 
-        if (activeSchedule) {
-          throw new TRPCError({
-            code: "BAD_REQUEST",
-            message:
-              "Cannot deactivate a staff member with an active staff schedule.",
-          });
-        }
+        // Deactivation must revoke every outstanding credential in the same
+        // transaction as the user row. Otherwise a pending invite, reset, or
+        // verification link could become usable after a later restoration.
+        // Before the user row, in the order accepting an invitation locks them.
+        await tx.delete(authTokens).where(eq(authTokens.userId, person.id));
 
         const [updated] = await tx
           .update(users)
-          .set({ deletedAt: new Date(), sessionVersion: bumpSessionVersion() })
+          // The database's clock, like the activity log's, so the two compare.
+          .set({ deletedAt: sql`now()`, sessionVersion: bumpSessionVersion() })
           .where(
             and(
-              eq(users.id, input.id),
+              eq(users.id, person.id),
               eq(users.practiceId, ctx.practiceId),
-              eq(users.role, targetUser.role),
+              eq(users.role, person.role),
               activePracticePredicate(ctx.practiceId),
               isNull(users.deletedAt),
             ),
@@ -3061,14 +3147,33 @@ export const settingsRouter = createRouter({
             message: "Staff member changed. Refresh and try again.",
           });
         }
-
-        // Deactivation must revoke every outstanding credential in the same
-        // transaction as the user row. Otherwise a pending invite, reset, or
-        // verification link could become usable after a later restoration.
-        await tx.delete(authTokens).where(eq(authTokens.userId, input.id));
       });
-      await syncBillingAfterStaffChange(ctx.db, ctx.practiceId);
-      return { success: true };
+      // Only once the person is shut out. Both can take long, and until this is
+      // saved everything still works for whoever leaves.
+      const answer = replaceCalendarLinkAfterCommit(ctx, input);
+      ctx.postCommitEffect((rootDb) =>
+        withTenant(rootDb, ctx.practiceId, (tx) =>
+          syncBillingAfterStaffChange(tx, ctx.practiceId),
+        ),
+      );
+      return answer;
+    }),
+
+  /** What people who left may still have. */
+  formerStaffAccess: adminProcedure.query(async ({ ctx }) => ({
+    access: await accessHeldByFormerStaff(ctx.db, ctx.practiceId),
+    passwordsKnown: await passwordsKnownTo(
+      ctx.db,
+      ctx.practiceId,
+      "former staff",
+    ),
+  })),
+
+  endFormerStaffAccess: adminProcedure
+    .input(sharedAccessToEndInput)
+    .mutation(async ({ ctx, input }) => {
+      await endKeysAndWebhooks(ctx.db, ctx.practiceId, input);
+      return replaceCalendarLinkAfterCommit(ctx, input);
     }),
 
   restoreUser: adminProcedure

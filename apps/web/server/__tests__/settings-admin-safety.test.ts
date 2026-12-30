@@ -63,7 +63,6 @@ const TYPE_ID = "00000000-0000-0000-0000-000000000003";
 const ROOM_ID = "00000000-0000-0000-0000-000000000004";
 const APPOINTMENT_ID = "00000000-0000-0000-0000-000000000005";
 const WAITLIST_ID = "00000000-0000-0000-0000-000000000006";
-const SCHEDULE_ID = "00000000-0000-0000-0000-000000000007";
 const LOCATION_ID = "00000000-0000-0000-0000-000000000008";
 
 function callerWithDb(db: Record<string, unknown>, role = "admin") {
@@ -952,7 +951,7 @@ describe("settings admin stale target safety", () => {
     });
   });
 
-  it("requires an active practice for staff reads, writes, and deactivation dependencies", () => {
+  it("requires an active practice for staff reads and writes", () => {
     const staffBlock = SETTINGS_SOURCE.match(
       /\/\/ ── Staff \/ Users[\s\S]+?\/\/ ── Appointment Types/,
     )?.[0];
@@ -961,15 +960,9 @@ describe("settings admin stale target safety", () => {
     expect(
       staffBlock?.match(/activePracticePredicate\(ctx\.practiceId\)/g)
         ?.length ?? 0,
-    ).toBeGreaterThanOrEqual(10);
+    ).toBeGreaterThanOrEqual(8);
     expect(staffBlock).toMatch(
       /eq\(users\.practiceId, ctx\.practiceId\),\s+activePracticePredicate\(ctx\.practiceId\),\s+isNull\(users\.deletedAt\)/,
-    );
-    expect(staffBlock).toMatch(
-      /eq\(appointments\.practiceId, ctx\.practiceId\),\s+activePracticePredicate\(ctx\.practiceId\),\s+isNull\(appointments\.deletedAt\)/,
-    );
-    expect(staffBlock).toMatch(
-      /eq\(staffSchedules\.practiceId, ctx\.practiceId\),\s+activePracticePredicate\(ctx\.practiceId\),\s+isNull\(staffSchedules\.deletedAt\)/,
     );
     expect(staffBlock).toContain("activePracticeWhere(ctx.practiceId)");
     expect(staffBlock).toContain("eq(users.role, targetUser.role)");
@@ -1033,6 +1026,35 @@ describe("settings admin stale target safety", () => {
     expect(syncPracticeSubscriptionQuantities).not.toHaveBeenCalled();
   });
 
+  it("keeps the shared demo's team, whoever tries it", async () => {
+    vi.stubEnv("NEXT_PUBLIC_DEMO_MODE", "true");
+    try {
+      const { db, transaction } = createDb();
+      const visitor = settingsRouter.createCaller({
+        db,
+        session: {
+          user: {
+            id: USER_ID,
+            email: "admin@neighborhoodvet.example.com",
+            name: "Practice Admin",
+            role: "admin",
+            practiceId: PRACTICE_ID,
+          },
+        },
+      } as never);
+      await expect(
+        visitor.deactivateUser({ id: STAFF_ID }),
+      ).rejects.toMatchObject({
+        code: "FORBIDDEN",
+        message: "The shared demo can only preview removing staff.",
+      });
+      // Only the request's own transaction.
+      expect(transaction).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
   it("does not sync billing after stale staff deactivation", async () => {
     const { db, updateSet } = createDb({ selectResults: [[]] });
 
@@ -1057,42 +1079,9 @@ describe("settings admin stale target safety", () => {
     expect(syncPracticeSubscriptionQuantities).not.toHaveBeenCalled();
   });
 
-  it("rejects staff deactivation when active appointments are assigned", async () => {
-    const { db, updateSet } = createDb({
-      selectResults: [
-        [{ id: STAFF_ID, role: "veterinarian" }],
-        [{ id: APPOINTMENT_ID }],
-      ],
-    });
-
-    await expect(
-      callerWithDb(db).deactivateUser({ id: STAFF_ID }),
-    ).rejects.toMatchObject({ code: "BAD_REQUEST" });
-
-    expect(updateSet).not.toHaveBeenCalled();
-    expect(syncPracticeSubscriptionQuantities).not.toHaveBeenCalled();
-  });
-
-  it("rejects staff deactivation when an active staff schedule is assigned", async () => {
-    const { db, updateSet } = createDb({
-      selectResults: [
-        [{ id: STAFF_ID, role: "veterinarian" }],
-        [],
-        [{ id: SCHEDULE_ID }],
-      ],
-    });
-
-    await expect(
-      callerWithDb(db).deactivateUser({ id: STAFF_ID }),
-    ).rejects.toMatchObject({ code: "BAD_REQUEST" });
-
-    expect(updateSet).not.toHaveBeenCalled();
-    expect(syncPracticeSubscriptionQuantities).not.toHaveBeenCalled();
-  });
-
   it("rejects staff deactivation when the observed role changes", async () => {
     const { db, updateSet } = createDb({
-      selectResults: [[{ id: STAFF_ID, role: "front_desk" }], [], []],
+      selectResults: [[{ id: STAFF_ID, role: "front_desk" }]],
       updatedRows: [],
     });
 
@@ -1101,8 +1090,8 @@ describe("settings admin stale target safety", () => {
     ).rejects.toMatchObject({ code: "CONFLICT" });
 
     expect(db.execute).toHaveBeenCalled();
-    expect(updateSet).toHaveBeenCalledWith({
-      deletedAt: expect.any(Date),
+    expect(updateSet).toHaveBeenLastCalledWith({
+      deletedAt: expect.anything(),
       sessionVersion: expect.anything(),
     });
     expect(syncPracticeSubscriptionQuantities).not.toHaveBeenCalled();
@@ -1110,13 +1099,13 @@ describe("settings admin stale target safety", () => {
 
   it("revokes outstanding auth tokens atomically when staff are deactivated", async () => {
     const { db, deleteFrom, deleteWhere } = createDb({
-      selectResults: [[{ id: STAFF_ID, role: "viewer" }], [], []],
+      selectResults: [[{ id: STAFF_ID, role: "viewer" }]],
       updatedRows: [{ id: STAFF_ID }],
     });
 
     await expect(
       callerWithDb(db).deactivateUser({ id: STAFF_ID }),
-    ).resolves.toEqual({ success: true });
+    ).resolves.toEqual({ calendarLinkReplaced: false });
 
     expect(deleteFrom).toHaveBeenCalledTimes(1);
     expect(deleteWhere).toHaveBeenCalledTimes(1);
@@ -1435,30 +1424,14 @@ describe("settings scheduling metadata delete safety", () => {
     );
   });
 
-  it("guards staff deactivation with admin and active appointment checks", () => {
+  it("guards staff deactivation with an admin roster lock", () => {
     const deactivateBlock = SETTINGS_SOURCE.match(
       /deactivateUser:[\s\S]+?restoreUser:/,
     )?.[0];
 
-    expect(deactivateBlock).toContain("input.id === ctx.user.id");
     expect(deactivateBlock).toContain("pg_advisory_xact_lock");
-    expect(deactivateBlock).toContain('targetUser.role === "admin"');
-    expect(deactivateBlock).toContain("await assertAnotherAdmin({");
-    expect(deactivateBlock).toContain("eq(users.role, targetUser.role)");
-    expect(deactivateBlock).toContain("eq(appointments.doctorId, input.id)");
-    expect(deactivateBlock).toContain(
-      "eq(appointments.practiceId, ctx.practiceId)",
-    );
-    expect(deactivateBlock).toContain(
-      "inArray(appointments.status, activeSchedulingStatuses)",
-    );
-    expect(deactivateBlock).toContain("eq(staffSchedules.userId, input.id)");
-    expect(deactivateBlock).toContain(
-      "eq(staffSchedules.practiceId, ctx.practiceId)",
-    );
-    expect(deactivateBlock).toContain("isNull(staffSchedules.deletedAt)");
-    expect(deactivateBlock).toContain("tx.delete(authTokens)");
-    expect(deactivateBlock).toContain("eq(authTokens.userId, input.id)");
+    expect(deactivateBlock).toContain("await staffToDeactivate({");
+    expect(deactivateBlock).toContain("eq(users.role, person.role)");
   });
 
   it("guards staff role demotions with an admin roster lock", () => {
