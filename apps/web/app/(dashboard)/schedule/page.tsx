@@ -265,6 +265,12 @@ function buildOverlapLayout(
   );
 }
 
+/** Names the visit's doctor, and says so when that person has left. */
+function doctorLabel(appointment: Appointment): string {
+  const name = appointment.doctorName ?? "Doctor";
+  return appointment.doctorLeft ? `${name} (left)` : name;
+}
+
 /**
  * One lane per doctor for the day view, derived from the day's own
  * appointments (works even when the only provider is the practice admin).
@@ -279,9 +285,10 @@ function buildDayLanes(
     const existing = byDoctor.get(key);
     if (existing) {
       existing.appointments.push(appt);
+      if (appt.doctorLeft) existing.label = doctorLabel(appt);
     } else {
       byDoctor.set(key, {
-        label: appt.doctorId ? appt.doctorName ?? "Doctor" : "Team",
+        label: appt.doctorId ? doctorLabel(appt) : "Team",
         appointments: [appt],
       });
     }
@@ -376,6 +383,7 @@ type Appointment = {
   clientId: string | null;
   doctorName: string | null;
   doctorId: string | null;
+  doctorLeft: boolean;
   typeName: string | null;
   typeColor: string | null;
   typeDuration: number | null;
@@ -809,7 +817,7 @@ function PhoneAgenda({
                   .filter(Boolean)
                   .join(" ");
                 const careTeam = providerDisplayName(
-                  appointment.doctorName,
+                  appointment.doctorName && doctorLabel(appointment),
                   "Team",
                 );
                 const place = [
@@ -1393,7 +1401,10 @@ function AppointmentDetailPopover({
     statusActions.push({ label: "Reopen", status: "scheduled", variant: "outline" });
   }
   const visibleStatusActions = canUpdateStatus ? statusActions : [];
+  const needsNewDoctor =
+    appointment.doctorLeft && rescheduleDoctorId === appointment.doctorId;
   const canSubmitReschedule =
+    !needsNewDoctor &&
     isAppointmentDateInputValid(rescheduleDate) &&
     isAppointmentDurationInputValid(rescheduleDuration) &&
     !resourceOptionsUnavailable &&
@@ -1470,7 +1481,7 @@ function AppointmentDetailPopover({
             {appointment.doctorName && (
               <div className="flex items-center gap-2 text-muted-foreground">
                 <User className="h-3.5 w-3.5" />
-                <span>{providerDisplayName(appointment.doctorName)}</span>
+                <span>{providerDisplayName(doctorLabel(appointment))}</span>
               </div>
             )}
             {appointment.locationName && (
@@ -1506,6 +1517,14 @@ function AppointmentDetailPopover({
               <p className="rounded-md bg-amber-50 px-2.5 py-2 text-xs text-amber-900">
                 Assign a doctor before confirming or checking in this appointment
                 request.
+              </p>
+            )}
+            {appointment.doctorLeft && (
+              <p className="rounded-md bg-amber-50 px-2.5 py-2 text-xs text-amber-900">
+                This doctor has left the clinic.
+                {canManageSchedule && canMoveAppointment
+                  ? " Choose another one under Edit appointment."
+                  : null}
               </p>
             )}
           </div>
@@ -1618,6 +1637,11 @@ function AppointmentDetailPopover({
                   className="mt-1 h-9 w-full rounded-md border border-input bg-background px-3 text-sm focus:outline-none focus:ring-2 focus:ring-ring disabled:opacity-60"
                 >
                   <option value="">Unassigned</option>
+                  {appointment.doctorLeft && appointment.doctorId ? (
+                    <option value={appointment.doctorId} disabled>
+                      {providerDisplayName(doctorLabel(appointment))}
+                    </option>
+                  ) : null}
                   {eligibleRescheduleDoctors.map((doctor) => (
                     <option key={doctor.id} value={doctor.id}>
                       {providerDisplayName(doctor.name)}
@@ -2725,12 +2749,27 @@ function SchedulePageContent() {
     return { startDate: dateKey, endDate: dateKey };
   }, [currentDate, monthDays, view, weekDays]);
 
+  const { data: doctors } = trpc.appointments.listDoctors.useQuery();
+  const { data: formerDoctors } =
+    trpc.appointments.listFormerDoctors.useQuery();
+  const filterDoctors = [
+    ...(doctors ?? []),
+    ...(formerDoctors ?? []).map(({ id, name }) => ({
+      id,
+      name: `${name} (left)`,
+    })),
+  ];
+  // A doctor who left is no choice anymore once others took all their visits.
+  const doctorFilterId = filterDoctors.find(
+    (doctor) => doctor.id === doctorFilter,
+  )?.id;
+
   const { data: appointmentsData, isLoading, error } =
     trpc.appointments.list.useQuery(
       {
         startDate: queryRangeInput.startDate,
         endDate: queryRangeInput.endDate,
-        doctorId: doctorFilter !== "all" ? doctorFilter : undefined,
+        doctorId: doctorFilterId,
         locationId: locationFilter !== "all" ? locationFilter : undefined,
       },
       {
@@ -2757,7 +2796,6 @@ function SchedulePageContent() {
   const verifiedAppointmentsData =
     error || appointmentsMissing || !appointmentsData ? null : appointmentsData;
 
-  const { data: doctors } = trpc.appointments.listDoctors.useQuery();
   const scheduleLocations = scheduleLocationsQuery.data ?? [];
   const appointments = useMemo(
     () => sortAppointments(verifiedAppointmentsData ?? []),
@@ -2794,12 +2832,17 @@ function SchedulePageContent() {
   });
 
   const utils = trpc.useUtils();
+  const refreshSchedule = () => {
+    utils.appointments.list.invalidate();
+    // With their last visit gone, a doctor who left is no choice anymore.
+    utils.appointments.listFormerDoctors.invalidate();
+  };
 
   const deleteAppointment = trpc.appointments.delete.useMutation({
     onSuccess: () => {
       toast.success("Appointment deleted from the schedule");
       setSelectedAppointment(null);
-      utils.appointments.list.invalidate();
+      refreshSchedule();
       utils.dashboard.invalidate();
     },
     onError: (error) => toast.error(error.message),
@@ -2813,7 +2856,7 @@ function SchedulePageContent() {
           : "Appointment updated"
       );
       setSelectedAppointment(null);
-      utils.appointments.list.invalidate();
+      refreshSchedule();
     },
     onError: (err) => {
       toast.error(err.message);
@@ -2830,7 +2873,7 @@ function SchedulePageContent() {
             : `Cancelled ${result.cancelledCount} future appointments in the recurring series`;
       toast.success(message);
       setSelectedAppointment(null);
-      utils.appointments.list.invalidate();
+      refreshSchedule();
     },
     onError: (err) => {
       toast.error(err.message);
@@ -2844,11 +2887,7 @@ function SchedulePageContent() {
   ) => {
     updateStatus.mutate(
       { id, status, confirmationContactMethod },
-      {
-        onSuccess: () => {
-          utils.appointments.list.invalidate();
-        },
-      }
+      { onSuccess: refreshSchedule }
     );
   };
 
@@ -3073,12 +3112,12 @@ function SchedulePageContent() {
           <div className="relative min-w-0 flex-1 sm:flex-none">
             <Filter className="absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-muted-foreground pointer-events-none" />
             <select
-              value={doctorFilter}
+              value={doctorFilterId ?? "all"}
               onChange={(e) => setDoctorFilter(e.target.value)}
               className="h-11 w-full min-w-0 appearance-none rounded-md border border-input bg-background pl-8 pr-8 text-xs focus:outline-none focus:ring-2 focus:ring-ring sm:h-9 sm:w-auto"
             >
               <option value="all">All Doctors</option>
-              {doctors?.map((doc) => (
+              {filterDoctors.map((doc) => (
                 <option key={doc.id} value={doc.id}>
                   {providerDisplayName(doc.name)}
                 </option>

@@ -310,6 +310,13 @@ const HOSTED_READ_ONLY_MUTATION_ALLOWLIST = new Set([
   // Saving a setup cursor/dismissal must remain possible before checkout.
   // This procedure cannot change clinic records or start provider work.
   "settings.setJourneyProgress",
+  // Taking access away must always be possible. What someone who left kept
+  // goes on reading the clinic's records while the clinic itself is read-only.
+  "settings.deactivateUser",
+  "settings.endFormerStaffAccess",
+  "appointments.rotateCalendarFeed",
+  "apiKeys.revoke",
+  "webhooks.delete",
   "subscription.createCheckout",
   "subscription.openBillingPortal",
   // Platform-operator tooling must keep working even when the operator's own
