@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { eq, and, isNull, desc, sql, ne } from "drizzle-orm";
+import { eq, and, isNotNull, isNull, desc, sql, ne } from "drizzle-orm";
 import { TRPCError } from "@trpc/server";
 import { createRouter, portalProcedure, publicProcedure } from "../trpc";
 import {
@@ -20,6 +20,7 @@ import {
 } from "@openpims/db";
 import { users } from "@openpims/db";
 import { rateLimit } from "@/lib/rate-limit";
+import { stillBooked } from "@/lib/staff-access";
 import {
   appointmentCreatedWebhookPayload,
   dispatchAppointmentWebhookAfterCommit,
@@ -688,7 +689,11 @@ export const portalRouter = createRouter({
           )`,
           patientName: patients.name,
           patientSpecies: patients.species,
-          doctorName: users.name,
+          // Nobody should expect a doctor who has left the clinic.
+          doctorName: sql<string | null>`case when ${and(
+            isNotNull(users.deletedAt),
+            stillBooked(client.practiceId),
+          )} then null else ${users.name} end`,
           typeName: appointmentTypes.name,
           locationName: locations.name,
           locationId: appointments.locationId,

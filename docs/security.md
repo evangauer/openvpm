@@ -48,6 +48,10 @@ Public links are capability URLs: possession of the unguessable token is the cre
 - Client portal sign-in links (`/portal/access/<token>`) work once, for 15 minutes. Opening one starts a session that shows only that client's own data. It ends after 30 minutes without use, after seven days, or at sign-out.
 - The practice calendar feed (`/api/calendar/<token>`) uses a unique practice-level token that can be rotated, which invalidates every previously shared URL.
 
+The calendar feed, API keys, and webhooks belong to the practice, not to the person who copied or made them. Deactivating a staff account therefore lists the ones that person may still have and ends them in the same step, unless an admin keeps them. It also ends client portal sign-ins opened with a link that person made. **Settings → Staff** shows what people who left earlier may still have.
+
+An admin who adds a colleague under **Add Staff** chooses their first password and still knows it after leaving. The same window and page name colleagues who haven't set their own since. Invitations by email avoid this, because the invited person chooses the password.
+
 ## Authentication
 
 Passwords are hashed with bcrypt. All dashboard routes require an authenticated session, enforced in middleware. API keys are stored as bcrypt hashes with an indexed lookup prefix; the raw key is shown once and never persisted.
