@@ -8,6 +8,7 @@
  */
 export const LANGUAGES = {
   en: { name: "English", reviewed: true },
+  uk: { name: "Українська", reviewed: false },
   "es-419": { name: "Español (Latinoamérica)", reviewed: false },
   it: { name: "Italiano", reviewed: false },
 } as const;
