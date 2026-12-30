@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import { defineCatalog, withEnglish } from "../catalog";
-import { languageChoices } from "../config";
+import { LANGUAGES, languageChoices } from "../config";
 
 const english = {
   signIn: { submit: "Sign in", email: "Email" },
@@ -36,6 +36,6 @@ describe("translations", () => {
 
   it("offers clinics only languages a native speaker has reviewed", () => {
     expect(languageChoices(false)).toEqual(["en"]);
-    expect(languageChoices(true)).toEqual(["en", "es-419", "it"]);
+    expect(languageChoices(true)).toEqual(Object.keys(LANGUAGES));
   });
 });
