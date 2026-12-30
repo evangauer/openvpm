@@ -159,26 +159,41 @@ describe("weight entry", () => {
 });
 
 describe("weight display", () => {
-  it("reads back what was typed", () => {
-    for (const [value, unit] of [
-      ["12.345", "kg"],
-      ["26", "lb"],
-      ["1.25", "lb"],
-      ["1600", "lb"],
-      ["5.5", "oz"],
-      ["850", "g"],
-    ] as const) {
-      expect(formatWeight(vitalsKg(value, unit), unit)).toBe(
-        `${value} ${unit}`,
-      );
+  it.each([
+    ["12.345", "kg", "12.345 kg (27.22 lb)"],
+    ["26", "lb", "26.00 lb (11.79 kg)"],
+    ["1.25", "lb", "1.25 lb (0.567 kg)"],
+    ["1600", "lb", "1600.00 lb (725.75 kg)"],
+    ["5.5", "oz", "5.5 oz (156 g)"],
+    ["850", "g", "850 g (30.0 oz)"],
+  ] as const)("shows %s %s first with its equivalent", (value, unit, expected) => {
+    expect(formatWeight(vitalsKg(value, unit), unit)).toBe(expected);
+  });
+
+  it("rounds paired history from grams and keeps the exact kg preview", () => {
+    expect(formatWeight(1.005, "lb")).toBe("2.22 lb (1.01 kg)");
+    expect(formatWeight(11.795, "lb")).toBe("26.00 lb (11.80 kg)");
+    expect(formatWeight(1.005, "lb", true)).toContain("(1.005 kg)");
+    expect(formatWeight(11.795, "lb", true)).toContain("(11.795 kg)");
+  });
+
+  it("keeps sub-unit conversions within 0.05% for small patients", () => {
+    for (const unit of ["lb", "oz"] as const) {
+      const gramsPerUnit = unit === "lb" ? 453.59237 : 453.59237 / 16;
+      for (let grams = 1; grams < gramsPerUnit; grams++) {
+        const shown = Number(weightEntryText(grams / 1000, unit));
+        const recovered = shown * gramsPerUnit;
+        expect(Math.round(recovered)).toBe(grams);
+        expect(Math.abs(recovered - grams) / grams).toBeLessThan(0.0005);
+      }
     }
   });
 
   it("never shows a stored gram as zero", () => {
-    expect(formatWeight("0.001", "kg")).toBe("0.001 kg");
-    expect(formatWeight("0.001", "lb")).toBe("0.002 lb");
-    expect(formatWeight("0.001", "oz")).toBe("0.04 oz");
-    expect(formatWeight("0.001", "g")).toBe("1 g");
+    expect(formatWeight("0.001", "kg")).toBe("0.001 kg (0.002205 lb)");
+    expect(formatWeight("0.001", "lb")).toBe("0.002205 lb (0.001 kg)");
+    expect(formatWeight("0.001", "oz")).toBe("0.03527 oz (1 g)");
+    expect(formatWeight("0.001", "g")).toBe("1 g (0.03527 oz)");
   });
 
   it("names every stored weight exactly for correction", () => {
@@ -204,8 +219,8 @@ describe("temperature", () => {
     expect(temperatureInputToCelsius("101.5", "F")).toBe("38.6");
     expect(temperatureInputToCelsius("38.6", "C")).toBe("38.6");
     expect(temperatureInputToCelsius("", "F")).toBe("");
-    expect(formatTemperature("38.6", "F")).toBe("101.5 F");
-    expect(formatTemperature("38.6", "C")).toBe("38.6 C");
+    expect(formatTemperature("38.6", "F")).toBe("101.5 °F (38.6 °C)");
+    expect(formatTemperature("38.6", "C")).toBe("38.6 °C (101.5 °F)");
   });
 
   it("matches the C policy at both ends", () => {
@@ -303,22 +318,81 @@ describe("measurement form wiring", () => {
   });`;
   const vitalsTemperature = `temperatureInputToCelsius(
     form.temperatureC,
-    entryUnits.temperatureUnit`;
+    temperatureChoice.source`;
   const vitalsWeight = `weightInputToKilograms(
     form.weightKg,
-    entryUnits.weightEntryUnit,
+    weightChoice.source,
     VITALS_WEIGHT_MIN_KG,
     VITALS_WEIGHT_MAX_KG,
   )`;
 
-  it("converts chart weights with the unit shown beside them", () => {
+  it("keeps the original units for conversions until the chart inputs are edited", () => {
+    expect(
+      count(chart, "weightChoice.edit(event.target.value); setWeightKg(event.target.value)"),
+    ).toBe(1);
+    expect(count(chart, 'if (k === "weightKg") weightChoice.edit(value);')).toBe(1);
+    expect(
+      count(chart, 'if (k === "temperatureC") temperatureChoice.edit(value);'),
+    ).toBe(1);
+    expect(count(chart, 'weightChoice.reset(); setWeightKg("");')).toBe(1);
+    expect(
+      count(
+        chart,
+        "temperatureChoice.reset(); weightChoice.reset(); setForm(initialVitalsForm());",
+      ),
+    ).toBe(1);
+    expect(count(chart, "!!weightKg || malformedWeight.length > 0")).toBe(1);
+    for (const source of [chart, card]) {
+      expect(
+        count(source, '!!form.weightKg || malformed.includes("weightKg")'),
+      ).toBe(1);
+      expect(
+        count(
+          source,
+          '!!form.temperatureC || malformed.includes("temperatureC")',
+        ),
+      ).toBe(1);
+    }
+  });
+
+  it("previews stored grams and lifts new-entry limits for converted chart weights", () => {
+    for (const kg of ["canonicalPatientWeight", "canonicalWeight"]) {
+      expect(count(chart, `formatWeight(${kg}, weightChoice.unit, true)`)).toBe(1);
+      expect(chart).toContain(
+        squash(`weightChoice.switched && ${kg} ? {step: "any"`),
+      );
+    }
+  });
+
+  it("shows the converted chart inputs at entry precision when switched", () => {
+    expect(
+      count(
+        chart,
+        "value={weightChoice.switched && canonicalPatientWeight ? weightEntryText(canonicalPatientWeight, weightChoice.unit) : weightKg}",
+      ),
+    ).toBe(1);
+    expect(
+      count(
+        chart,
+        "value={weightChoice.switched && canonicalWeight ? weightEntryText(canonicalWeight, weightChoice.unit) : form.weightKg}",
+      ),
+    ).toBe(1);
+    expect(
+      count(
+        chart,
+        "value={temperatureChoice.switched && canonicalTemperature ? String(temperatureInUnit(Number(canonicalTemperature), temperatureChoice.unit)) : form.temperatureC}",
+      ),
+    ).toBe(1);
+  });
+
+  it("converts chart weights with the unit they were typed in", () => {
     expect(
       count(
         chart,
         `const canonicalPatientWeight = weightEntryUnit
           ? weightInputToKilograms(
               weightKg,
-              weightEntryUnit,
+              weightChoice.source,
               PATIENT_WEIGHT_MIN_KG,
               PATIENT_WEIGHT_MAX_KG,
             )
@@ -334,7 +408,7 @@ describe("measurement form wiring", () => {
       ),
     ).toBe(1);
     expect(count(chart, "{...weightFormProps} onSubmit={handleRecordWeight}")).toBe(1);
-    expect(count(chart, "Weight ({weightEntryUnit})")).toBe(1);
+    expect(count(chart, "Weight ({weightChoice.unit})")).toBe(2);
     expect(count(chart, 'type="number" name="weightKg" {...(weightEntryUnit')).toBe(1);
     expect(
       count(
@@ -344,7 +418,7 @@ describe("measurement form wiring", () => {
     ).toBe(1);
   });
 
-  it("converts patient vitals with the units shown beside them", () => {
+  it("converts patient vitals with the units they were typed in", () => {
     expect(count(chart, vitalsHold)).toBe(1);
     expect(count(chart, `const canonicalTemperature = ${vitalsTemperature},);`)).toBe(1);
     expect(count(chart, `const canonicalWeight = ${vitalsWeight};`)).toBe(1);
@@ -357,7 +431,7 @@ describe("measurement form wiring", () => {
     expect(count(chart, "temperatureInputToCelsius(")).toBe(1);
   });
 
-  it("converts visit vitals with the units shown beside them", () => {
+  it("converts visit vitals with the units they were typed in", () => {
     expect(count(card, vitalsHold)).toBe(1);
     expect(count(card, `const canonicalTemperature = entryUnits ? ${vitalsTemperature}) : "";`)).toBe(1);
     expect(count(card, `const canonicalWeight = entryUnits ? ${vitalsWeight} : "";`)).toBe(1);

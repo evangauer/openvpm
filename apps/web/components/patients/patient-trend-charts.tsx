@@ -17,6 +17,9 @@ import {
   type WeightTrendPoint,
 } from "@/lib/records/clinical-trends";
 import {
+  formatTemperature,
+  formatWeight,
+  pairedWeightUnit,
   temperatureInUnit,
   weightEntryText,
   type TemperatureUnit,
@@ -38,6 +41,7 @@ function ChartTooltip({
     name?: string;
     value?: number | string | null;
     color?: string;
+    payload?: { dual?: string };
   }>;
   label?: string;
 }) {
@@ -55,7 +59,7 @@ function ChartTooltip({
                 style={{ backgroundColor: entry.color }}
               />
               <span className="text-muted-foreground">{entry.name}</span>
-              <span className="font-medium text-foreground">{entry.value}</span>
+              <span className="font-medium text-foreground">{entry.payload?.dual ?? entry.value}</span>
             </div>
           ))}
       </div>
@@ -82,9 +86,11 @@ export function WeightTrendChart({
   }
 
   // Exact text, not the rounded display, so a one-gram change stays visible.
+  const other = pairedWeightUnit(unit);
   const points = data.map((point) => ({
     ...point,
     weight: Number(weightEntryText(point.weightKg, unit)),
+    dual: formatWeight(point.weightKg, unit, true),
   }));
 
   return (
@@ -95,6 +101,10 @@ export function WeightTrendChart({
           <p className="text-sm text-muted-foreground">
             {points[0]!.weight} {unit} to {points[points.length - 1]!.weight}{" "}
             {unit}
+          </p>
+          <p className="text-sm text-muted-foreground">
+            {weightEntryText(data[0]!.weightKg, other)} {other} to{" "}
+            {weightEntryText(data[data.length - 1]!.weightKg, other)} {other}
           </p>
         </div>
       </div>
@@ -158,6 +168,7 @@ export function VitalsTrendChart({
 
   const temperaturePoints = data.map((point) => ({
     ...point,
+    dual: formatTemperature(point.temperatureC, temperatureUnit),
     temperature:
       point.temperatureC === null
         ? null

@@ -283,12 +283,19 @@ test("guided field large-animal visit retains chart weight and posts once after 
   await page.goto(`/patients/${clinic.patientId}`);
   await page.getByRole("button", { name: "I'll finish later", exact: true }).click();
   await page.getByRole("tab", { name: "Weight History", exact: true }).click();
-  await page.getByRole("spinbutton").fill("650");
+  const weight = page.getByRole("spinbutton");
+  const unit = page.getByRole("combobox", { name: "Weight unit", exact: true });
+  await expect(unit).toHaveValue("kg");
+  await weight.fill("650");
+  // A real key lets the browser dispatch input and change separately.
+  await unit.press("g");
+  await expect(unit).toHaveValue("g");
+  await expect(weight).toHaveValue("650000");
   await page.getByRole("button", { name: "Record weight", exact: true }).click();
-  await expect(page.getByRole("cell", { name: "650 kg", exact: true })).toBeVisible();
+  await expect(page.getByRole("cell", { name: "650.00 kg (1433.00 lb)", exact: true })).toBeVisible();
   await page.reload();
   await page.getByRole("tab", { name: "Weight History", exact: true }).click();
-  await expect(page.getByRole("cell", { name: "650 kg", exact: true })).toBeVisible();
+  await expect(page.getByRole("cell", { name: "650.00 kg (1433.00 lb)", exact: true })).toBeVisible();
   await page.screenshot({ path: info.outputPath("large-animal-chart-weight.png"), fullPage: true });
   await prepare(page, clinic);
   await expect(page.getByText(/bovine ·/)).toBeVisible();

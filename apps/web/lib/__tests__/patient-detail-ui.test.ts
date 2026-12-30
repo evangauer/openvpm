@@ -338,10 +338,10 @@ describe("patient detail UI states", () => {
     expect(source).toContain("const canSubmitVitals =");
     expect(source).toContain("hasVitalsFormContent");
     expect(source).toContain(
-      "{...temperatureEntryBounds(entryUnits.temperatureUnit)}",
+      "{...temperatureEntryBounds(temperatureChoice.unit)}",
     );
     expect(source).toMatch(
-      /\{\.\.\.weightEntryBounds\(\s+entryUnits\.weightEntryUnit,\s+VITALS_WEIGHT_MIN_KG,\s+VITALS_WEIGHT_MAX_KG,/,
+      /\{\.\.\.weightEntryBounds\(\s+weightChoice\.unit,\s+VITALS_WEIGHT_MIN_KG,\s+VITALS_WEIGHT_MAX_KG,/,
     );
     expect(source).toContain("maxLength={VITALS_MUCOUS_MEMBRANE_MAX_LENGTH}");
     expect(source).toContain("maxLength={VITALS_NOTES_MAX_LENGTH}");
@@ -377,7 +377,7 @@ describe("patient detail UI states", () => {
     expect(source).toContain("const canSubmitWeight =");
     expect(source).toContain("handleRecordWeight");
     expect(source).toMatch(
-      /weightEntryBounds\(\s+weightEntryUnit,\s+PATIENT_WEIGHT_MIN_KG,\s+PATIENT_WEIGHT_MAX_KG,/,
+      /weightEntryBounds\(\s+weightChoice\.unit,\s+PATIENT_WEIGHT_MIN_KG,\s+PATIENT_WEIGHT_MAX_KG,/,
     );
     expect(source).toContain("disabled={!canSubmitWeight}");
     expect(source).toContain("weightKg: canonicalPatientWeight");
@@ -400,8 +400,8 @@ describe("patient detail UI states", () => {
     expect(source).toContain(
       "recordsSettings?.ambulatoryWorkspace.bodyConditionScale ?? 9",
     );
-    expect(source).toContain("Temp ({entryUnits.temperatureUnit})");
-    expect(source).toContain("Weight ({entryUnits.weightEntryUnit})");
+    expect(source).toContain("Temp ({temperatureChoice.unit})");
+    expect(source).toContain("Weight ({weightChoice.unit})");
     expect(source).toContain("BCS (1-{bodyConditionScale})");
     expect(source).toContain(
       "formatTemperature(v.temperatureC, units.temperatureUnit)",

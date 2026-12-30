@@ -75,8 +75,8 @@ describe("visit vitals units", () => {
     });
     expect(markup).toContain("Temp (F)");
     expect(markup).toContain("Weight (lb)");
-    expect(markup).toContain("101.5 F");
-    expect(markup).toContain("26 lb");
+    expect(markup).toContain("101.5 °F (38.6 °C)");
+    expect(markup).toContain("26.00 lb (11.79 kg)");
     expect(inputTag(markup, "weightKg")).toContain('min="0.003"');
     expect(inputTag(markup, "temperatureC")).toContain('max="113"');
     expect(markup).not.toContain("could not be loaded");
@@ -88,7 +88,7 @@ describe("visit vitals units", () => {
     });
     expect(markup).toContain("Temp (C)");
     expect(markup).toContain("Weight (g)");
-    expect(markup).toContain("38.6 C");
+    expect(markup).toContain("38.6 °C (101.5 °F)");
     expect(markup).toContain("11793 g");
     expect(inputTag(markup, "weightKg")).toContain('step="1"');
   });
@@ -102,7 +102,7 @@ describe("visit vitals units", () => {
     expect(inputTag(markup, "temperatureC")).toContain('disabled=""');
     // Unrelated vitals stay usable and history says which units it is in.
     expect(inputTag(markup, "heartRateBpm")).not.toContain('disabled=""');
-    expect(markup).toContain("38.6 C");
+    expect(markup).toContain("38.6 °C (101.5 °F)");
     expect(markup).toContain("11.793 kg");
   });
 
