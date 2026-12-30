@@ -18,11 +18,19 @@ describe("action confirmation dialog", () => {
     expect(source).toContain("previousFocus?.focus()");
   });
 
+  it("keeps a long window on the screen, starting at its title", () => {
+    expect(source).toContain("max-h-full");
+    expect(source).toContain("overflow-y-auto");
+    expect(source).toContain("preventScroll: true");
+  });
+
   it("blocks invalid reasons and prevents background interaction", () => {
     expect(source).toContain('document.body.style.overflow = "hidden"');
     expect(source).toContain("reason.minLength");
     expect(source).toContain("reason.maxLength");
-    expect(source).toContain("disabled={isPending || !reasonIsValid}");
+    expect(source).toContain(
+      "disabled={isPending || confirmDisabled || !reasonIsValid}",
+    );
     expect(source).toContain("createPortal(");
   });
 });

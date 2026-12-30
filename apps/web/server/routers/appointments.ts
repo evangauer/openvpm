@@ -2,6 +2,7 @@ import { z } from "zod";
 import {
   eq,
   and,
+  isNotNull,
   isNull,
   gte,
   getTableColumns,
@@ -81,6 +82,7 @@ import {
   computeOccurrenceDate,
   resolveRecurrenceTimeZone,
 } from "@/lib/scheduling/recurrence";
+import { canChangeDoctor, stillBooked } from "@/lib/staff-access";
 import { ambulatoryWorkspaceSettings } from "@/lib/ambulatory-workspace";
 import { ambulatoryWorkspaceRolloutEnabled } from "@/server/ambulatory-rollout";
 
@@ -571,6 +573,11 @@ export const appointmentsRouter = createRouter({
           clientId: appointments.clientId,
           doctorName: users.name,
           doctorId: appointments.doctorId,
+          /** Someone else has to take this visit. */
+          doctorLeft: sql<boolean>`${and(
+            isNotNull(users.deletedAt),
+            canChangeDoctor,
+          )}`,
           typeName: appointmentTypes.name,
           typeColor: appointmentTypes.color,
           typeDuration: appointmentTypes.durationMinutes,
@@ -1057,6 +1064,7 @@ export const appointmentsRouter = createRouter({
             id: appointments.id,
             status: appointments.status,
             doctorId: appointments.doctorId,
+            doctorLeftAt: users.deletedAt,
             roomId: appointments.roomId,
             locationId: appointments.locationId,
             patientId: appointments.patientId,
@@ -1093,6 +1101,13 @@ export const appointmentsRouter = createRouter({
               eq(appointments.clientId, clients.id),
               eq(clients.practiceId, ctx.practiceId),
               isNull(clients.deletedAt),
+            ),
+          )
+          .leftJoin(
+            users,
+            and(
+              eq(appointments.doctorId, users.id),
+              eq(users.practiceId, ctx.practiceId),
             ),
           )
           .where(
@@ -1160,7 +1175,8 @@ export const appointmentsRouter = createRouter({
         ) {
           restoredLocationId = await appointmentLocationOrThrow(
             { db: tx as unknown as Database, practiceId: ctx.practiceId },
-            current,
+            // It keeps a doctor who left, until someone else takes it.
+            current.doctorLeftAt ? { ...current, doctorId: null } : current,
           );
           const existing = await fetchOverlapping(
             tx as unknown as Database,
@@ -1744,6 +1760,7 @@ export const appointmentsRouter = createRouter({
           patientId: appointments.patientId,
           clientId: appointments.clientId,
           doctorId: appointments.doctorId,
+          doctorLeftAt: users.deletedAt,
           roomId: appointments.roomId,
           locationId: appointments.locationId,
           typeId: appointments.typeId,
@@ -1756,6 +1773,13 @@ export const appointmentsRouter = createRouter({
             eq(appointments.typeId, appointmentTypes.id),
             eq(appointmentTypes.practiceId, ctx.practiceId),
             isNull(appointmentTypes.deletedAt),
+          ),
+        )
+        .leftJoin(
+          users,
+          and(
+            eq(appointments.doctorId, users.id),
+            eq(users.practiceId, ctx.practiceId),
           ),
         )
         .where(
@@ -1785,6 +1809,13 @@ export const appointmentsRouter = createRouter({
       const doctorId =
         input.doctorId === undefined ? current.doctorId : input.doctorId;
       const roomId = input.roomId === undefined ? current.roomId : input.roomId;
+      if (current.doctorLeftAt && doctorId === current.doctorId) {
+        throw new TRPCError({
+          code: "PRECONDITION_FAILED",
+          message:
+            "This doctor has left the clinic. Choose another doctor for this visit.",
+        });
+      }
       const locationId = await appointmentLocationOrThrow(ctx, {
         locationId:
           input.locationId === undefined
@@ -1988,6 +2019,28 @@ export const appointmentsRouter = createRouter({
         ),
       );
   }),
+
+  /** Doctors who left while visits are still booked with them. */
+  listFormerDoctors: protectedProcedure.query(({ ctx }) =>
+    ctx.db
+      .selectDistinct({ id: users.id, name: users.name })
+      .from(appointments)
+      .innerJoin(
+        users,
+        and(
+          eq(users.id, appointments.doctorId),
+          eq(users.practiceId, ctx.practiceId),
+          isNotNull(users.deletedAt),
+        ),
+      )
+      .where(
+        and(
+          stillBooked(ctx.practiceId),
+          activePracticePredicate(ctx.practiceId),
+        ),
+      )
+      .orderBy(users.name),
+  ),
 
   listRooms: protectedProcedure
     .input(z.object({ locationId: z.string().guid().optional() }).optional())

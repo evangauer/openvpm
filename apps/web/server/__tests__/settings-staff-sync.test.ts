@@ -27,9 +27,19 @@ function callerWithDb(db: Record<string, unknown>) {
   return settingsRouter.createCaller({ db, session } as never);
 }
 
+/** Outermost transactions that were saved. */
+let saved = 0;
+
 function baseDb(extra: Record<string, unknown>) {
+  let open = 0;
   const db: Record<string, unknown> = {
-    transaction: async (fn: (tx: unknown) => unknown) => fn(db),
+    transaction: async (fn: (tx: unknown) => unknown) => {
+      open += 1;
+      const result = await fn(db);
+      open -= 1;
+      if (open === 0) saved += 1;
+      return result;
+    },
     execute: async () => undefined,
     ...extra,
   };
@@ -38,6 +48,7 @@ function baseDb(extra: Record<string, unknown>) {
 
 beforeEach(() => {
   vi.clearAllMocks();
+  saved = 0;
 });
 
 describe("settings staff billing sync", () => {
@@ -81,7 +92,14 @@ describe("settings staff billing sync", () => {
     });
   });
 
-  it("syncs subscription quantities after deactivating staff", async () => {
+  it("syncs subscription quantities once a deactivation is saved", async () => {
+    let savedBefore = 0;
+    vi.mocked(syncPracticeSubscriptionQuantities).mockImplementationOnce(
+      async () => {
+        savedBefore = saved;
+        return {} as never;
+      },
+    );
     const selectResults = [
       [{ id: "00000000-0000-0000-0000-000000000002", role: "front_desk" }],
       [],
@@ -112,6 +130,8 @@ describe("settings staff billing sync", () => {
       id: "00000000-0000-0000-0000-000000000002",
     });
 
+    // The payment provider may take long. Nobody keeps access meanwhile.
+    expect(savedBefore).toBe(1);
     expect(syncPracticeSubscriptionQuantities).toHaveBeenCalledWith({
       db,
       practiceId: "00000000-0000-0000-0000-0000000000aa",

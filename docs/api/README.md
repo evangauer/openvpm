@@ -18,6 +18,10 @@ Every request requires a scoped API key. A practice admin creates one from
 **Settings → API Keys** (backed by the `apiKeys` tRPC router). The raw key is
 shown **once** at creation — store it securely.
 
+A key belongs to the clinic, not to the person who made it. When an admin
+deactivates that person's staff account, the window lists the keys they made and
+ends the ones left ticked.
+
 Send it on every request as a bearer token (preferred) or `X-API-Key`:
 
 ```bash

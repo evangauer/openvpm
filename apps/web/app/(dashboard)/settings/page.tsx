@@ -51,6 +51,10 @@ import { BookingTab } from "@/components/settings/booking-tab";
 import { ProviderHours } from "@/components/settings/provider-hours";
 import { MigrationHelpRequest } from "@/components/onboarding/migration-help-request";
 import { ServicesTab } from "@/components/settings/services-tab";
+import {
+  DeactivateStaffButton,
+  FormerStaffNotice,
+} from "@/components/settings/staff-access";
 import { AmbulatoryWorkspaceSettingsCard } from "@/components/settings/ambulatory-workspace-settings";
 import { ClinicUnitsSettingsCard } from "@/components/settings/clinic-units-settings";
 import {
@@ -2218,15 +2222,6 @@ function StaffTab() {
       toast.error(err.message);
     },
   });
-  const deactivateMutation = trpc.settings.deactivateUser.useMutation({
-    onSuccess: () => {
-      utils.settings.listUsers.invalidate();
-      toast.success("Staff member deactivated");
-    },
-    onError: (err) => {
-      toast.error(err.message);
-    },
-  });
   const signInLocks = trpc.settings.staffSignInLocks.useQuery();
   const lockedStaff = new Set(
     (signInLocks.data ?? []).map((lock) => lock.userId),
@@ -2303,9 +2298,6 @@ function StaffTab() {
     phone: "",
     licenseNumber: "",
   });
-  const [confirmDeactivate, setConfirmDeactivate] = useState<string | null>(
-    null,
-  );
 
   const resetAddForm = () =>
     setAddForm({
@@ -2604,6 +2596,8 @@ function StaffTab() {
         </div>
       )}
 
+      <FormerStaffNotice />
+
       <div className="overflow-x-auto rounded-lg border border-border">
         <table className="w-full text-sm">
           <thead>
@@ -2765,71 +2759,39 @@ function StaffTab() {
                       {user.licenseNumber ?? "-"}
                     </td>
                     <td className="px-4 py-3 text-right">
-                      {confirmDeactivate === user.id ? (
-                        <div className="flex items-center justify-end gap-1">
-                          <span className="mr-2 text-xs text-destructive">
-                            Deactivate?
-                          </span>
-                          <Button
-                            size="sm"
-                            variant="destructive"
-                            disabled={deactivateMutation.isPending}
-                            onClick={() => {
-                              deactivateMutation.mutate({ id: user.id });
-                              setConfirmDeactivate(null);
-                            }}
-                          >
-                            Yes
-                          </Button>
+                      <div className="flex justify-end gap-1">
+                        {lockedStaff.has(user.id) && (
                           <Button
                             size="sm"
                             variant="ghost"
-                            onClick={() => setConfirmDeactivate(null)}
+                            title="Clear sign-in lock"
+                            aria-label={`Clear sign-in lock for ${user.name}`}
+                            disabled={clearSignInLockMutation.isPending}
+                            onClick={() =>
+                              clearSignInLockMutation.mutate({ id: user.id })
+                            }
                           >
-                            No
+                            <LockOpen className="h-4 w-4" />
                           </Button>
-                        </div>
-                      ) : (
-                        <div className="flex justify-end gap-1">
-                          {lockedStaff.has(user.id) && (
-                            <Button
-                              size="sm"
-                              variant="ghost"
-                              title="Clear sign-in lock"
-                              aria-label={`Clear sign-in lock for ${user.name}`}
-                              disabled={clearSignInLockMutation.isPending}
-                              onClick={() =>
-                                clearSignInLockMutation.mutate({ id: user.id })
-                              }
-                            >
-                              <LockOpen className="h-4 w-4" />
-                            </Button>
-                          )}
-                          <Button
-                            size="sm"
-                            variant="ghost"
-                            onClick={() => {
-                              setEditingId(user.id);
-                              setEditForm({
-                                name: user.name,
-                                role: user.role,
-                                isVeterinarian: user.isVeterinarian,
-                                phone: user.phone ?? "",
-                                licenseNumber: user.licenseNumber ?? "",
-                              });
-                            }}
-                          >
-                            <Pencil className="h-4 w-4" />
-                          </Button>
-                          <Button
-                            size="sm"
-                            variant="ghost"
-                            onClick={() => setConfirmDeactivate(user.id)}
-                          >
-                            <Trash2 className="h-4 w-4 text-destructive" />
-                          </Button>
-                        </div>
-                      )}
+                        )}
+                        <Button
+                          size="sm"
+                          variant="ghost"
+                          onClick={() => {
+                            setEditingId(user.id);
+                            setEditForm({
+                              name: user.name,
+                              role: user.role,
+                              isVeterinarian: user.isVeterinarian,
+                              phone: user.phone ?? "",
+                              licenseNumber: user.licenseNumber ?? "",
+                            });
+                          }}
+                        >
+                          <Pencil className="h-4 w-4" />
+                        </Button>
+                        <DeactivateStaffButton person={user} />
+                      </div>
                     </td>
                   </>
                 )}
