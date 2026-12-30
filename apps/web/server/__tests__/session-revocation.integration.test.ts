@@ -3,9 +3,10 @@ import { randomUUID } from "node:crypto";
 import { resolve } from "node:path";
 import { hash } from "bcryptjs";
 import { drizzle } from "drizzle-orm/postgres-js";
-import { eq } from "drizzle-orm";
+import { and, eq, isNull } from "drizzle-orm";
 import type { Session, User } from "next-auth";
 import type { JWT } from "next-auth/jwt";
+import { NextRequest } from "next/server";
 import postgres from "postgres";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import * as schema from "../../../../packages/db/schema/index";
@@ -60,6 +61,7 @@ integration("Staff session revocation PostgreSQL contract", () => {
   async function addUser(
     role: (typeof schema.userRoleEnum.enumValues)[number],
     clinicId = practiceId,
+    name = "Synthetic Staff",
   ) {
     const email = `${role}-${randomUUID()}@example.invalid`;
     const [user] = await ownerDb
@@ -68,7 +70,7 @@ integration("Staff session revocation PostgreSQL contract", () => {
         practiceId: clinicId,
         email,
         passwordHash: await hash(PASSWORD, 4),
-        name: "Synthetic Staff",
+        name,
         role,
         isVeterinarian: role === "veterinarian",
         emailVerifiedAt: new Date(),
@@ -104,6 +106,17 @@ integration("Staff session revocation PostgreSQL contract", () => {
     const { createTRPCContext } = await import("../trpc");
     const { appRouter } = await import("../routers/_app");
     return appRouter.createCaller(await createTRPCContext());
+  }
+
+  /** A client in their own portal. */
+  async function portalCallerAs(client: typeof schema.clients.$inferSelect) {
+    const { createTRPCContext } = await import("../trpc");
+    const { appRouter } = await import("../routers/_app");
+    return appRouter.createCaller({
+      ...(await createTRPCContext()),
+      portalClient: client,
+      portalSessionId: randomUUID(),
+    });
   }
 
   async function sessionVersionOf(userId: string) {
@@ -305,6 +318,492 @@ integration("Staff session revocation PostgreSQL contract", () => {
     expect(await sessionVersionOf(tech.id)).toBe(3);
     await expect((await callerAs(current)).auth.me()).resolves.toMatchObject({
       id: tech.id,
+    });
+  });
+
+  describe("when someone leaves", () => {
+    const NOTHING = {
+      access: { calendarLinkHolders: [], keys: [], webhooks: [] },
+      passwordsKnown: [],
+    };
+
+    async function addClinic(
+      values: Partial<typeof schema.practices.$inferInsert> = {},
+    ) {
+      const [clinic] = await ownerDb
+        .insert(schema.practices)
+        .values({
+          name: "Synthetic Clinic",
+          createdAt: new Date("2026-01-01T09:00:00.000Z"),
+          ...values,
+        })
+        .returning();
+      const admin = await callerAs(
+        await signIn((await addUser("admin", clinic!.id)).email),
+      );
+      return { id: clinic!.id, admin };
+    }
+
+    /** The activity log is written after the answer. */
+    const logged = (clinicId: string, action: string, count = 1) =>
+      vi.waitFor(async () => {
+        const entries = await ownerDb
+          .select({ id: schema.auditLog.id })
+          .from(schema.auditLog)
+          .where(
+            and(
+              eq(schema.auditLog.practiceId, clinicId),
+              eq(schema.auditLog.action, action),
+            ),
+          );
+        expect(entries).toHaveLength(count);
+      });
+
+    async function opensCalendar(url: string) {
+      const { GET } = await import("@/app/api/calendar/[token]/route");
+      const token = new URL(url).pathname.split("/").at(-1)!;
+      const response = await GET(new NextRequest(url), {
+        params: Promise.resolve({ token }),
+      });
+      return response.status;
+    }
+
+    async function acceptsKey(key: string) {
+      const { authenticateApiKey } = await import("@/lib/api-auth");
+      const request = new Request("http://localhost/api/v1/clients", {
+        headers: { "x-api-key": key },
+      });
+      return (await authenticateApiKey(request, "clients:read")).ok;
+    }
+
+    async function chooseOwnPassword(user: { id: string; email: string }) {
+      const { createAuthToken } = await import("@/lib/auth-tokens");
+      const token = await createAuthToken({
+        userId: user.id,
+        email: user.email,
+        type: "password_reset",
+      });
+      await (await callerAs(null)).auth.resetPassword({
+        token,
+        password: "a-brand-new-passphrase",
+      });
+    }
+
+    /** Opens a client's sign-in link, as whoever has it. */
+    async function openPortal(accessToken: string) {
+      const { POST } = await import("@/app/api/portal/session/route");
+      const { portalSessionCookieName, resolvePortalSession } = await import(
+        "@/lib/portal/session"
+      );
+      const { db } = await import("@openpims/db/client");
+      const { withSystem } = await import("@/lib/tenant-db");
+      const response = await POST(
+        new NextRequest("http://localhost/api/portal/session", {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({ token: accessToken }),
+        }),
+      );
+      const session = response.cookies.get(portalSessionCookieName())?.value;
+      return {
+        status: response.status,
+        works: async () =>
+          (await withSystem(db, (tx) => resolvePortalSession(tx, session))) !==
+          null,
+      };
+    }
+
+    const newKey = { name: "Sync", scopes: ["clients:read" as const] };
+
+    it("ends the calendar link, keys and webhooks they may have copied", async () => {
+      const { id: clinicId, admin } = await addClinic();
+      const sam = await addUser("admin", clinicId, "Sam Lee");
+      const session = await signIn(sam.email);
+      const leaving = await callerAs(session);
+      const { url: copied } = await leaving.appointments.enableCalendarFeed();
+      const key = await leaving.apiKeys.create(newKey);
+      const webhook = await leaving.webhooks.create({
+        url: "https://8.8.8.8/a-secret-path",
+        events: ["appointment.created"],
+      });
+      const colleaguesKey = await admin.apiKeys.create(newKey);
+      await logged(clinicId, "create", 3);
+
+      const { access, visits } = await admin.settings.staffDeactivationCheck({
+        id: sam.id,
+      });
+      expect(visits).toEqual({ count: 0, next: null });
+      expect(access).toEqual({
+        calendarLinkHolders: ["Sam Lee"],
+        keys: [
+          { id: key.id, name: "Sync", lastUsedAt: null, madeBy: "Sam Lee" },
+        ],
+        webhooks: [{ id: webhook.id, host: "8.8.8.8", madeBy: "Sam Lee" }],
+      });
+      expect(await opensCalendar(copied)).toBe(200);
+      expect(await acceptsKey(key.key)).toBe(true);
+
+      await expect(
+        admin.settings.deactivateUser({
+          id: sam.id,
+          replaceCalendarLink: true,
+          keyIds: [key.id],
+          webhookIds: [webhook.id],
+        }),
+      ).resolves.toEqual({ calendarLinkReplaced: true });
+
+      // Asked right away, while the removal itself may not be in the log yet.
+      await expect(admin.settings.formerStaffAccess()).resolves.toEqual(
+        NOTHING,
+      );
+      expect(await opensCalendar(copied)).toBe(404);
+      const { url: current } = await admin.appointments.calendarFeed();
+      expect(await opensCalendar(current!)).toBe(200);
+      expect(await acceptsKey(key.key)).toBe(false);
+      expect(await acceptsKey(colleaguesKey.key)).toBe(true);
+      await expect(admin.webhooks.list()).resolves.toMatchObject([
+        { id: webhook.id, active: false },
+      ]);
+      await expect((await callerAs(session)).auth.me()).rejects.toMatchObject({
+        code: "UNAUTHORIZED",
+      });
+    });
+
+    it("doesn't wait while the assistant answers or messages go out", async () => {
+      const { lockPracticeForExternalSideEffects } = await import(
+        "@/lib/recovery-hold"
+      );
+      const { id: clinicId, admin } = await addClinic();
+      const sam = await addUser("admin", clinicId, "Sam Lee");
+      const session = await signIn(sam.email);
+      const leaving = await callerAs(session);
+      const { url: copied } = await leaving.appointments.enableCalendarFeed();
+      const key = await leaving.apiKeys.create(newKey);
+      await logged(clinicId, "create");
+
+      let finish = () => {};
+      let busy!: Promise<void>;
+      await new Promise<void>((started) => {
+        busy = ownerDb.transaction(async (tx) => {
+          await lockPracticeForExternalSideEffects(tx as never, clinicId);
+          started();
+          await new Promise<void>((resolve) => (finish = resolve));
+        });
+      });
+      try {
+        const removal = admin.settings.deactivateUser({
+          id: sam.id,
+          replaceCalendarLink: true,
+          keyIds: [key.id],
+        });
+        await vi.waitFor(async () =>
+          expect((await callerAs(session)).auth.me()).rejects.toMatchObject({
+            code: "UNAUTHORIZED",
+          }),
+        );
+        expect(await acceptsKey(key.key)).toBe(false);
+
+        // The link is part of the clinic's own row, so it can't change yet.
+        await expect(removal).resolves.toEqual({ calendarLinkReplaced: false });
+        await expect(
+          admin.settings.formerStaffAccess(),
+        ).resolves.toMatchObject({
+          access: { calendarLinkHolders: ["Sam Lee"], keys: [] },
+        });
+      } finally {
+        finish();
+        await busy;
+      }
+      await expect(
+        admin.settings.endFormerStaffAccess({ replaceCalendarLink: true }),
+      ).resolves.toEqual({ calendarLinkReplaced: true });
+      expect(await opensCalendar(copied)).toBe(404);
+    }, 20_000);
+
+    it("doesn't wait until others took a doctor's booked visits", async () => {
+      const { id: clinicId, admin } = await addClinic();
+      const sam = await addUser("veterinarian", clinicId, "Sam Lee");
+      const ana = await addUser("veterinarian", clinicId, "Ana Ruiz");
+      const [location] = await ownerDb
+        .insert(schema.locations)
+        .values({ practiceId: clinicId, name: "Main", isPrimary: true })
+        .returning();
+      const [client] = await ownerDb
+        .insert(schema.clients)
+        .values({ practiceId: clinicId, firstName: "Kim", lastName: "Doe" })
+        .returning();
+      const visit = (daysFromNow: number) => {
+        const startTime = new Date(Date.now() + daysFromNow * 86_400_000);
+        return {
+          practiceId: clinicId,
+          locationId: location!.id,
+          clientId: client!.id,
+          doctorId: sam.id,
+          startTime,
+          endTime: new Date(startTime.getTime() + 30 * 60_000),
+        };
+      };
+      const [missed, seen, underWay, booked] = await ownerDb
+        .insert(schema.appointments)
+        .values([
+          visit(-2),
+          { ...visit(-1), status: "checked_out" as const },
+          { ...visit(0), status: "in_exam" as const },
+          visit(1),
+        ])
+        .returning();
+      await ownerDb.insert(schema.staffSchedules).values({
+        practiceId: clinicId,
+        userId: sam.id,
+        locationId: location!.id,
+        dayOfWeek: 1,
+        startTime: "09:00",
+        endTime: "17:00",
+      });
+
+      const check = await admin.settings.staffDeactivationCheck({ id: sam.id });
+      expect(check.visits).toEqual({ count: 1, next: booked!.startTime });
+      await admin.settings.deactivateUser({ id: sam.id });
+
+      await expect(
+        ownerDb
+          .select()
+          .from(schema.staffSchedules)
+          .where(
+            and(
+              eq(schema.staffSchedules.userId, sam.id),
+              isNull(schema.staffSchedules.deletedAt),
+            ),
+          ),
+      ).resolves.toEqual([]);
+      const day = (visitTime: Date) => visitTime.toISOString().slice(0, 10);
+      await expect(
+        admin.appointments.list({
+          startDate: day(visit(-3).startTime),
+          endDate: day(visit(2).startTime),
+        }),
+      ).resolves.toMatchObject([
+        { id: missed!.id, doctorName: "Sam Lee", doctorLeft: true },
+        { id: seen!.id, doctorName: "Sam Lee", doctorLeft: false },
+        { id: underWay!.id, doctorName: "Sam Lee", doctorLeft: false },
+        { id: booked!.id, doctorName: "Sam Lee", doctorLeft: true },
+      ]);
+      await expect(admin.appointments.listFormerDoctors()).resolves.toEqual([
+        { id: sam.id, name: "Sam Lee" },
+      ]);
+      const seenByClient = async () =>
+        (await portalCallerAs(client!)).portal.getAppointments({});
+      await expect(seenByClient()).resolves.toMatchObject([
+        { id: booked!.id, doctorName: null },
+        { id: underWay!.id, doctorName: "Sam Lee" },
+        { id: seen!.id, doctorName: "Sam Lee" },
+        { id: missed!.id, doctorName: "Sam Lee" },
+      ]);
+
+      const unchanged = {
+        id: booked!.id,
+        startTime: booked!.startTime.toISOString(),
+        endTime: booked!.endTime.toISOString(),
+      };
+      await expect(
+        admin.appointments.reschedule(unchanged),
+      ).rejects.toMatchObject({
+        code: "PRECONDITION_FAILED",
+        message:
+          "This doctor has left the clinic. Choose another doctor for this visit.",
+      });
+      // One that was cancelled by mistake can come back first.
+      const set = (status: "cancelled" | "scheduled") =>
+        admin.appointments.updateStatus({ id: booked!.id, status });
+      await set("cancelled");
+      await expect(admin.appointments.listFormerDoctors()).resolves.toEqual([]);
+      await set("scheduled");
+      await admin.appointments.reschedule({ ...unchanged, doctorId: ana.id });
+      await expect(admin.appointments.listFormerDoctors()).resolves.toEqual([]);
+      expect((await seenByClient())[0]).toMatchObject({
+        id: booked!.id,
+        doctorName: "Ana Ruiz",
+      });
+    });
+
+    it("shows admins what people who left before may still have", async () => {
+      const { id: clinicId, admin } = await addClinic();
+      const leave = (id: string) => admin.settings.deactivateUser({ id });
+      const gone = await addUser("technician", clinicId, "Gone Before");
+      await leave(gone.id);
+
+      const sam = await addUser("admin", clinicId, "Sam Lee");
+      const leaving = await callerAs(await signIn(sam.email));
+      const { url: copied } = await leaving.appointments.enableCalendarFeed();
+      const key = await leaving.apiKeys.create(newKey);
+      const ana = await admin.settings.createUser({
+        name: "Ana Ruiz",
+        email: `ana-${randomUUID()}@example.invalid`,
+        password: PASSWORD,
+        role: "front_desk",
+      });
+      const invite = async () => {
+        const email = `invited-${randomUUID()}@example.invalid`;
+        await admin.settings.inviteStaff({ email, role: "viewer" });
+        return userByEmail(email);
+      };
+      const neverCame = await invite();
+      const cameByReset = await invite();
+      await chooseOwnPassword(cameByReset);
+      // Made before there was an activity log.
+      const webhook = (daysFromNow: number) => ({
+        practiceId: clinicId,
+        url: "https://old.example.com/hook",
+        secret: "synthetic",
+        createdAt: new Date(Date.now() + daysFromNow * 86_400_000),
+      });
+      const [early] = await ownerDb
+        .insert(schema.webhooks)
+        .values([webhook(-9), webhook(1)])
+        .returning();
+      await logged(clinicId, "enableCalendarFeed");
+      await logged(clinicId, "create");
+      await logged(clinicId, "inviteStaff", 2);
+      await leave(sam.id);
+      await leave(ana.id);
+      await leave(neverCame.id);
+      await leave(cameByReset.id);
+
+      await expect(admin.settings.formerStaffAccess()).resolves.toEqual({
+        access: {
+          calendarLinkHolders: [cameByReset.name, "Ana Ruiz", "Sam Lee"],
+          keys: [
+            { id: key.id, name: "Sync", lastUsedAt: null, madeBy: "Sam Lee" },
+          ],
+          webhooks: [
+            { id: early!.id, host: "old.example.com", madeBy: null },
+          ],
+        },
+        passwordsKnown: [],
+      });
+
+      const elsewhere = await addClinic();
+      const theirKey = await elsewhere.admin.apiKeys.create(newKey);
+      await expect(
+        admin.settings.endFormerStaffAccess({
+          replaceCalendarLink: true,
+          keyIds: [key.id, theirKey.id],
+          webhookIds: [early!.id],
+        }),
+      ).resolves.toEqual({ calendarLinkReplaced: true });
+      await expect(admin.settings.formerStaffAccess()).resolves.toEqual(
+        NOTHING,
+      );
+      expect(await opensCalendar(copied)).toBe(404);
+      expect(await acceptsKey(key.key)).toBe(false);
+      expect(await acceptsKey(theirKey.key)).toBe(true);
+    });
+
+    it("names what is left to do: passwords, the clinic's address, hours", async () => {
+      const { id: clinicId, admin } = await addClinic();
+      const sam = await addUser("admin", clinicId, "Sam Lee");
+      const clinicEmail = sam.email.toUpperCase();
+      await ownerDb
+        .update(schema.practices)
+        .set({ email: clinicEmail })
+        .where(eq(schema.practices.id, clinicId));
+      await ownerDb
+        .update(schema.users)
+        .set({ isVeterinarian: true })
+        .where(eq(schema.users.id, sam.id));
+      await ownerDb.insert(schema.staffSchedules).values({
+        practiceId: clinicId,
+        userId: sam.id,
+        dayOfWeek: 1,
+        startTime: "09:00",
+        endTime: "17:00",
+      });
+      const leaving = await callerAs(await signIn(sam.email));
+      const add = (name: string) =>
+        leaving.settings.createUser({
+          name,
+          email: `${randomUUID()}@example.invalid`,
+          password: PASSWORD,
+          role: "technician",
+        });
+      const bea = await add("Bea Lee");
+      const cam = await add("Cam Day");
+      await logged(clinicId, "createUser", 2);
+      await chooseOwnPassword(cam);
+
+      const leftToDo = (id: string) =>
+        admin.settings.staffDeactivationCheck({ id });
+      await expect(leftToDo(sam.id)).resolves.toMatchObject({
+        passwordsKnown: ["Bea Lee"],
+        clinicEmail,
+        onlyProviderWithHours: true,
+      });
+      await expect(leftToDo(bea.id)).resolves.toMatchObject({
+        passwordsKnown: [],
+        clinicEmail: null,
+        onlyProviderWithHours: false,
+      });
+
+      await admin.settings.deactivateUser({ id: sam.id });
+      const known = async () =>
+        (await admin.settings.formerStaffAccess()).passwordsKnown;
+      expect(await known()).toEqual(["Bea Lee"]);
+      await chooseOwnPassword(bea);
+      expect(await known()).toEqual([]);
+    });
+
+    it("ends client sign-ins opened with a link they made", async () => {
+      const { id: clinicId, admin } = await addClinic();
+      const sam = await addUser("front_desk", clinicId, "Sam Lee");
+      const leaving = await callerAs(await signIn(sam.email));
+      const client = (firstName: string) => ({
+        practiceId: clinicId,
+        firstName,
+        lastName: "Doe",
+      });
+      const [kim, lou, max] = await ownerDb
+        .insert(schema.clients)
+        .values([client("Kim"), client("Lou"), client("Max")])
+        .returning();
+      const linkFor = async (by: typeof leaving, id: string) =>
+        (await by.clients.rotatePortalAccessToken({ id })).accessToken;
+      const opened = await openPortal(await linkFor(leaving, kim!.id));
+      const unopened = await linkFor(leaving, lou!.id);
+      const colleagues = await openPortal(await linkFor(admin, max!.id));
+      await logged(clinicId, "rotatePortalAccessToken", 3);
+      expect(await opened.works()).toBe(true);
+
+      await admin.settings.deactivateUser({ id: sam.id });
+
+      expect(await opened.works()).toBe(false);
+      expect((await openPortal(unopened)).status).toBe(404);
+      expect(await colleagues.works()).toBe(true);
+    });
+
+    it("shuts them out of a hosted clinic that has become read-only", async () => {
+      const { id: clinicId, admin } = await addClinic({
+        subscriptionTier: "cloud",
+        billingStatus: "canceled",
+      });
+      const sam = await addUser("technician", clinicId, "Sam Lee");
+      process.env.HOSTED_BILLING_ENABLED = "true";
+      try {
+        await expect(
+          admin.settings.updateUser({ id: sam.id, name: "Renamed" }),
+        ).rejects.toMatchObject({ code: "FORBIDDEN" });
+        // A clinic without a calendar link doesn't get one.
+        await expect(
+          admin.settings.deactivateUser({
+            id: sam.id,
+            replaceCalendarLink: true,
+          }),
+        ).resolves.toEqual({ calendarLinkReplaced: false });
+        await expect(admin.appointments.calendarFeed()).resolves.toEqual({
+          url: null,
+        });
+      } finally {
+        delete process.env.HOSTED_BILLING_ENABLED;
+      }
     });
   });
 

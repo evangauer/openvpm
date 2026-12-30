@@ -81,7 +81,10 @@ export const administration: Guide[] = [
         title: "Keep access up to date",
         body: [
           "Change roles when jobs change with the pencil button on their row.",
-          "As soon as someone leaves, choose the trash-can button on their row and answer **Deactivate?** with [[Yes]]. They can't sign in after that.",
+          "As soon as someone leaves, choose the trash-can button on their row. The window lists what they may have copied, such as the clinic's calendar link. Leave those ticked to end them, then choose [[Deactivate]]. They're signed out everywhere and can't sign in after that.",
+          "**To do afterwards** in the same window names what only you can settle, such as a colleague who still uses a password that person chose.",
+          "Visits still booked with them stay on the [[Schedule]]. In the doctor filter, choose their name with **(left)** behind it, open each visit, and pick another doctor under [[Edit appointment]].",
+          "Accounts outside OpenVPM, such as Stripe for card payments, keep their own list of people. Remove them there too.",
         ],
       },
     ],

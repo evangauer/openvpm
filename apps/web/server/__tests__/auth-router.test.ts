@@ -254,14 +254,18 @@ function createAuthUpdateDb(opts?: { returningRows?: unknown[][] }) {
   const updateSet = vi.fn(() => ({ where: updateWhere }));
   const update = vi.fn(() => ({ set: updateSet }));
 
+  const insertValues = vi.fn(async (_values: unknown) => undefined);
+
   const db: Record<string, unknown> = {
     transaction: async (fn: (tx: unknown) => unknown) => fn(db),
     update,
+    insert: vi.fn(() => ({ values: insertValues })),
     execute: vi.fn(async () => undefined),
   };
 
   return {
     db,
+    insertValues,
     updateWhere,
     updateSet,
     updateReturning,

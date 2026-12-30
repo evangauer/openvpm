@@ -351,7 +351,7 @@ export const frontDesk: Guide[] = [
       },
     ],
     faq: [
-      ["Someone who shouldn't have the link has it", "An admin can choose [[Get a new link]] in the same panel. The old link stops working for everyone, so the team will need to subscribe again with the new one."],
+      ["Someone who shouldn't have the link has it", "An admin can choose [[Get a new link]] in the same panel. The old link stops working for everyone, so the team will need to subscribe again with the new one. When an admin deactivates someone who leaves, OpenVPM offers to do this in the same step."],
       ["Can I change visits from my calendar?", "No. The calendar is read-only. Make changes on the [[Schedule]] in OpenVPM."],
     ],
     next: "check-in-a-patient",

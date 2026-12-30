@@ -23,6 +23,7 @@ import {
 import { createAuthToken, consumeAuthToken } from "@/lib/auth-tokens";
 import { PASSWORD_HASH_COST } from "@/lib/auth-hashing";
 import { bumpSessionVersion } from "@/lib/session-version";
+import { recordOwnPassword } from "@/lib/staff-access";
 import { authPasswordInput } from "@/lib/auth-password";
 import {
   sendPasswordResetEmail,
@@ -883,13 +884,18 @@ export const authRouter = createRouter({
         // person who knew the old password may still hold.
         .set({ passwordHash, sessionVersion: bumpSessionVersion() })
         .where(and(eq(users.id, result.userId), isNull(users.deletedAt)))
-        .returning({ id: users.id, email: users.email });
+        .returning({
+          id: users.id,
+          email: users.email,
+          practiceId: users.practiceId,
+        });
       if (!updated) {
         throw new TRPCError({
           code: "BAD_REQUEST",
           message: "This reset link is invalid or has expired.",
         });
       }
+      await recordOwnPassword(ctx.db, updated, "resetPassword", ctx.ip);
       // The owner just proved control of the account; a sign-in lock left by
       // someone else's guesses shouldn't keep them out with the new password.
       await clearLoginAccountLock(updated.email).catch((err) => {
@@ -928,13 +934,18 @@ export const authRouter = createRouter({
           sessionVersion: bumpSessionVersion(),
         })
         .where(and(eq(users.id, result.userId), isNull(users.deletedAt)))
-        .returning({ id: users.id, email: users.email });
+        .returning({
+          id: users.id,
+          email: users.email,
+          practiceId: users.practiceId,
+        });
       if (!updated) {
         throw new TRPCError({
           code: "BAD_REQUEST",
           message: "This invite link is invalid or has expired.",
         });
       }
+      await recordOwnPassword(ctx.db, updated, "acceptInvite", ctx.ip);
       // As with a password reset: the invitee proved control of the mailbox,
       // so earlier failed guesses shouldn't keep them out.
       await clearLoginAccountLock(updated.email).catch((err) => {

@@ -112,3 +112,31 @@ export async function providerCoverageForDate(
 
   return providerCoverageFromRows({ ...input, rows });
 }
+
+/** Without them no veterinarian would have hours, which counts as open. */
+export async function isOnlyProviderWithHours(
+  db: Pick<Database, "selectDistinct">,
+  practiceId: string,
+  userId: string,
+): Promise<boolean> {
+  const providers = await db
+    .selectDistinct({ id: staffSchedules.userId })
+    .from(staffSchedules)
+    .innerJoin(
+      users,
+      and(
+        eq(staffSchedules.userId, users.id),
+        eq(users.practiceId, practiceId),
+        eq(users.isVeterinarian, true),
+        isNull(users.deletedAt),
+      ),
+    )
+    .where(
+      and(
+        eq(staffSchedules.practiceId, practiceId),
+        isNull(staffSchedules.deletedAt),
+      ),
+    )
+    .limit(2);
+  return providers.length === 1 && providers[0]!.id === userId;
+}

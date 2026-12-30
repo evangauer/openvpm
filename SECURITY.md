@@ -12,7 +12,12 @@ OpenVPM is currently in early development. Security fixes are applied to the lat
 
 **Please do not report security vulnerabilities through public GitHub issues.**
 
-If you discover a security vulnerability, please report it by emailing **security@openvpm.com** with `[SECURITY]` in the subject line. We will acknowledge your report within 48 hours and provide a resolution timeline.
+If you discover a security vulnerability, please report it privately in one of these ways:
+
+- **On GitHub:** [send a private report](https://github.com/evangauer/openvpm/security/advisories/new). You can also find it in the Security tab, under **Report a vulnerability**. Only you and the maintainers can read it.
+- **By email:** write to **security@openvpm.com** with `[SECURITY]` in the subject line.
+
+We will acknowledge your report within 48 hours and provide a resolution timeline.
 
 When reporting, please include:
 - A description of the vulnerability and its potential impact
