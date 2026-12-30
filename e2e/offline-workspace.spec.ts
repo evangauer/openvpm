@@ -863,6 +863,8 @@ test("Back brings records from the browser's memory only while their reader is s
     const search = page.getByPlaceholder("Search clients", { exact: false });
     await search.fill("Synthetic");
     await expect.poll(() => canRead(page, "Synthetic Owner")).toBe(true);
+    // The browser drops a page that is still busy when someone leaves it.
+    await page.waitForLoadState("networkidle");
 
     // A lost connection must not cost a signed-in person the page they were on.
     await page.goto("/legal/privacy");
@@ -875,6 +877,7 @@ test("Back brings records from the browser's memory only while their reader is s
 
     await page.goto("/clients");
     await expect.poll(() => canRead(page, "Synthetic Owner")).toBe(true);
+    await page.waitForLoadState("networkidle");
     await signOut(page);
     await expect(page).toHaveURL(/\/login/);
     await back();
