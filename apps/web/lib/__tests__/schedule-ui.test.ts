@@ -178,6 +178,16 @@ describe("schedule appointment form UX", () => {
     );
   });
 
+  it("opens booking for a patient and clears the id on close", () => {
+    const source = readFileSync("app/(dashboard)/schedule/page.tsx", "utf8");
+
+    expect(source).toContain('const patientId = searchParams.get("patientId");');
+    expect(source).toContain("(!firstClinicDay && !setupPatientId) ||");
+    expect(source).toContain('url.searchParams.delete("patientId")');
+    expect(source).toContain("onClose={closeBookingForm}");
+    expect(source).toContain("firstVisit={firstClinicDay}");
+  });
+
   it("bounds New Appointment inputs before creating appointments", () => {
     const source = readFileSync("app/(dashboard)/schedule/page.tsx", "utf8");
 

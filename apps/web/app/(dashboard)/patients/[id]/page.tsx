@@ -1111,6 +1111,16 @@ export default function PatientDetailPage() {
                 <a href="#patient-note-content">Add chart note</a>
               </Button>
             ) : null}
+            {patient.status === "active" &&
+            (session?.user?.role === "admin" ||
+              session?.user?.role === "veterinarian" ||
+              session?.user?.role === "front_desk") ? (
+              <Button size="sm" variant="outline" asChild>
+                <Link href={`/schedule?patientId=${patient.id}`}>
+                  Book appointment
+                </Link>
+              </Button>
+            ) : null}
             {session?.user?.role === "admin" ||
             session?.user?.role === "front_desk" ? (
               <Button size="sm" variant="outline" asChild>
