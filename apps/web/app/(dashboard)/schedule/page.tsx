@@ -2705,7 +2705,7 @@ function SchedulePageContent() {
   const [bookingDefaultTime, setBookingDefaultTime] = useState<string | undefined>(undefined);
   const setupBookingOpened = useRef(false);
   const firstClinicDay = searchParams.get("setup") === "first-visit";
-  const patientId = firstClinicDay ? searchParams.get("patientId") : null;
+  const patientId = searchParams.get("patientId");
   const setupPatientId = patientId && isUuid(patientId) ? patientId : undefined;
   const requestedPatientSearch = patientId ? "" : searchParams.get("patient")?.trim() ?? "";
   const setupPatientSearch = isAppointmentPatientSearchInputValid(
@@ -2935,9 +2935,17 @@ function SchedulePageContent() {
     setShowBookingForm(true);
   };
 
+  const closeBookingForm = () => {
+    setShowBookingForm(false);
+    if (firstClinicDay) return;
+    const url = new URL(window.location.href);
+    url.searchParams.delete("patientId");
+    window.history.replaceState(null, "", url);
+  };
+
   useEffect(() => {
     if (
-      !firstClinicDay ||
+      (!firstClinicDay && !setupPatientId) ||
       setupBookingOpened.current ||
       !canUseScheduleInteractions
     ) {
@@ -2947,7 +2955,7 @@ function SchedulePageContent() {
     setBookingDefaultDate(startOfCalendarDay(new Date()));
     setBookingDefaultTime(undefined);
     setShowBookingForm(true);
-  }, [canUseScheduleInteractions, firstClinicDay]);
+  }, [canUseScheduleInteractions, firstClinicDay, setupPatientId]);
 
   const goToday = () => setCurrentDate(startOfCalendarDay(new Date()));
   const goPrev = () =>
@@ -3294,7 +3302,7 @@ function SchedulePageContent() {
         showBookingForm &&
         verifiedCalendarSettings && (
           <BookingForm
-            onClose={() => setShowBookingForm(false)}
+            onClose={closeBookingForm}
             defaultDate={bookingDefaultDate}
             defaultTime={bookingDefaultTime}
             defaultLocationId={

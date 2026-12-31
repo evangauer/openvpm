@@ -28,6 +28,23 @@ import {
 } from "../records/vitals-policy";
 
 describe("patient detail UI states", () => {
+  it("offers booking for active patients to roles that can book", () => {
+    const source = readFileSync(
+      "app/(dashboard)/patients/[id]/page.tsx",
+      "utf8"
+    );
+    const link = source.indexOf("/schedule?patientId=${patient.id}");
+    expect(link).toBeGreaterThan(-1);
+    const guard = source.slice(
+      source.lastIndexOf('{patient.status === "active" &&', link),
+      link
+    );
+
+    expect(guard).toMatch(
+      /^\{patient\.status === "active" &&\s+\(session\?\.user\?\.role === "admin" \|\|\s+session\?\.user\?\.role === "veterinarian" \|\|\s+session\?\.user\?\.role === "front_desk"\) \? \(\s+<Button/
+    );
+  });
+
   it("resolves merged source charts to the canonical identity with attribution", () => {
     const source = readFileSync(
       "app/(dashboard)/patients/[id]/page.tsx",
